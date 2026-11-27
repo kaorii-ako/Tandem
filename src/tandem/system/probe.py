@@ -25,20 +25,25 @@ def _json(text: str):
     return json.loads(t[s:e + 1]) if s >= 0 < e else None
 
 
-async def probe(base_url: str, model: str, api_key: str = "local", timeout: float = 120) -> dict:
+# Thinking models reason before answering; the probe measures answers, so ask servers that support it
+# (llama.cpp, vLLM, SGLang) to skip thinking. Servers that don't know the field ignore it.
+NO_THINK = {"chat_template_kwargs": {"enable_thinking": False}}
+
+
+async def probe(base_url: str, model: str, api_key: str = "local", timeout: float = 180) -> dict:
     c = openai.AsyncOpenAI(base_url=base_url, api_key=api_key or "local", timeout=timeout, max_retries=0)
     res = {"model": model, "ok": False, "tok_s": None, "latency_ms": None, "json_ok": 0,
            "json_total": len(JSON_PROMPTS), "tools_ok": False, "chat_only": False, "error": None}
     try:
         t0 = time.perf_counter()
-        r = await c.chat.completions.create(model=model, max_tokens=200, temperature=0, messages=[
+        r = await c.chat.completions.create(model=model, max_tokens=2048, temperature=0, extra_body=NO_THINK, messages=[
             {"role": "user", "content": "Count from 1 to 30, numbers separated by spaces, nothing else."}])
         dt = time.perf_counter() - t0
         res["latency_ms"] = round(dt * 1000)
         toks = r.usage.completion_tokens if r.usage else None
         res["tok_s"] = round(toks / dt, 1) if toks else None
         for prompt, shape in JSON_PROMPTS:
-            r = await c.chat.completions.create(model=model, max_tokens=300, temperature=0,
+            r = await c.chat.completions.create(model=model, max_tokens=4096, temperature=0, extra_body=NO_THINK,
                                                 messages=[{"role": "user", "content": prompt}])
             try:
                 obj = _json(r.choices[0].message.content or "")
@@ -46,7 +51,7 @@ async def probe(base_url: str, model: str, api_key: str = "local", timeout: floa
                     res["json_ok"] += 1
             except ValueError:
                 pass
-        r = await c.chat.completions.create(model=model, max_tokens=300, temperature=0, tools=[TOOL], messages=[
+        r = await c.chat.completions.create(model=model, max_tokens=4096, temperature=0, extra_body=NO_THINK, tools=[TOOL], messages=[
             {"role": "user", "content": "What is the weather in Paris right now? Use the tool."}])
         for tc in r.choices[0].message.tool_calls or []:
             try:

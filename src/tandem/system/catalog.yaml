@@ -1,20 +1,41 @@
 # Model catalog for onboarding recommendations. Data, not code: edit freely.
-# size_gb = approximate download size of the default (Q4) Ollama tag.
-# Installed models are always preferred; anything here may be out of date by the time you read it.
+# Every entry is a quantized GGUF on Hugging Face (verified Nov 2026). The same file serves
+# Tandem-managed llama.cpp and Ollama (`ollama pull hf.co/<repo>:<quant>`).
+#   size_gb   download size        rank   rough quality for agent/tool work (higher is better)
+#   moe       mixture of experts   active_b  parameters active per token (MoE runs fast with experts in RAM)
+
+llamacpp:
+  tag: b12811          # pinned llama.cpp release; Tandem downloads the right build for your GPU
+  url: https://github.com/ggml-org/llama.cpp/releases/download/{tag}/{asset}
+
 chat:
-  - {name: "llama3.2:3b",        size_gb: 2.0,  params: "3B",  tools: true, note: "small and quick; light tasks only"}
-  - {name: "qwen3:4b",           size_gb: 2.5,  params: "4B",  tools: true, note: "small, good tool use for its size"}
-  - {name: "qwen2.5-coder:7b",   size_gb: 4.7,  params: "7B",  tools: true, note: "code-focused"}
-  - {name: "qwen3:8b",           size_gb: 5.2,  params: "8B",  tools: true, note: "solid all-rounder"}
-  - {name: "qwen2.5-coder:14b",  size_gb: 9.0,  params: "14B", tools: true, note: "code-focused, stronger"}
-  - {name: "qwen3:14b",          size_gb: 9.3,  params: "14B", tools: true, note: "strong all-rounder"}
-  - {name: "gpt-oss:20b",        size_gb: 14.0, params: "21B", tools: true, note: "reasoning model"}
-  - {name: "qwen3:30b",          size_gb: 19.0, params: "30B MoE", tools: true, note: "MoE: fast for its size"}
-  - {name: "qwen3:32b",          size_gb: 20.0, params: "32B", tools: true, note: "dense, high quality"}
-  - {name: "llama3.3:70b",       size_gb: 43.0, params: "70B", tools: true, note: "large; needs a big GPU or lots of unified memory"}
+  - {name: qwen3.6-35b-a3b, repo: unsloth/Qwen3.6-35B-A3B-GGUF, file: Qwen3.6-35B-A3B-UD-Q4_K_M.gguf, quant: UD-Q4_K_M,
+     size_gb: 22.1, params: "35B MoE", moe: true, active_b: 3, rank: 92, note: "best all-round agent model that fits mid-range PCs"}
+  - {name: qwen3.8-27b, repo: unsloth/Qwen3.8-27B-GGUF, file: Qwen3.8-27B-UD-Q4_K_M.gguf, quant: UD-Q4_K_M,
+     size_gb: 16.6, params: "27B", rank: 94, note: "strongest dense model here; wants a 24 GB GPU"}
+  - {name: gemma-4-31b, repo: unsloth/gemma-4-31B-it-GGUF, file: gemma-4-31B-it-Q4_K_M.gguf, quant: Q4_K_M,
+     size_gb: 18.3, params: "31B", rank: 90, note: "Google's largest open model; wants a 24 GB GPU"}
+  - {name: qwen3-coder-30b-a3b, repo: ggml-org/Qwen3-Coder-30B-A3B-Instruct-GGUF, file: Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf,
+     quant: Q4_K_M, size_gb: 18.0, params: "30B MoE", moe: true, active_b: 3, rank: 86, note: "coding specialist"}
+  - {name: gemma-4-26b-a4b, repo: unsloth/gemma-4-26B-A4B-it-GGUF, file: gemma-4-26B-A4B-it-UD-Q4_K_M.gguf, quant: UD-Q4_K_M,
+     size_gb: 17.0, params: "26B MoE", moe: true, active_b: 4, rank: 85, note: "fast MoE, strong at instructions"}
+  - {name: gpt-oss-20b, repo: ggml-org/gpt-oss-20b-GGUF, file: gpt-oss-20b-MXFP4.gguf, quant: MXFP4,
+     size_gb: 12.1, params: "21B MoE", moe: true, active_b: 3.6, rank: 80, note: "OpenAI open-weight reasoning model"}
+  - {name: lfm2.5-24b-a2b, repo: unsloth/LFM2.5-24B-A2B-GGUF, file: LFM2.5-24B-A2B-UD-Q4_K_XL.gguf, quant: UD-Q4_K_XL,
+     size_gb: 14.9, params: "24B MoE", moe: true, active_b: 2, rank: 74, note: "very fast MoE"}
+  - {name: qwen3.5-9b, repo: unsloth/Qwen3.5-9B-GGUF, file: Qwen3.5-9B-Q4_K_M.gguf, quant: Q4_K_M,
+     size_gb: 5.7, params: "9B", rank: 76, note: "best model that fits fully in 8 GB of VRAM"}
+  - {name: gemma-4-12b, repo: unsloth/gemma-4-12b-it-GGUF, file: gemma-4-12b-it-Q4_K_M.gguf, quant: Q4_K_M,
+     size_gb: 7.1, params: "12B", rank: 74, note: "fits 10-12 GB GPUs"}
+  - {name: qwen3.5-4b, repo: unsloth/Qwen3.5-4B-GGUF, file: Qwen3.5-4B-Q4_K_M.gguf, quant: Q4_K_M,
+     size_gb: 2.7, params: "4B", rank: 62, note: "small and quick; light tasks"}
+  - {name: qwen3.5-2b, repo: unsloth/Qwen3.5-2B-GGUF, file: Qwen3.5-2B-Q4_K_M.gguf, quant: Q4_K_M,
+     size_gb: 1.3, params: "2B", rank: 45, note: "tiny; for very old or low-memory machines"}
+
 embed:
-  - {name: "nomic-embed-text",   size_gb: 0.3,  dim: 768}
-  - {name: "mxbai-embed-large",  size_gb: 0.7,  dim: 1024}
+  - {name: embeddinggemma-300m, repo: ggml-org/embeddinggemma-300M-GGUF, file: embeddinggemma-300M-Q8_0.gguf,
+     size_gb: 0.33, dim: 768, ollama: nomic-embed-text}
+
 # Claude defaults written by onboarding. Names and prices are config, never hardcoded in code.
 claude:
   planner: "claude-opus-5-5"
@@ -24,3 +45,7 @@ claude:
     claude-opus-5-5:   {in_per_mtok: 4.0, out_per_mtok: 20.0}
     claude-sonnet-5-5: {in_per_mtok: 2.0, out_per_mtok: 10.0}
     claude-haiku-5-5:  {in_per_mtok: 0.1, out_per_mtok: 0.5}
+
+ant_cli:
+  version: "2.14.0"
+  url: https://github.com/anthropics/anthropic-cli/releases/download/v{version}/ant_{version}_{os}_{arch}.tar.gz

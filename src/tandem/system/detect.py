@@ -14,12 +14,6 @@ import yaml
 
 from ..config import home
 
-RUNTIMES = [  # name, binary, default OpenAI-compatible base url, model-list path
-    ("ollama", "ollama", "http://127.0.0.1:11434", "/api/tags"),
-    ("lmstudio", "lms", "http://127.0.0.1:1234", "/v1/models"),
-    ("llamacpp", "llama-server", "http://127.0.0.1:8080", "/v1/models"),
-    ("vllm", "vllm", "http://127.0.0.1:8000", "/v1/models"),
-]
 CATALOG = Path(__file__).with_name("catalog.yaml")
 
 
@@ -101,30 +95,9 @@ def _disk() -> dict:
     return {"path": str(target), "free_gb": round(u.free / 1073741824, 1)}
 
 
-async def _probe_runtime(client: httpx.AsyncClient, name, binary, base, path) -> dict:
-    info = {"name": name, "installed": bool(shutil.which(binary)), "running": False,
-            "base_url": base + "/v1", "models": []}
-    try:
-        r = await client.get(base + path)
-        r.raise_for_status()
-        data = r.json()
-        info["running"] = True
-        if name == "ollama":
-            for m in data.get("models", []):
-                d = m.get("details") or {}
-                info["models"].append({"name": m["name"], "size_gb": round(m.get("size", 0) / 1e9, 1),
-                                       "params": d.get("parameter_size"), "quant": d.get("quantization_level"),
-                                       "family": d.get("family")})
-        else:
-            info["models"] = [{"name": m["id"], "size_gb": None} for m in data.get("data", [])]
-    except (httpx.HTTPError, ValueError, KeyError):
-        pass
-    return info
-
-
 async def runtimes() -> list[dict]:
-    async with httpx.AsyncClient(timeout=0.8) as c:
-        return list(await asyncio.gather(*(_probe_runtime(c, *rt) for rt in RUNTIMES)))
+    from .providers import detect as detect_providers
+    return await detect_providers()
 
 
 def hardware(key_env: str = "ANTHROPIC_API_KEY") -> dict:
@@ -146,65 +119,86 @@ async def detect(key_env: str = "ANTHROPIC_API_KEY") -> dict:
 # ---------- recommendations ----------
 
 def memory_budget(info: dict) -> dict:
-    """How much model fits where. Returns fast (all in GPU / unified) and max (with CPU offload) in GB."""
+    """GB of model that fits: `fast` entirely in GPU/unified memory, `ram` extra in system RAM."""
     ram = info["memory"]["total_gb"] or 8
-    avail = info["memory"]["available_gb"] or ram * 0.5
     gpu = max(info["gpus"], key=lambda g: g["vram_gb"] or 0) if info["gpus"] else None
     if gpu and gpu["unified"]:
         fast = ram * 0.65  # macOS lets the GPU wire roughly this much of unified memory
-        return {"fast": fast, "max": fast, "where": "unified memory"}
+        return {"fast": fast, "ram": 0.0, "max": fast, "where": f"{gpu['name']} unified memory"}
+    ram_budget = ram * 0.7  # leave room for the OS and your apps
     if gpu and gpu["vram_gb"]:
         fast = gpu["vram_gb"] * 0.9
-        return {"fast": fast, "max": fast + avail * 0.6, "where": f"{gpu['name']} ({gpu['vram_gb']} GB)"}
-    return {"fast": 0, "max": avail * 0.6, "where": "CPU only"}
+        return {"fast": fast, "ram": ram_budget, "max": fast + ram_budget,
+                "where": f"{gpu['name']} ({gpu['vram_gb']} GB) + {ram:.0f} GB RAM"}
+    return {"fast": 0.0, "ram": ram_budget, "max": ram_budget, "where": f"CPU with {ram:.0f} GB RAM"}
 
 
-def fit(size_gb: float | None, budget: dict) -> str:
+def fit(size_gb: float | None, budget: dict, moe: bool = False) -> str:
+    """fast: all on GPU | moe: MoE with experts in RAM (still quick) | offload: dense, split (slow) |
+    cpu: no GPU | too_big"""
     if not size_gb:
         return "unknown"
-    need = size_gb + 1.0  # KV cache + runtime overhead at a few-k context
+    need = size_gb + 1.0  # KV cache + runtime overhead
     if need <= budget["fast"]:
         return "fast"
     if need <= budget["max"]:
-        return "offload" if budget["fast"] else "cpu"
+        if not budget["fast"]:
+            return "cpu"
+        return "moe" if moe else "offload"
     return "too_big"
+
+
+def _installed_names(info: dict) -> dict[str, list[str]]:
+    """catalog name -> where it's installed (managed llama.cpp file, Ollama hf.co tag, or a server's list)."""
+    from . import llamacpp
+    files = {m["file"] for m in llamacpp.installed_models()}
+    served = {m["name"] for rt in info.get("runtimes", []) for m in rt["models"]}
+    out: dict[str, list[str]] = {}
+    for e in yaml.safe_load(CATALOG.read_text())["chat"]:
+        where = []
+        if e["file"] in files:
+            where.append("managed")
+        if f"hf.co/{e['repo']}:{e['quant']}" in served or e["name"] in served:
+            where.append("server")
+        if where:
+            out[e["name"]] = where
+    return out
 
 
 def recommend(info: dict) -> dict:
     catalog = yaml.safe_load(CATALOG.read_text())
     budget = memory_budget(info)
-    installed = {m["name"]: m for rt in info["runtimes"] for m in rt["models"]}
+    have = _installed_names(info)
     rows = []
     for m in catalog["chat"]:
-        inst = installed.get(m["name"])
-        rows.append({**m, "installed": bool(inst), "fit": fit((inst or m).get("size_gb") or m["size_gb"], budget)})
-    for name, m in installed.items():  # installed models not in the catalog still count
-        if name not in {r["name"] for r in rows} and not _is_embed(name):
-            rows.append({"name": name, "size_gb": m.get("size_gb"), "params": m.get("params"), "tools": None,
-                         "note": "installed", "installed": True, "fit": fit(m.get("size_gb"), budget)})
-    order = {"fast": 0, "offload": 1, "cpu": 2, "unknown": 3, "too_big": 4}
-    # best = biggest model that runs fast; installed wins ties; tool support required
-    candidates = [r for r in rows if r["fit"] == "fast" and r.get("tools") is not False]
-    if not candidates:
-        candidates = [r for r in rows if r["fit"] in ("offload", "cpu") and r.get("tools") is not False]
-    best = max(candidates, key=lambda r: (r["size_gb"] or 0, r["installed"]), default=None)
-    have = max((r for r in candidates if r["installed"]), key=lambda r: r["size_gb"] or 0, default=None)
-    # ponytail: prefer what's installed unless a download is >1.5x bigger (bigger ~ better for agent work)
-    pick = have if have and (have["size_gb"] or 0) * 1.5 >= (best["size_gb"] or 0) else best
-    rows.sort(key=lambda r: (order[r["fit"]], -(r["size_gb"] or 0)))
-    embed_installed = [n for n in installed if _is_embed(n)]
+        f = fit(m["size_gb"], budget, m.get("moe", False))
+        rows.append({**m, "tools": True, "installed": m["name"] in have, "installed_via": have.get(m["name"], []),
+                     "ollama_name": f"hf.co/{m['repo']}:{m['quant']}", "fit": f})
+    known = {r["name"] for r in rows} | {r["ollama_name"] for r in rows}
+    for rt in info.get("runtimes", []):  # whatever else the running servers already have
+        for m in rt["models"]:
+            if m["name"] not in known and not _is_embed(m["name"]):
+                rows.append({"name": m["name"], "size_gb": m.get("size_gb"), "params": m.get("params"), "rank": 0,
+                             "note": f"on {rt['label']}", "installed": True, "installed_via": ["server"],
+                             "fit": fit(m.get("size_gb"), budget), "server": rt["name"]})
+                known.add(m["name"])
+    good = [r for r in rows if r["fit"] in ("fast", "moe") and r.get("rank")]
+    if not good:
+        good = [r for r in rows if r["fit"] in ("offload", "cpu") and r.get("rank")]
+    best = max(good, key=lambda r: r["rank"], default=None)
+    have_best = max((r for r in good if r["installed"]), key=lambda r: r["rank"], default=None)
+    # ponytail: an installed model wins if it's within 6 rank points of the best download
+    pick = have_best if have_best and best and have_best["rank"] >= best["rank"] - 6 else best
+    order = {"fast": 0, "moe": 1, "offload": 2, "cpu": 3, "unknown": 4, "too_big": 5}
+    rows.sort(key=lambda r: (order[r["fit"]], -(r.get("rank") or 0)))
+    embed = catalog["embed"][0]
+    served_embeds = [m["name"] for rt in info.get("runtimes", []) for m in rt["models"] if _is_embed(m["name"])]
+    from . import llamacpp
+    embed_file = any(m["file"] == embed["file"] for m in llamacpp.installed_models())
     return {"budget": budget, "chat": rows, "pick": pick["name"] if pick else None,
-            "embed": embed_installed[0] if embed_installed else catalog["embed"][0]["name"],
-            "embed_installed": bool(embed_installed), "embed_dim": _embed_dim(catalog, embed_installed)}
+            "embed": embed["name"], "embed_entry": embed, "embed_installed": embed_file or bool(served_embeds),
+            "embed_served": served_embeds[0] if served_embeds else None, "embed_dim": embed["dim"]}
 
 
 def _is_embed(name: str) -> bool:
     return "embed" in name.lower()
-
-
-def _embed_dim(catalog, installed: list[str]) -> int:
-    dims = {e["name"]: e["dim"] for e in catalog["embed"]}
-    for n in installed:
-        if n in dims or n.split(":")[0] in dims:
-            return dims.get(n) or dims[n.split(":")[0]]
-    return catalog["embed"][0]["dim"]

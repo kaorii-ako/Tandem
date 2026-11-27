@@ -124,6 +124,10 @@ async def attempt(ctx: Ctx, task: dict, route, prior: Outcome | None, sb) -> Out
         return out
 
     try:
+        if route.provider == "local" and ctx.cfg.harness.local != "builtin" and level == "L1":
+            done = await _harness(ctx, task, route, rid, messages, out, fail, sb)
+            if done is not None:
+                return done
         return await _steps(ctx, task, route, rid, messages, tools, max_steps, out, fail, env, sb, SchemaInvalid)
     except Unavailable as e:
         end_run(ctx, rid, "failed", "local_unavailable" if route.provider == "local" else "provider_unavailable", str(e))
@@ -172,6 +176,11 @@ async def _steps(ctx, task, route, rid, messages, tools, max_steps, out, fail, e
     else:
         return fail("step_limit", f"no result after {max_steps} steps")
 
+    return await _finish(ctx, task, rid, sb, out, fail, final)
+
+
+async def _finish(ctx, task, rid, sb, out, fail, final: str) -> Outcome:
+    """Checks Tandem runs on every result, whoever produced it."""
     out.final = final
     if task.get("output_schema"):
         try:
@@ -189,6 +198,25 @@ async def _steps(ctx, task, route, rid, messages, tools, max_steps, out, fail, e
     out.ok = True
     end_run(ctx, rid, "succeeded", diff=out.diff)
     return out
+
+
+async def _harness(ctx, task, route, rid, messages, out, fail, sb) -> Outcome | None:
+    from . import harness
+    res = await harness.run(ctx, task, route, rid, sb, messages)
+    if res is None:
+        audit.log(ctx.conn, "router", "harness_declined", {"fallback": "builtin"}, task_id=task["id"], run_id=rid)
+        return None
+    msg = {"role": "assistant", "content": res["final"],
+           "tool_calls": [{"id": f"h{i}", "name": c.get("tool") or "?", "args": c.get("args") or {}}
+                          for i, c in enumerate(res["log"])]}
+    record(ctx, rid, msg, trusted=False)
+    ctx.conn.execute("UPDATE runs SET steps=? WHERE id=?", (res["calls"] + 1, rid))
+    out.transcript = messages + [msg]
+    if res["exit"] != 0:
+        return fail("harness_failed", f"{ctx.cfg.harness.local} exited {res['exit']}: {res['stderr'][-1500:]}")
+    if not res["final"] and not res["calls"]:
+        return fail("harness_failed", f"{ctx.cfg.harness.local} produced no answer and made no changes")
+    return await _finish(ctx, task, rid, sb, out, fail, res["final"])
 
 
 # ---------- the ladder ----------

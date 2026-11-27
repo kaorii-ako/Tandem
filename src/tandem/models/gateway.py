@@ -56,8 +56,11 @@ class Gateway:
         """Why Claude can't be used right now, or None if it can."""
         c = self.cfg.claude
         model = model or c.worker
-        if "claude" not in self.clients and not os.environ.get(c.api_key_env):
-            return f"no API key (${c.api_key_env} is unset)"
+        if "claude" not in self.clients:
+            from ..system.claude_auth import unavailable
+            why = unavailable(self.cfg)
+            if why:
+                return why
         if not model:
             return "no Claude model configured"
         if model not in c.prices:

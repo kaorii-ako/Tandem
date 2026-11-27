@@ -34,17 +34,32 @@ def to_anthropic(messages: list[dict]) -> tuple[str, list[dict]]:
     return system, out
 
 
+def make_client(cfg):
+    """One Claude client per sign-in method. Model names are the same on every platform."""
+    if cfg.auth == "account":
+        from ..config import Config
+        from ..system.claude_auth import active_profile
+        return anthropic.AsyncAnthropic(profile=active_profile(Config(claude=cfg)), timeout=cfg.timeout_s)
+    if cfg.auth == "google_cloud":
+        return anthropic.AsyncAnthropicGoogleCloud(project=cfg.gcp_project, workspace_id=cfg.gcp_workspace_id,
+                                                   timeout=cfg.timeout_s)
+    if cfg.auth == "vertex":
+        return anthropic.AsyncAnthropicVertex(project_id=cfg.gcp_project, region=cfg.gcp_region,
+                                              timeout=cfg.timeout_s)
+    return anthropic.AsyncAnthropic(api_key=os.environ.get(cfg.api_key_env) or None, timeout=cfg.timeout_s)
+
+
 class ClaudeClient:
     def __init__(self, cfg):
         self.cfg = cfg
-        self.client = anthropic.AsyncAnthropic(api_key=os.environ.get(cfg.api_key_env) or None,
-                                               timeout=cfg.timeout_s)
+        self.client = make_client(cfg)
 
     async def complete(self, model, messages, tools=None, strict=False) -> Completion:
         system, msgs = to_anthropic(messages)
         kw = {"model": model, "max_tokens": self.cfg.max_tokens, "messages": msgs,
-              "output_config": {"effort": self.cfg.effort},
-              "cache_control": {"type": "ephemeral"}}  # agent loops resend the prefix every step
+              "output_config": {"effort": self.cfg.effort}}
+        if self.cfg.auth != "vertex":  # Vertex: check availability before adding top-level caching
+            kw["cache_control"] = {"type": "ephemeral"}  # agent loops resend the prefix every step
         if system:
             kw["system"] = system
         if tools:
@@ -53,7 +68,7 @@ class ClaudeClient:
         try:
             r = await self.client.messages.create(**kw)
         except (anthropic.APIConnectionError, anthropic.AuthenticationError, anthropic.PermissionDeniedError,
-                anthropic.RateLimitError, anthropic.InternalServerError) as e:
+                anthropic.RateLimitError, anthropic.InternalServerError, anthropic.CredentialsError) as e:
             raise Unavailable(f"Claude unavailable ({e.__class__.__name__})") from e
         text = "".join(b.text for b in r.content if b.type == "text")
         calls = [ToolCall(b.id, b.name, dict(b.input)) for b in r.content if b.type == "tool_use"]

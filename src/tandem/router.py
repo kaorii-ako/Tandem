@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from . import killswitch
 
 SIGNALS = {"malformed_tool_call", "schema_invalid", "tests_failed", "loop_detected", "step_limit",
-           "reviewer_rejected", "refusal", "local_unavailable", "provider_error"}
+           "reviewer_rejected", "refusal", "local_unavailable", "provider_error", "harness_failed"}
 
 
 @dataclass

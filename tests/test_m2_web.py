@@ -47,16 +47,33 @@ def test_save_writes_config_and_refuses_l2(client, tmp_path):
     assert not config.load().claude.worker
 
 
-def test_recommend_prefers_installed_unless_much_smaller():
+def test_recommend_by_hardware():
     from tandem.system.detect import recommend
-    base = {"memory": {"total_gb": 32, "available_gb": 16},
-            "gpus": [{"name": "GPU", "vram_gb": 8, "unified": False}]}
-    small = {**base, "runtimes": [{"running": True, "models": [{"name": "llama3.2:3b", "size_gb": 2.0}]}]}
-    assert recommend(small)["pick"] == "qwen3:8b"  # 2 GB installed vs 5.2 GB available: download wins
-    mid = {**base, "runtimes": [{"running": True, "models": [{"name": "qwen2.5-coder:7b", "size_gb": 4.7}]}]}
-    assert recommend(mid)["pick"] == "qwen2.5-coder:7b"
-    cpu = {"memory": {"total_gb": 8, "available_gb": 6}, "gpus": [], "runtimes": []}
-    assert recommend(cpu)["budget"]["fast"] == 0
+    laptop = {"memory": {"total_gb": 32, "available_gb": 16},
+              "gpus": [{"name": "GPU", "vram_gb": 8, "unified": False}], "runtimes": []}
+    r = recommend(laptop)
+    fits = {x["name"]: x["fit"] for x in r["chat"]}
+    assert fits["qwen3.5-9b"] == "fast" and fits["qwen3.6-35b-a3b"] == "moe" and fits["qwen3.8-27b"] == "offload"
+    assert r["pick"] == "qwen3.6-35b-a3b"  # best MoE: attention on GPU, experts in RAM
+    big = {"memory": {"total_gb": 64, "available_gb": 40},
+           "gpus": [{"name": "GPU", "vram_gb": 24, "unified": False}], "runtimes": []}
+    assert recommend(big)["pick"] == "qwen3.8-27b"  # dense 27B fits fully in 24 GB
+    small = {"memory": {"total_gb": 8, "available_gb": 6}, "gpus": [], "runtimes": []}
+    s = recommend(small)
+    assert s["budget"]["fast"] == 0 and s["pick"] == "qwen3.5-4b"
+    mac = {"memory": {"total_gb": 36, "available_gb": 20},
+           "gpus": [{"name": "Apple M4 Pro", "vram_gb": 36, "unified": True}], "runtimes": []}
+    assert recommend(mac)["pick"] == "qwen3.8-27b"
+
+
+def test_installed_model_preferred_when_close(monkeypatch):
+    from tandem.system import detect
+    info = {"memory": {"total_gb": 32, "available_gb": 16},
+            "gpus": [{"name": "GPU", "vram_gb": 8, "unified": False}],
+            "runtimes": [{"name": "ollama", "label": "Ollama", "running": True,
+                          "models": [{"name": "hf.co/ggml-org/Qwen3-Coder-30B-A3B-Instruct-GGUF:Q4_K_M", "size_gb": 18.0}]}]}
+    r = detect.recommend(info)
+    assert r["pick"] == "qwen3-coder-30b-a3b"  # installed, within 6 points of the best download
 
 
 def test_local_client_flags_malformed_tool_calls():

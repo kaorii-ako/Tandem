@@ -22,13 +22,25 @@ class Strict(BaseModel):
 
 
 class LocalCfg(Strict):
+    provider: str = "ollama"  # any name in system/providers.py, or "custom"
     base_url: str = "http://127.0.0.1:11434/v1"
     model: str = ""
     embed_model: str = ""
+    embed_base_url: str = ""  # defaults to base_url; managed llama.cpp serves embeddings on its own port
     embed_dim: int = 768
     api_key_env: str = ""  # most local servers need no key
-    timeout_s: float = 300
-    max_tokens: int = 4096
+    timeout_s: float = 600
+    max_tokens: int = 8192  # thinking models spend tokens reasoning before they answer
+    thinking: bool = True  # False asks servers that support it to skip the reasoning phase
+    # Tandem-managed llama.cpp (provider: llamacpp, managed: true)
+    managed: bool = False
+    gguf: str = ""  # model file (path or a name in ~/.tandem/models)
+    embed_gguf: str = ""
+    port: int = 8080
+    embed_port: int = 8081
+    ctx: int = 32768
+    gpu_layers: int | None = None  # None = llama.cpp fits layers and MoE experts to your VRAM
+    cpu_moe: bool = False
 
 
 class Price(Strict):
@@ -37,7 +49,14 @@ class Price(Strict):
 
 
 class ClaudeCfg(Strict):
+    # api_key: $api_key_env | account: Anthropic account sign-in (browser; Google sign-in works) via `ant auth login`
+    # google_cloud: Claude on Google Cloud (Anthropic managed), Google sign-in via gcloud | vertex: Vertex AI
+    auth: Literal["api_key", "account", "google_cloud", "vertex"] = "api_key"
     api_key_env: str = "ANTHROPIC_API_KEY"
+    profile: str = ""  # ant profile for auth=account ("" = the active one)
+    gcp_project: str = ""
+    gcp_workspace_id: str = ""  # google_cloud only
+    gcp_region: str = "global"  # vertex region
     planner: str = ""  # model names come from config only, never from code
     reviewer: str = ""
     worker: str = ""
@@ -143,6 +162,15 @@ class McpServer(Strict):
     tiers: dict[str, Tier] = {}  # unlisted MCP tools are 'external' (always approval)
 
 
+class HarnessCfg(Strict):
+    """Who drives the local model on rungs 1-2. Claude (rung 3) always uses Tandem's own loop, so spend caps hold."""
+    local: Literal["builtin", "pi", "opencode", "codex"] = "builtin"
+    isolation: Literal["podman", "host"] = "podman"  # podman: the harness sees only the sandbox copy
+    shell: bool = False  # give the harness a shell tool (always needs approval: it can reach the network)
+    timeout_s: float = 1800
+    pi_image: str = "localhost/tandem-pi:latest"
+
+
 class DaemonCfg(Strict):
     concurrency: int = 2
     port: int = 7777
@@ -164,6 +192,7 @@ class Config(Strict):
     proactive: ProactiveCfg = ProactiveCfg()
     memory: MemoryCfg = MemoryCfg()
     mcp_servers: list[McpServer] = []
+    harness: HarnessCfg = HarnessCfg()
     daemon: DaemonCfg = DaemonCfg()
 
     @property
