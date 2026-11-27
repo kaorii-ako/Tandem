@@ -221,7 +221,15 @@ def cmd_up(a) -> int:
     print(f"Tandem at http://127.0.0.1:{port}{where}   (Ctrl+C stops; `tandem kill` halts agents)")
 
     async def main():
+        from .system import llamacpp
         from .tools.mcp import McpHub
+        if cfg.local.managed:
+            print(f"starting managed llama.cpp with {cfg.local.model}...")
+            try:
+                await asyncio.to_thread(llamacpp.ensure_running, cfg)
+            except Exception as e:  # keep the dashboard up so the user can fix it
+                print(f"  could not start llama.cpp: {e}")
+                audit.log(conn, "daemon", "llamacpp_failed", {"error": str(e)[:500]})
         hub = McpHub(cfg.mcp_servers, conn)
         daemon.mcp_tools = await hub.start()
         daemon.build()
@@ -233,6 +241,8 @@ def cmd_up(a) -> int:
             stop.set()
             await d
             await hub.close()
+            if cfg.local.managed:
+                llamacpp.stop_all(daemon.cfg)
     asyncio.run(main())
     return 0
 
@@ -352,6 +362,145 @@ def cmd_board(a) -> int:
     return 0
 
 
+def _run_job(title: str, fn) -> dict:
+    """Run a background-job function in the foreground with a progress line."""
+    import threading
+    import time
+    from .system.jobs import Job
+    job = Job("cli", "cli", title)
+    out: dict = {}
+
+    def target():
+        try:
+            out["result"] = fn(job)
+        except Exception as e:
+            out["error"] = e
+    t = threading.Thread(target=target, daemon=True)
+    t.start()
+    while t.is_alive():
+        if job.total:
+            pct = job.done * 100 // max(job.total, 1)
+            line = f"{title}: {pct:3d}%  {job.done / 1e9:.2f} of {job.total / 1e9:.2f} GB"
+        else:
+            line = f"{title}: {job.message[:70]}"
+        print("\r" + line.ljust(90), end="", flush=True)
+        time.sleep(0.5)
+    print()
+    if "error" in out:
+        raise SystemExit(f"{title} failed: {out['error']}")
+    return out.get("result") or {}
+
+
+def cmd_models(a) -> int:
+    import asyncio
+    from .system import detect, llamacpp
+    info = asyncio.run(detect.detect())
+    rec = info["recommendations"]
+    if a.action == "pull":
+        entry = next((e for e in llamacpp.catalog()["chat"] + llamacpp.catalog()["embed"] if e["name"] == a.name), None)
+        if not entry:
+            raise SystemExit(f"{a.name} is not in the catalog (tandem models)")
+        if a.ollama:
+            import subprocess
+            return subprocess.call(["ollama", "pull", f"hf.co/{entry['repo']}:{entry.get('quant', 'Q8_0')}"])
+        r = _run_job(f"downloading {entry['name']}", lambda j: llamacpp.download_model(entry, j))
+        print(f"saved {r['path']}")
+        return 0
+    label = {"fast": "fast (all on GPU)", "moe": "good (MoE experts in RAM)", "offload": "slow (split GPU/CPU)",
+             "cpu": "CPU only", "too_big": "too big", "unknown": "?"}
+    print(f"sized for {rec['budget']['where']}\n")
+    for r in rec["chat"]:
+        mark = "*" if r["name"] == rec["pick"] else " "
+        inst = "installed" if r["installed"] else ""
+        print(f" {mark} {r['name']:<22} {r.get('params') or '':<9} {str(r.get('size_gb') or ''):>5} GB  "
+              f"{label[r['fit']]:<27} {inst}")
+    print("\n * recommended.  Download: tandem models pull <name>   (or --ollama to pull into Ollama)")
+    return 0
+
+
+def cmd_llama(a) -> int:
+    from .system import llamacpp
+    cfg = config.load()
+    if a.action == "install":
+        print(llamacpp.pick_build()["why"])
+        r = _run_job("installing llama.cpp", lambda j: llamacpp.install(j))
+        print(f"installed {r['binary']}\n{'GPU visible' if r['gpu_visible'] else 'no GPU visible: CPU only'}")
+    elif a.action == "start":
+        if a.name:
+            cfg.local.model = cfg.local.gguf = a.name
+        _run_job(f"starting {cfg.local.model}", lambda j: llamacpp.ensure_running(cfg, j))
+        print(f"serving {cfg.local.model} at http://127.0.0.1:{cfg.local.port}/v1")
+    elif a.action == "stop":
+        llamacpp.stop_all(cfg)
+        print("stopped")
+    else:
+        b = llamacpp.server_binary()
+        print(f"llama.cpp  {b or 'not installed (tandem llama install)'}")
+        for m in llamacpp.installed_models():
+            print(f"  model    {m['file']} ({m['size_gb']} GB)")
+        for port in (cfg.local.port, cfg.local.embed_port):
+            print(f"  :{port}    {'running' if llamacpp.running_pid(port) else 'stopped'}")
+        if b:
+            print(llamacpp.devices(b).strip())
+    return 0
+
+
+def cmd_claude(a) -> int:
+    import asyncio
+    from .system import claude_auth
+    cfg = config.load()
+    if a.action == "login":
+        kind = "google" if a.google else "account"
+        if kind == "account":
+            print("Opening your browser to sign in to your Anthropic account (Continue with Google works).")
+        else:
+            print("Opening your browser to sign in to Google Cloud.")
+        r = _run_job("waiting for sign-in", lambda j: claude_auth.login(kind, j, cfg.claude.profile))
+        if r.get("url"):
+            print(f"if no browser opened, visit: {r['url']}")
+        new = cfg.model_copy(deep=True)
+        if kind == "account":
+            new.claude.auth = "account"
+        elif new.claude.auth not in ("google_cloud", "vertex"):
+            new.claude.auth = "google_cloud"
+        if new.claude.auth != cfg.claude.auth:
+            config.save(new)
+            print(f"tandem.yaml: claude.auth = {new.claude.auth}")
+        cfg = new
+    if a.action in ("login", "verify"):
+        r = asyncio.run(claude_auth.verify(cfg))
+        print("Claude reachable" + (f": {', '.join(r['models'][:3])}" if r["ok"] else f" - NO: {r['error']}"))
+        return 0 if r["ok"] else 1
+    print(json.dumps(claude_auth.status(cfg), indent=2))
+    return 0
+
+
+def cmd_harness(a) -> int:
+    from .agent import harness
+    cfg = config.load()
+    if a.action == "setup":
+        if a.name != "pi":
+            raise SystemExit("only pi has an isolated container build; opencode runs on the host with approval")
+        _run_job("building the pi container", lambda j: harness.build_pi_image(cfg, j))
+        print(f"built {cfg.harness.pi_image}. Use it with harness: {{local: pi}} in tandem.yaml")
+        return 0
+    for name, v in harness.available(cfg).items():
+        cur = "  <- in use" if cfg.harness.local == name else ""
+        print(f"{name:<9} {'installed' if v['installed'] else 'missing':<10} {v['note']}{cur}")
+    return 0
+
+
+def cmd_service(a) -> int:
+    from .system import service
+    if a.action == "install":
+        print(service.install())
+    elif a.action == "uninstall":
+        print(service.uninstall())
+    else:
+        print(service.status())
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="tandem", description="Local models do the legwork. Claude steps in when it matters.")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -434,6 +583,31 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--procedural", action="store_true", help="a standing instruction agents follow (trusted)")
     s.add_argument("--private", action="store_true", help="never sent to Claude")
     s.set_defaults(fn=cmd_memory)
+
+    s = sub.add_parser("models", help="recommended quantized models for this machine")
+    s.add_argument("action", nargs="?", default="list", choices=["list", "pull"])
+    s.add_argument("name", nargs="?")
+    s.add_argument("--ollama", action="store_true", help="pull into Ollama instead of Tandem's llama.cpp")
+    s.set_defaults(fn=cmd_models)
+
+    s = sub.add_parser("llama", help="Tandem-managed llama.cpp")
+    s.add_argument("action", choices=["install", "start", "stop", "status"])
+    s.add_argument("name", nargs="?", help="catalog model to serve (start)")
+    s.set_defaults(fn=cmd_llama)
+
+    s = sub.add_parser("claude", help="sign in to Claude (Anthropic account, Google Cloud) or check it")
+    s.add_argument("action", choices=["login", "status", "verify"])
+    s.add_argument("--google", action="store_true", help="sign in with Google for Claude on Google Cloud / Vertex")
+    s.set_defaults(fn=cmd_claude)
+
+    s = sub.add_parser("harness", help="external agent harnesses (pi, opencode)")
+    s.add_argument("action", choices=["status", "setup"])
+    s.add_argument("name", nargs="?", default="pi")
+    s.set_defaults(fn=cmd_harness)
+
+    s = sub.add_parser("service", help="run Tandem in the background at login (systemd / launchd)")
+    s.add_argument("action", choices=["install", "uninstall", "status"])
+    s.set_defaults(fn=cmd_service)
 
     s = sub.add_parser("audit", help="show or verify the audit log")
     s.add_argument("-n", type=int, default=20)

@@ -8,7 +8,7 @@ const STEPS = [
   { n: 1, title: "Your machine", next: "Choose a local model" },
   { n: 2, title: "Local model", next: "Set up Claude" },
   { n: 3, title: "Claude", next: "Choose folders" },
-  { n: 4, title: "Folders", next: "Review the config" },
+  { n: 4, title: "Folders and agent", next: "Review the config" },
   { n: 5, title: "Review", next: "Write tandem.yaml" },
 ];
 
@@ -17,8 +17,9 @@ const state = {
   info: null,                 // detection + recommendations
   baseUrl: "http://127.0.0.1:11434/v1",
   model: null, embedModel: "", embedDim: null,
-  probe: null, probing: false, pulling: null,
-  claude: "off", daily: 2, perTask: 0.5,
+  probe: null, probing: false, busy: false, source: null, embedBase: "",
+  claude: "off", daily: 2, perTask: 0.5, cauth: "account", cverified: null,
+  gcp: { project: "", workspace: "", region: "global" }, harness: "builtin",
   scopes: [], home: "", configPath: "", saved: false,
 };
 
@@ -232,15 +233,14 @@ function showHardware(hw) {
 function showRuntimes(rts) {
   const running = rts.filter((r) => r.running);
   const installed = rts.filter((r) => r.installed && !r.running);
-  const names = { ollama: "Ollama", lmstudio: "LM Studio", llamacpp: "llama.cpp", vllm: "vLLM" };
   if (running.length) {
-    const r = running[0];
-    setRow("r-rt", [`${names[r.name]} running`, h("span", { class: "meta" },
-      `${r.models.length} model${r.models.length === 1 ? "" : "s"} installed`)], "Running", "go");
+    const n = running.reduce((a, r) => a + r.models.length, 0);
+    setRow("r-rt", [running.map((r) => r.label).join(", ") + " running", h("span", { class: "meta" },
+      `${n} model${n === 1 ? "" : "s"} available`)], "Running", "go");
   } else if (installed.length) {
-    setRow("r-rt", [`${names[installed[0].name]} installed`, h("span", { class: "meta" }, "not running yet")], "Stopped", "warn");
+    setRow("r-rt", [`${installed.map((r) => r.label).join(", ")} installed`, h("span", { class: "meta" }, "not running yet; Tandem can also run llama.cpp for you")], "Stopped", "warn");
   } else {
-    setRow("r-rt", ["No model server found", h("span", { class: "meta" }, "install Ollama or use any OpenAI-compatible server")], "None", "stop");
+    setRow("r-rt", ["No model server running", h("span", { class: "meta" }, "Tandem can install and run llama.cpp for you")], "Next step", "warn");
   }
 }
 
@@ -250,163 +250,250 @@ function showCapacity(rec) {
   p.hidden = false;
   p.replaceChildren(
     h("dl", { class: "check" },
-      h("div", {}, h("dt", {}, b.fast ? "Runs fast, fully on the GPU" : "Runs on the CPU"),
+      h("div", {}, h("dt", {}, b.fast ? "Fully on the GPU" : "On the CPU"),
         h("dd", {}, b.fast ? `models up to ~${fast} GB` : `up to ~${max} GB, slowly`)),
-      h("div", {}, h("dt", {}, "With CPU offload"), h("dd", {}, `up to ~${max} GB`)),
+      h("div", {}, h("dt", {}, "MoE models, experts in RAM"), h("dd", {}, b.fast ? `up to ~${max} GB` : "n/a")),
       h("div", {}, h("dt", {}, "Recommended model"), h("dd", {}, rec.pick || "none fits"))));
+}
+
+// ---------- jobs ----------
+
+async function waitJob(job, onTick) {
+  for (;;) {
+    const j = await json(`/api/jobs/${job.id}`);
+    onTick?.(j);
+    if (j.status === "done") return j.result;
+    if (j.status === "error") throw new Error(j.error || j.message || "failed");
+    await new Promise((r) => setTimeout(r, 500));
+  }
+}
+function tickInto(bar, label, verb) {
+  return (j) => {
+    if (j.total) {
+      bar.hidden = false;
+      $("i", bar).style.transform = `scaleX(${Math.min(1, j.done / j.total)})`;
+      label.textContent = `${verb} ${Math.round(j.done / j.total * 100)}% of ${(j.total / 1e9).toFixed(1)} GB`;
+    } else if (j.message) label.textContent = j.message.slice(0, 80);
+  };
 }
 
 // ---------- 2. local model ----------
 
-function enterModel() {
-  const info = state.info;
-  if (!info) return;
-  renderRuntimePanel();
-  const rec = info.recommendations;
-  const rows = modelRows();
-  if (!state.model || !rows.some((m) => m.name === state.model))
-    state.model = rows.some((m) => m.name === rec.pick) ? rec.pick : rows[0]?.name ?? null;
-  if (!state.embedModel) state.embedModel = rec.embed;
-  $("#models-lede").textContent = `Sized against ${rec.budget.where}. Models already on this machine are marked Installed. The test runs real prompts and checks the answers, not the model's own opinion of itself.`;
+const lastProbe = {};
+let llama = null;  // /api/llama/status
+
+function runtime(name) { return state.info?.runtimes.find((r) => r.name === name); }
+
+async function enterModel() {
+  if (!state.info) return;
+  llama = await json("/api/llama/status").catch(() => null);
+  if (!state.source) {
+    const running = state.info.runtimes.find((r) => r.running && r.models.length);
+    state.source = running ? running.name : "managed";
+  }
+  renderSources();
+  pickDefaultModel();
   renderModels();
   renderSelected();
 }
 
-function ollama() { return state.info?.runtimes.find((r) => r.name === "ollama"); }
+function renderSources() {
+  const opts = [];
+  const managedNote = llama?.installed ? "Installed. Tandem starts and stops it with the daemon."
+    : `Tandem downloads it for you: ${llama?.build?.why || "prebuilt for your hardware"}.`;
+  opts.push({ v: "managed", t: "Tandem's llama.cpp", d: managedNote, rec: !state.info.runtimes.some((r) => r.running && r.models.length) });
+  for (const r of state.info.runtimes.filter((x) => x.running))
+    opts.push({ v: r.name, t: `${r.label}`, d: `Running at ${r.base_url} · ${r.models.length} model${r.models.length === 1 ? "" : "s"}` });
+  const o = runtime("ollama");
+  if (o && o.installed && !o.running) opts.push({ v: "ollama-start", t: "Ollama", d: "Installed but not running. Selecting it starts it." });
+  opts.push({ v: "custom", t: "Another server", d: "Any OpenAI-compatible URL (vLLM, SGLang, LocalAI, Jan, KoboldCpp…)" });
+  const wrap = $("#sources");
+  wrap.replaceChildren(...opts.map((o) => {
+    const r = h("input", { type: "radio", name: "source", value: o.v, checked: state.source === o.v });
+    r.addEventListener("change", () => chooseSource(o.v));
+    return h("label", {}, r, h("b", {}, o.t, o.rec ? h("span", { class: "tag" }, "Recommended") : null), h("span", {}, o.d));
+  }));
+  $("#custom-fields").hidden = state.source !== "custom";
+}
 
-function renderRuntimePanel() {
-  const p = $("#runtime-panel"), o = ollama();
-  const running = state.info.runtimes.find((r) => r.running);
-  p.replaceChildren();
-  if (running) return;
-  if (o && o.installed) {
-    const btn = h("button", { class: "btn small on-ground", type: "button" }, icon("play"), "Start Ollama");
-    const err = h("p", { class: "error", role: "alert" });
-    btn.addEventListener("click", async () => {
-      btn.disabled = true; btn.lastChild.textContent = "Starting…";
-      try {
-        await json("/api/onboarding/ollama/start", {});
-        const r = await json("/api/onboarding/detect?part=runtimes", {});
-        state.info = await json("/api/onboarding/recommend", { ...state.info, runtimes: r.runtimes });
-        showRuntimes(r.runtimes);
-        enterModel();
-      } catch (e) { err.textContent = e.message; btn.disabled = false; btn.lastChild.textContent = "Start Ollama"; }
-    });
-    p.append(h("div", { class: "panel" }, h("b", {}, "Ollama is installed but not running."),
-      h("p", { class: "lede", style: "margin:6px 0 0" }, "Start it here, or run ollama serve in a terminal."),
-      h("div", { class: "actions" }, btn), err));
-  } else {
-    p.append(h("div", { class: "panel" }, h("b", {}, "No local model server is running."),
-      h("p", { class: "lede", style: "margin:6px 0 0" }, "Install Ollama from ollama.com and reload this page, or point Tandem at another OpenAI-compatible server below.")));
+async function chooseSource(v) {
+  if (v === "ollama-start") {
+    try {
+      say("Starting Ollama");
+      await json("/api/onboarding/ollama/start", {});
+      const r = await json("/api/onboarding/detect?part=runtimes", {});
+      state.info = await json("/api/onboarding/recommend", { ...state.info, runtimes: r.runtimes });
+      showRuntimes(r.runtimes);
+      v = "ollama";
+    } catch (e) { say(`Ollama did not start: ${e.message}`); v = "managed"; }
   }
+  state.source = v; state.probe = null; state.model = null;
+  renderSources(); pickDefaultModel(); renderModels(); renderSelected(); updateNext();
 }
 
 function modelRows() {
-  // A non-Ollama server can only serve what it already has; the catalog is for Ollama downloads.
-  const running = state.info.runtimes.find((r) => r.running);
   const chat = state.info.recommendations.chat;
-  if (running && running.name !== "ollama" && state.baseUrl === running.base_url) return chat.filter((m) => m.installed);
-  return chat;
+  if (state.source === "managed" || state.source === "ollama") return chat.filter((m) => m.repo || (m.server === state.source));
+  if (state.source === "custom") return chat.filter((m) => m.custom);
+  const rt = runtime(state.source);
+  const names = new Set((rt?.models || []).map((m) => m.name));
+  return chat.filter((m) => names.has(m.name) || names.has(m.ollama_name));
 }
 
+function pickDefaultModel() {
+  const rows = modelRows(), rec = state.info.recommendations;
+  if (state.model && rows.some((m) => m.name === state.model)) return;
+  const inst = rows.filter((m) => installedHere(m));
+  state.model = rows.some((m) => m.name === rec.pick) ? rec.pick : (inst[0] || rows[0])?.name ?? null;
+}
+
+function installedHere(m) {
+  if (state.source === "managed") return (llama?.models || []).some((f) => f.file === m.file);
+  if (state.source === "ollama") return (runtime("ollama")?.models || []).some((x) => x.name === m.ollama_name || x.name === m.name);
+  return true;
+}
+
+function serveName(m) { return state.source === "ollama" && m.ollama_name ? m.ollama_name : m.name; }
+function baseFor() {
+  if (state.source === "managed") return "http://127.0.0.1:8080/v1";
+  if (state.source === "custom") return state.baseUrl;
+  return runtime(state.source)?.base_url || state.baseUrl;
+}
+
+const FIT = { fast: "Fast: all on GPU", moe: "Good: experts in RAM", offload: "Slow: split GPU/CPU", cpu: "CPU only, slow",
+              too_big: "Too big for this machine", unknown: "Size unknown" };
+
 function renderModels() {
-  const rows = modelRows();
+  const rows = modelRows(), rec = state.info.recommendations;
+  $("#models-lede").textContent = state.source === "managed" || state.source === "ollama"
+    ? `Quantized open models, sized against ${rec.budget.where}. Mixture-of-experts models keep their experts in system RAM and still run quickly. The test runs real prompts and checks the answers.`
+    : "Models this server already has. The test runs real prompts and checks the answers.";
   const board = $("#model-board");
-  const fitText = { fast: "Runs fast on GPU", offload: "Fits with offload, slower", cpu: "CPU only, slow", too_big: "Too big for this machine", unknown: "Size unknown" };
+  if (!rows.length) { board.replaceChildren(h("p", { class: "empty" }, "This server reports no models. Load one in it, then reload this page.")); return; }
   board.replaceChildren(...rows.map((m) => {
     const id = `m-${m.name.replace(/[^\w]/g, "-")}`;
     const input = h("input", { type: "radio", name: "model", id, value: m.name, checked: m.name === state.model,
-      disabled: m.fit === "too_big" && !m.installed });
-    input.addEventListener("change", () => { state.model = m.name; state.probe = state.info ? (lastProbe[m.name] || null) : null; renderSelected(); updateNext(); });
+      disabled: m.fit === "too_big" && !installedHere(m) });
+    input.addEventListener("change", () => { state.model = m.name; state.probe = lastProbe[m.name] || null; renderSelected(); updateNext(); });
     return h("label", { class: `row ${m.fit}`, for: id },
       input,
       h("span", {}, h("span", { class: "name" }, m.name),
-        m.name === state.info.recommendations.pick ? h("span", { class: "tag" }, "Recommended") : null,
-        m.installed ? h("span", { class: "tag inst" }, "Installed") : null,
-        h("span", { class: "why" }, [m.params, m.note].filter(Boolean).join(" · "))),
+        m.name === rec.pick ? h("span", { class: "tag" }, "Recommended") : null,
+        installedHere(m) && m.repo ? h("span", { class: "tag inst" }, "Downloaded") : null,
+        h("span", { class: "why" }, [m.params, m.quant, m.note].filter(Boolean).join(" · "))),
       h("span", { class: "fit size" }, m.size_gb ? `${m.size_gb} GB` : ""),
-      h("span", { class: `fit ${m.fit}` }, fitText[m.fit]));
+      h("span", { class: `fit ${m.fit}` }, FIT[m.fit] || ""));
   }));
 }
-
-const lastProbe = {};
 
 function selectedRow() { return state.info.recommendations.chat.find((m) => m.name === state.model); }
 
 function renderSelected() {
   const p = $("#selected-panel");
-  const m = selectedRow() || { name: state.model, installed: true, size_gb: null };
-  if (!state.model) { p.hidden = true; return; }
+  const m = selectedRow();
+  if (!m) { p.hidden = true; return; }
   p.hidden = false;
-  const o = ollama();
-  const usingOllama = state.baseUrl.includes(":11434");
-  const canPull = usingOllama && o && o.running && !m.installed;
   const err = h("p", { class: "error", role: "alert" });
-  const bar = h("div", { class: "progress", hidden: !state.pulling }, h("i"));
-  const pullBtn = canPull ? h("button", { class: "btn small on-ground", type: "button", disabled: !!state.pulling },
-    icon("down"), m.size_gb ? `Download ${m.size_gb} GB` : "Download") : null;
-  const testBtn = h("button", { class: "btn small" + (canPull ? " quiet" : " on-ground"), type: "button",
-    disabled: state.probing || canPull }, icon("play"), state.probing ? "Testing…" : state.probe ? "Test again" : "Test this model");
-  pullBtn?.addEventListener("click", () => pull(m, pullBtn, bar, err));
-  testBtn.addEventListener("click", () => runProbe(err));
-
-  const embedInstalled = state.info.recommendations.embed_installed;
-  const embedBtn = usingOllama && o?.running && !embedInstalled
-    ? h("button", { class: "btn small quiet", type: "button" }, icon("down"), `Add ${state.embedModel}`) : null;
-  embedBtn?.addEventListener("click", () => pull({ name: state.embedModel, size_gb: 0.3, embed: true }, embedBtn, bar, err));
-
+  const bar = h("div", { class: "progress", hidden: true }, h("i"));
+  const label = h("span", {});
+  const actions = [];
+  const busy = state.busy;
+  const installed = installedHere(m);
+  if (state.source === "managed" && !llama?.installed) {
+    actions.push(h("button", { class: "btn small on-ground", type: "button", disabled: busy, onclick: () => installLlama(bar, label, err) },
+      icon("down"), "Install llama.cpp"));
+  } else if (!installed && (state.source === "managed" || state.source === "ollama")) {
+    actions.push(h("button", { class: "btn small on-ground", type: "button", disabled: busy, onclick: () => downloadModel(m, bar, label, err) },
+      icon("down"), `Download ${m.size_gb} GB`));
+  } else {
+    actions.push(h("button", { class: "btn small on-ground", type: "button", disabled: busy, onclick: () => startAndTest(m, bar, label, err) },
+      icon("play"), state.probe ? "Test again" : state.source === "managed" ? "Start and test" : "Test this model"));
+  }
   p.replaceChildren(...[
-    h("b", {}, state.model),
-    h("span", { class: "fit", style: "margin-left:10px" }, state.baseUrl),
-    h("div", { class: "actions" }, pullBtn, testBtn, embedBtn), bar, err,
+    h("b", {}, m.name),
+    h("span", { class: "fit", style: "margin-left:10px" }, state.source === "managed" ? "runs in Tandem's llama.cpp" : baseFor()),
+    m.fit === "moe" ? h("p", { class: "note" }, "Attention layers go on the GPU, expert weights stay in system RAM. llama.cpp places them automatically.") : null,
+    h("div", { class: "actions" }, ...actions, label), bar, err,
     state.probe ? probeGrid(state.probe) : null,
-    h("p", { class: "lede", style: "margin:16px 0 0" }, embedInstalled
-      ? `Memory search will use ${state.embedModel} for meaning-based recall.`
-      : `Optional: ${state.embedModel} adds meaning-based memory search. Without it, search is keyword-only.`),
   ].filter(Boolean));
 }
 
-async function pull(m, btn, bar, err) {
-  state.pulling = m.name; btn.disabled = true; bar.hidden = false; err.textContent = "";
-  const fill = $("i", bar);
+async function installLlama(bar, label, err) {
+  state.busy = true; renderSelected();
   try {
-    const r = await api("/api/onboarding/ollama/pull", { model: m.name });
-    const reader = r.body.getReader(); const dec = new TextDecoder(); let buf = "";
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buf += dec.decode(value, { stream: true });
-      let i;
-      while ((i = buf.indexOf("\n")) >= 0) {
-        const line = buf.slice(0, i); buf = buf.slice(i + 1);
-        if (!line.trim()) continue;
-        const ev = JSON.parse(line);
-        if (ev.error) throw new Error(ev.error);
-        if (ev.total) {
-          const pct = Math.round((ev.completed || 0) / ev.total * 100);
-          fill.style.transform = `scaleX(${pct / 100})`;
-          btn.lastChild.textContent = `${pct}% of ${(ev.total / 1e9).toFixed(1)} GB`;
-        } else if (ev.status) btn.lastChild.textContent = ev.status.replace(/^pulling [0-9a-f]+$/, "Downloading");
-      }
-    }
-    const rt = await json("/api/onboarding/detect?part=runtimes", {});
-    state.info = await json("/api/onboarding/recommend", { ...state.info, runtimes: rt.runtimes });
-    say(`${m.name} downloaded`);
-  } catch (e) { err.textContent = `Download failed: ${e.message}`; }
-  state.pulling = null;
-  renderModels(); renderSelected();
+    const job = await json("/api/llama/install", {});
+    const r = await waitJob(job, tickInto(bar, label, "Downloading llama.cpp"));
+    say(r.gpu_visible ? "llama.cpp installed; GPU detected" : "llama.cpp installed; running on CPU");
+  } catch (e) { err.textContent = `Install failed: ${e.message}`; }
+  llama = await json("/api/llama/status").catch(() => llama);
+  state.busy = false; renderSources(); renderModels(); renderSelected();
 }
 
-async function runProbe(err) {
-  state.probing = true; renderSelected(); updateNext();
+async function downloadModel(m, bar, label, err) {
+  state.busy = true; renderSelected();
+  const p = $("#selected-panel");
   try {
-    const embed = state.info.recommendations.embed_installed ? state.embedModel : "";
-    const res = await json("/api/onboarding/probe", { base_url: state.baseUrl, model: state.model, embed_model: embed });
-    state.probe = res; lastProbe[state.model] = res;
-    if (res.embed_dim) state.embedDim = res.embed_dim;
+    if (state.source === "ollama") {
+      await pullOllama(m.ollama_name, $(".progress", p), $(".actions span:last-child", p));
+    } else {
+      const job = await json("/api/llama/download", { name: m.name });
+      await waitJob(job, tickInto($(".progress", p), $(".actions span:last-child", p), "Downloading"));
+    }
+    say(`${m.name} downloaded and verified`);
+  } catch (e) { state.busy = false; renderSelected(); $("#selected-panel .error").textContent = `Download failed: ${e.message}`; return; }
+  await refreshInstalled();
+  state.busy = false; renderModels(); renderSelected();
+}
+
+async function pullOllama(name, bar, label) {
+  const r = await api("/api/onboarding/ollama/pull", { model: name });
+  const reader = r.body.getReader(); const dec = new TextDecoder(); let buf = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let i;
+    while ((i = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, i); buf = buf.slice(i + 1);
+      if (!line.trim()) continue;
+      const ev = JSON.parse(line);
+      if (ev.error) throw new Error(ev.error);
+      if (ev.total) tickInto(bar, label, "Downloading")({ done: ev.completed || 0, total: ev.total });
+    }
+  }
+}
+
+async function refreshInstalled() {
+  llama = await json("/api/llama/status").catch(() => llama);
+  const rt = await json("/api/onboarding/detect?part=runtimes", {});
+  state.info = await json("/api/onboarding/recommend", { ...state.info, runtimes: rt.runtimes });
+}
+
+async function startAndTest(m, bar, label, err) {
+  state.busy = true; state.probing = true; renderSelected(); updateNext();
+  const p = $("#selected-panel");
+  bar = $(".progress", p); label = $(".actions span:last-child", p);
+  try {
+    let base = baseFor(), embedBase = "", embedModel = "", embedDim = null;
+    if (state.source === "managed") {
+      const emb = state.info.recommendations.embed_entry;
+      if (!(llama?.models || []).some((f) => f.file === emb.file)) {
+        const dj = await json("/api/llama/download", { name: emb.name });
+        await waitJob(dj, tickInto(bar, label, "Downloading the memory model"));
+      }
+      const job = await json("/api/llama/start", { name: m.name, embed: emb.name });
+      const r = await waitJob(job, (j) => { label.textContent = j.message || "Starting llama.cpp"; });
+      base = r.base_url; embedBase = r.embed_base_url; embedModel = r.embed_model; embedDim = r.embed_dim;
+    } else if (state.info.recommendations.embed_served) {
+      embedModel = state.info.recommendations.embed_served;
+    }
+    label.textContent = "Testing with real prompts…";
+    const res = await json("/api/onboarding/probe", { base_url: base, model: serveName(m), embed_model: embedBase ? "" : embedModel });
+    Object.assign(state, { baseUrl: base, embedBase, embedModel, embedDim: embedDim || res.embed_dim || null });
+    state.probe = res; lastProbe[m.name] = res;
     say(probeSummary(res));
-  } catch (e) { state.probe = null; state.probing = false; renderSelected(); $("#selected-panel .error").textContent = e.message; updateNext(); return; }
-  state.probing = false; renderSelected(); updateNext();
+  } catch (e) { state.probe = null; err = $("#selected-panel .error"); state.busy = false; state.probing = false; renderSelected(); $("#selected-panel .error").textContent = e.message; updateNext(); return; }
+  state.busy = false; state.probing = false; renderSelected(); updateNext();
 }
 
 function probeSummary(p) {
@@ -431,52 +518,116 @@ $("#c-use").addEventListener("click", () => {
   const url = $("#c-url").value.trim(), model = $("#c-model").value.trim();
   if (!url || !model) return;
   state.baseUrl = url; state.model = model; state.probe = null;
-  if (!state.info.recommendations.chat.some((m) => m.name === model))
-    state.info.recommendations.chat.unshift({ name: model, installed: true, fit: "unknown", size_gb: null, note: url });
+  const chat = state.info.recommendations.chat;
+  if (!chat.some((m) => m.name === model)) chat.unshift({ name: model, custom: true, fit: "unknown", size_gb: null, note: url });
   renderModels(); renderSelected(); updateNext();
 });
 
 // ---------- 3. claude ----------
 
-let claudeInit = false;
-function enterClaude() {
-  const c = state.info.claude;
+const METHODS = [
+  { v: "account", t: "Sign in with your Anthropic account", d: "Opens your browser. Continue with Google works there. Tandem never sees your password." },
+  { v: "google_cloud", t: "Google Cloud", d: "Claude on Google Cloud (Anthropic managed). Sign in with Google; billed to your Cloud project." },
+  { v: "vertex", t: "Vertex AI", d: "Claude on Google's Vertex AI. Sign in with Google; billed to your Cloud project." },
+  { v: "api_key", t: "API key", d: "A key in an environment variable. Never written to disk by Tandem." },
+];
+
+let claudeInit = false, claudeStatus = null;
+async function enterClaude() {
   if (!claudeInit) {
     claudeInit = true;
-    if (c.key_present) state.claude = "on";
     $(`input[name="claude"][value="${state.claude}"]`).checked = true;
     $("#daily").value = state.daily; $("#pertask").value = state.perTask;
     document.querySelectorAll('input[name="claude"]').forEach((r) => r.addEventListener("change", () => {
-      state.claude = r.value; $("#caps").hidden = state.claude !== "on"; updateNext();
+      state.claude = r.value; $("#claude-setup").hidden = state.claude !== "on"; updateNext();
     }));
     $("#daily").addEventListener("input", (e) => { state.daily = Number(e.target.value); });
     $("#pertask").addEventListener("input", (e) => { state.perTask = Number(e.target.value); });
   }
-  $("#caps").hidden = state.claude !== "on";
-  $("#claude-board").replaceChildren(h("div", { class: "row" },
-    h("div", { class: "picto" }, icon("stairs")),
-    h("div", { class: "label" }, "API key"),
-    h("div", { class: "value" }, c.key_present ? `Found in $${c.key_env}` : `$${c.key_env} is not set`),
-    statusEl(c.key_present ? "Found" : "Not set", c.key_present ? "go" : "")));
-  const help = $("#key-help");
-  help.hidden = c.key_present;
-  if (!c.key_present) {
-    const line = h("span", { id: "export-line" }, `export ${c.key_env}=sk-ant-…`);
-    help.replaceChildren(
-      h("p", { class: "lede", style: "margin:0 0 12px" }, "Tandem reads the key from the environment and never writes it to disk. Add it to your shell profile, restart tandem up, then check again."),
-      h("div", { class: "codeline" }, line, h("button", { class: "btn small quiet", type: "button", "data-copy": "export-line" }, "Copy")),
-      h("div", { class: "actions" }, h("button", { class: "btn small quiet", type: "button", onclick: async () => {
-        const hw = await json("/api/onboarding/detect?part=hardware", {});
-        state.info.claude = hw.claude; enterClaude(); say(hw.claude.key_present ? "Key found" : "Key still not set");
-      } }, "Check again")));
-  }
+  $("#claude-setup").hidden = state.claude !== "on";
+  claudeStatus = await json("/api/claude/status").catch(() => null);
+  renderMethods();
 }
 
-// ---------- 4. folders ----------
+function renderMethods() {
+  $("#claude-methods").replaceChildren(...METHODS.map((m) => {
+    const r = h("input", { type: "radio", name: "cmethod", value: m.v, checked: state.cauth === m.v });
+    r.addEventListener("change", () => { state.cauth = m.v; state.cverified = null; renderMethods(); updateNext(); });
+    return h("label", {}, r, h("b", {}, m.t, m.v === "account" ? h("span", { class: "tag" }, "Easiest") : null), h("span", {}, m.d));
+  }));
+  renderClaudeDetail();
+}
 
-function enterScopes() {
+function renderClaudeDetail() {
+  const d = $("#claude-detail"), s = claudeStatus || {};
+  const err = h("p", { class: "error", role: "alert" });
+  const out = h("p", { class: "note" });
+  const verify = h("button", { class: "btn small quiet", type: "button", onclick: () => verifyClaude(out, err) }, "Check it works");
+  const kids = [];
+  if (state.cauth === "account") {
+    const signed = s.account?.signed_in;
+    kids.push(h("p", { class: "note", style: "margin-top:0" }, signed ? `Signed in (profile ${s.account.profile}).`
+      : "Uses Anthropic's official CLI (ant). Tandem installs it if needed, then your browser opens."));
+    kids.push(h("div", { class: "actions" },
+      h("button", { class: "btn small on-ground", type: "button", onclick: () => signIn("account", out, err) }, signed ? "Sign in again" : "Sign in with browser"), verify));
+  } else if (state.cauth === "google_cloud" || state.cauth === "vertex") {
+    const proj = h("input", { type: "text", value: state.gcp.project, placeholder: "my-gcp-project", spellcheck: "false", "aria-label": "Google Cloud project" });
+    proj.addEventListener("input", () => { state.gcp.project = proj.value.trim(); });
+    const second = state.cauth === "google_cloud"
+      ? h("input", { type: "text", value: state.gcp.workspace, placeholder: "wrkspc_…", spellcheck: "false", "aria-label": "Claude workspace id" })
+      : h("input", { type: "text", value: state.gcp.region, placeholder: "global", spellcheck: "false", "aria-label": "Vertex region" });
+    second.addEventListener("input", () => { if (state.cauth === "google_cloud") state.gcp.workspace = second.value.trim(); else state.gcp.region = second.value.trim(); });
+    kids.push(h("div", { class: "fields" },
+      h("div", { class: "field" }, h("label", {}, "Google Cloud project"), proj),
+      h("div", { class: "field" }, h("label", {}, state.cauth === "google_cloud" ? "Claude workspace id" : "Region"), second)));
+    kids.push(h("p", { class: "note" }, s.google?.gcloud ? (s.google.signed_in ? "Google sign-in found." : "Sign in with Google through the Google Cloud CLI.")
+      : "Needs the Google Cloud CLI (gcloud): cloud.google.com/sdk. Install it, then sign in here."));
+    kids.push(h("div", { class: "actions" },
+      h("button", { class: "btn small on-ground", type: "button", disabled: !s.google?.gcloud, onclick: () => signIn("google", out, err) }, "Sign in with Google"), verify));
+  } else {
+    const env = s.api_key?.env || "ANTHROPIC_API_KEY";
+    kids.push(h("p", { class: "note", style: "margin-top:0" }, s.api_key?.present ? `$${env} is set.` : `$${env} is not set. Add it to your shell profile and restart tandem up:`));
+    if (!s.api_key?.present) kids.push(h("div", { class: "codeline" }, h("span", { id: "export-line" }, `export ${env}=sk-ant-…`),
+      h("button", { class: "btn small quiet", type: "button", "data-copy": "export-line" }, "Copy")));
+    kids.push(h("div", { class: "actions" }, verify));
+  }
+  if (state.cverified) kids.push(h("p", { class: "note" }, statusEl(state.cverified.ok ? "Connected" : "Not working", state.cverified.ok ? "go" : "stop")));
+  d.replaceChildren(...kids, out, err);
+}
+
+function claudePayload() {
+  return { enabled: state.claude === "on", auth: state.cauth, gcp_project: state.gcp.project,
+           gcp_workspace_id: state.gcp.workspace, gcp_region: state.gcp.region || "global" };
+}
+
+async function signIn(kind, out, err) {
+  err.textContent = ""; out.textContent = "Waiting for you to finish signing in in your browser…";
+  try {
+    const job = await json("/api/claude/login", { kind });
+    const r = await waitJob(job, (j) => { if (j.result?.url) { out.replaceChildren("If no browser opened, ", h("a", { href: j.result.url, target: "_blank", rel: "noopener" }, "open the sign-in page"), "."); } });
+    out.textContent = "Signed in.";
+    claudeStatus = await json("/api/claude/status").catch(() => claudeStatus);
+    await verifyClaude(out, err);
+  } catch (e) { err.textContent = e.message; out.textContent = ""; }
+}
+
+async function verifyClaude(out, err) {
+  err.textContent = ""; out.textContent = "Checking…";
+  const r = await json("/api/claude/verify", claudePayload()).catch((e) => ({ ok: false, error: e.message }));
+  state.cverified = r;
+  say(r.ok ? "Claude is reachable" : "Claude is not reachable yet");
+  renderClaudeDetail();
+  if (!r.ok) $("#claude-detail .error").textContent = r.error;
+}
+
+// ---------- 4. folders and agent ----------
+
+let harnessInfo = null;
+async function enterScopes() {
   if (!state.scopes.length) state.scopes.push({ path: "", level: "L1" });
   renderScopes();
+  harnessInfo = await json("/api/harness").catch(() => null);
+  renderHarnesses();
 }
 function renderScopes() {
   const wrap = $("#scopes");
@@ -500,16 +651,54 @@ $("#add-scope").addEventListener("click", () => {
   $("#scopes .scope-row:last-child input").focus();
 });
 
+const HARNESS = { builtin: "Tandem's built-in agent", pi: "pi", opencode: "OpenCode" };
+function renderHarnesses() {
+  const hi = harnessInfo || { builtin: { installed: true, note: "" } };
+  $("#harnesses").replaceChildren(...Object.keys(HARNESS).map((k) => {
+    const v = hi[k] || { installed: false, note: "not installed" };
+    const r = h("input", { type: "radio", name: "harness", value: k, checked: state.harness === k, disabled: !v.installed });
+    r.addEventListener("change", () => { state.harness = k; renderHarnesses(); });
+    return h("label", {}, r, h("b", {}, HARNESS[k], v.isolated && k !== "builtin" ? h("span", { class: "tag inst" }, "Isolated") : null),
+      h("span", {}, v.installed ? v.note : `${v.note || "not installed"}`));
+  }));
+  const d = $("#harness-detail");
+  const pi = hi.pi || {};
+  if (state.harness === "pi" && pi.podman && !pi.image) {
+    const out = h("p", { class: "note" }), err = h("p", { class: "error", role: "alert" });
+    const btn = h("button", { class: "btn small on-ground", type: "button" }, "Build the isolated container");
+    btn.addEventListener("click", async () => {
+      btn.disabled = true; out.textContent = "Building (about a minute)…";
+      try {
+        const job = await json("/api/harness/build-pi", {});
+        await waitJob(job, (j) => { out.textContent = (j.message || "").slice(0, 100); });
+        harnessInfo = await json("/api/harness"); say("pi container ready"); renderHarnesses();
+      } catch (e) { err.textContent = e.message; btn.disabled = false; }
+    });
+    d.replaceChildren(h("div", { class: "panel" }, h("p", { class: "note", style: "margin-top:0" },
+      "Without the container, pi runs on your machine and every launch waits for your approval. With it, pi only sees the sandbox copy, so it can work unattended."),
+      h("div", { class: "actions" }, btn), out, err));
+  } else d.replaceChildren();
+}
+
 // ---------- 5. review ----------
 
 function payload() {
+  const m = selectedRow();
+  const managed = state.source === "managed";
+  const rec = state.info.recommendations;
   return {
-    local: { base_url: state.baseUrl, model: state.model,
-             embed_model: state.info.recommendations.embed_installed ? state.embedModel : "",
-             embed_dim: state.embedDim || state.info.recommendations.embed_dim },
-    claude_enabled: state.claude === "on",
+    local: {
+      provider: managed ? "llamacpp" : state.source === "custom" ? "custom" : state.source,
+      base_url: managed ? "http://127.0.0.1:8080/v1" : baseFor(),
+      model: m ? serveName(m) : state.model,
+      embed_model: state.embedModel || "", embed_base_url: state.embedBase || "",
+      embed_dim: state.embedDim || rec.embed_dim,
+      managed, gguf: managed && m ? m.name : "", embed_gguf: managed && state.embedModel ? state.embedModel : "",
+    },
+    claude: claudePayload(),
     daily_usd: Number(state.daily) || 0, per_task_usd: Number(state.perTask) || 0,
     scopes: state.scopes.filter((s) => s.path.trim()).map((s) => ({ path: s.path.trim(), level: s.level })),
+    harness: state.harness,
   };
 }
 
@@ -561,8 +750,13 @@ document.addEventListener("click", async (e) => {
     const s = await json("/api/onboarding/state");
     state.home = s.home; state.configPath = s.config_path;
     if (s.configured) {
-      state.model = s.local.model; state.baseUrl = s.local.base_url;
+      state.model = s.local.managed ? s.local.gguf : s.local.model; state.baseUrl = s.local.base_url;
+      state.source = s.local.managed ? "managed" : s.local.provider;
       state.claude = s.claude_enabled ? "on" : "off";
+      state.cauth = s.claude.auth;
+      state.gcp = { project: s.claude.gcp_project, workspace: s.claude.gcp_workspace_id, region: s.claude.gcp_region };
+      state.harness = s.harness;
+      state.embedBase = s.local.embed_base_url;
       state.daily = s.budget.daily_usd; state.perTask = s.budget.per_task_usd;
       state.scopes = s.scopes.map((x) => ({ path: x.path, level: x.level }));
       if (s.local.embed_model) state.embedModel = s.local.embed_model;

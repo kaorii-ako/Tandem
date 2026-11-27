@@ -87,7 +87,13 @@ class Gateway:
         """Embeddings are always local. None if no embed model or it's unreachable."""
         if not self.cfg.local.embed_model:
             return None
+        if "embed" not in self.clients:
+            if self.cfg.local.embed_base_url:
+                from .local import LocalClient
+                self.clients["embed"] = LocalClient(self.cfg.local, base_url=self.cfg.local.embed_base_url)
+            else:
+                self.clients["embed"] = self.client("local")
         try:
-            return await self.client("local").embed(self.cfg.local.embed_model, texts)
+            return await self.clients["embed"].embed(self.cfg.local.embed_model, texts)
         except Exception:  # unreachable, wrong model type, bad dims: fall back to keyword search
             return None

@@ -304,3 +304,38 @@ def plan(entry: dict, info: dict) -> dict:
         frac = max(0.0, (b["fast"] - 1.0) / entry["size_gb"])
         return {"cpu_moe": False, "gpu_layers": max(1, int(frac * 64)), "how": f"about {int(frac * 100)}% on the GPU"}
     return {"cpu_moe": False, "gpu_layers": 0, "how": "on the CPU"}
+
+
+# ---------- what the daemon calls ----------
+
+def resolve_gguf(name_or_path: str) -> Path:
+    """A catalog name, a file name in ~/.tandem/models, or a path."""
+    if not name_or_path:
+        raise FileNotFoundError("no model file configured")
+    for section in ("chat", "embed"):
+        for e in catalog()[section]:
+            if e["name"] == name_or_path:
+                return model_path(e)
+    p = Path(name_or_path).expanduser()
+    return p if p.is_absolute() or p.exists() else models_dir() / name_or_path
+
+
+def ensure_running(cfg, job=None) -> dict:
+    """Start the managed chat (and embedding) servers if they aren't up. Idempotent."""
+    loc = cfg.local
+    started = {}
+    if not running_pid(loc.port):
+        start(resolve_gguf(loc.gguf), loc.port, loc.model, ctx=loc.ctx, gpu_layers=loc.gpu_layers, cpu_moe=loc.cpu_moe)
+        started["chat"] = loc.port
+    if loc.embed_gguf and not running_pid(loc.embed_port):
+        start(resolve_gguf(loc.embed_gguf), loc.embed_port, loc.embed_model, ctx=2048, embedding=True)
+        started["embed"] = loc.embed_port
+    wait_ready(loc.port, job=job)
+    if loc.embed_gguf:
+        wait_ready(loc.embed_port, job=job)
+    return started
+
+
+def stop_all(cfg) -> None:
+    stop(cfg.local.port)
+    stop(cfg.local.embed_port)

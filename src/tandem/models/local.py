@@ -62,6 +62,8 @@ class LocalClient:
             kw["tools"] = tool_defs(tools)
         if strict:
             kw["temperature"] = 0
+        if not self.cfg.thinking:  # llama.cpp / vLLM / SGLang honour this; other servers ignore it
+            kw["extra_body"] = {"chat_template_kwargs": {"enable_thinking": False}}
         try:
             r = await self.client.chat.completions.create(**kw)
         except (openai.APIConnectionError, openai.APITimeoutError) as e:

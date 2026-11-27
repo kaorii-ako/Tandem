@@ -60,18 +60,18 @@
 
   <!-- 2. local model -->
   <section class="step" data-step="2" hidden>
-    <div id="runtime-panel"></div>
-    <h2 id="models-h">Pick a model</h2>
-    <p class="lede" id="models-lede"></p>
-    <div class="board models" id="model-board" role="radiogroup" aria-labelledby="models-h"></div>
-    <details class="panel notice" id="custom">
-      <summary>Use another OpenAI-compatible server</summary>
-      <div class="fields" style="margin-top:16px">
+    <h2 id="src-h">Where your models run</h2>
+    <div class="choice" id="sources" role="radiogroup" aria-labelledby="src-h"></div>
+    <div class="panel notice" id="custom-fields" hidden>
+      <div class="fields">
         <div class="field"><label for="c-url">Base URL</label><input id="c-url" type="url" placeholder="http://127.0.0.1:8080/v1"></div>
         <div class="field"><label for="c-model">Model name</label><input id="c-model" type="text" placeholder="my-model" spellcheck="false"></div>
       </div>
       <div class="actions"><button class="btn small quiet" id="c-use" type="button">Use this server</button></div>
-    </details>
+    </div>
+    <h2 id="models-h">Pick a model</h2>
+    <p class="lede" id="models-lede"></p>
+    <div class="board models" id="model-board" role="radiogroup" aria-labelledby="models-h"></div>
     <div class="panel" id="selected-panel" hidden></div>
   </section>
 
@@ -80,16 +80,16 @@
     <p class="lede">Claude is optional. When a local attempt fails on an objective signal (broken tool call, failing
       tests, a stuck loop), Tandem can hand the task, the attempt and the failure reason to Claude. Tasks you mark
       private never go there.</p>
-    <div class="board" id="claude-board"></div>
-    <div class="panel" id="key-help" hidden></div>
-    <h2>When local attempts fail</h2>
     <div class="choice" role="radiogroup" aria-label="Claude usage">
       <label><input type="radio" name="claude" value="on"><b>Escalate to Claude</b>
-        <span>Within the spending caps below. Without a key, those tasks wait until you add one.</span></label>
+        <span>Within the spending caps below. Until sign-in works, those tasks wait.</span></label>
       <label><input type="radio" name="claude" value="off"><b>Stay local-only</b>
-        <span>Hard tasks are marked held and keep their reason. You can turn Claude on later in tandem.yaml.</span></label>
+        <span>Hard tasks are marked held and keep their reason. You can turn Claude on later.</span></label>
     </div>
-    <div id="caps">
+    <div id="claude-setup">
+      <h2 id="cm-h">How Tandem reaches Claude</h2>
+      <div class="choice" id="claude-methods" role="radiogroup" aria-labelledby="cm-h"></div>
+      <div class="panel" id="claude-detail"></div>
       <h2>Spending caps</h2>
       <div class="fields">
         <div class="field"><label for="daily">Per day, in US dollars</label><input id="daily" type="number" min="0" step="0.5" inputmode="decimal"></div>
@@ -115,6 +115,11 @@
       </div></div>
     </div>
     <p class="error" id="scope-error" role="alert"></p>
+    <h2 id="hn-h">Who drives the local model</h2>
+    <p class="lede">The harness is the agent program that talks to your local model and edits files. Whichever you
+      pick, Tandem checks the result itself (tests, schema, diff) and Claude always runs in Tandem's own loop.</p>
+    <div class="choice" id="harnesses" role="radiogroup" aria-labelledby="hn-h"></div>
+    <div id="harness-detail"></div>
   </section>
 
   <!-- 5. review -->
