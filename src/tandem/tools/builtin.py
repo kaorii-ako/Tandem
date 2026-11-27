@@ -8,6 +8,7 @@ import os
 import re
 import smtplib
 import socket
+import subprocess
 from email.message import EmailMessage
 from urllib.parse import urlparse
 
@@ -90,11 +91,17 @@ async def grep(env: Env, a: dict) -> str:
 
 async def shell(env: Env, a: dict) -> str:
     cfg = env.cfg
+    name = None
     if shell_tier(cfg) == "sandbox_write":
-        argv = podman_argv(env.sandbox, cfg.sandbox.image, a["command"])
+        name = f"tandem-{new_id()}"
+        argv = podman_argv(env.sandbox, cfg.sandbox.image, a["command"], name)
     else:  # approved by a human (tier external): run on the host, in the sandbox folder
         argv = ["sh", "-c", a["command"]]
-    code, out = await run_cmd(argv, env.sandbox.root, timeout=240, max_chars=cfg.limits.tool_output_chars)
+    try:
+        code, out = await run_cmd(argv, env.sandbox.root, timeout=240, max_chars=cfg.limits.tool_output_chars)
+    finally:
+        if name:  # killing the podman client leaves the container running; remove it explicitly
+            await asyncio.to_thread(subprocess.run, ["podman", "rm", "-f", "-t", "0", name], capture_output=True)
     return f"exit code {code}\n{out}"
 
 

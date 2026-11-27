@@ -55,8 +55,19 @@ def cmd_run(a) -> int:
     print(f"running task {short(tid)} inline (no daemon running)...")
     try:
         from .teams import run_team
+        from .tools.mcp import McpHub
         runner = run_team if team else run_task
-        asyncio.run(killswitch.guard(runner(Ctx(cfg, conn, Gateway(cfg, conn)), tid)))
+
+        async def main():
+            hub = McpHub(cfg.mcp_servers, conn)
+            ctx = Ctx(cfg, conn, Gateway(cfg, conn))
+            for t in await hub.start():
+                ctx.tools.add(t)
+            try:
+                await killswitch.guard(runner(ctx, tid))
+            finally:
+                await hub.close()
+        asyncio.run(main())
     except killswitch.Killed:
         print("halted by kill switch")
     _report(conn, tid)
@@ -210,6 +221,10 @@ def cmd_up(a) -> int:
     print(f"Tandem at http://127.0.0.1:{port}{where}   (Ctrl+C stops; `tandem kill` halts agents)")
 
     async def main():
+        from .tools.mcp import McpHub
+        hub = McpHub(cfg.mcp_servers, conn)
+        daemon.mcp_tools = await hub.start()
+        daemon.build()
         stop = asyncio.Event()
         d = asyncio.create_task(daemon.run(stop))
         try:
@@ -217,6 +232,7 @@ def cmd_up(a) -> int:
         finally:
             stop.set()
             await d
+            await hub.close()
     asyncio.run(main())
     return 0
 

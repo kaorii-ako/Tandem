@@ -71,6 +71,20 @@ class PullIn(BaseModel):
     model: str
 
 
+class DecideIn(BaseModel):
+    approve: bool
+    note: str = ""
+
+
+class TaskIn(BaseModel):
+    spec: str
+    scope: str | None = None
+    tags: list[str] = []
+    verify: str | None = None
+    pin_local: bool = False
+    team: bool = False
+
+
 def build_config(cur: config_mod.Config, s: SetupIn) -> config_mod.Config:
     cfg = cur.model_copy(deep=True)
     if not MODEL_NAME.match(s.local.model):
@@ -253,6 +267,135 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
                                                        "claude": bool(cfg.claude.worker),
                                                        "scopes": [a.model_dump() for a in cfg.autonomy]})
         return {"saved": str(path)}
+
+    # ---------- dashboard ----------
+
+    from .. import approvals as approvals_mod, killswitch, proposals as proposals_mod, sandbox as sandbox_mod, tasks
+    from ..models import cost
+    from ..teams import board as board_fn
+
+    @app.get("/dashboard")
+    def dashboard():
+        if not config_mod.load().configured:
+            return RedirectResponse("/onboarding")
+        return page("dashboard.html")
+
+    @app.get("/api/status")
+    def status():
+        cfg = app.state.daemon.cfg if app.state.daemon else config_mod.load()
+        counts = dict(conn.execute("SELECT status, COUNT(*) FROM tasks WHERE parent_id IS NULL GROUP BY status").fetchall())
+        return {"daemon": bool(app.state.daemon), "killed": killswitch.engaged(),
+                "running": len(app.state.daemon.running) if app.state.daemon else 0,
+                "local_model": cfg.local.model, "claude_model": cfg.claude.worker or None,
+                "spent_today": round(cost.spent_today(conn), 4), "daily_cap": cfg.budget.daily_usd,
+                "counts": counts, "approvals": len(approvals_mod.pending(conn)),
+                "proposals": len(proposals_mod.pending(conn)), "proactive": cfg.proactive.enabled}
+
+    @app.get("/api/board")
+    def board():
+        return board_fn(conn)
+
+    @app.get("/api/tasks/{task_id}")
+    def task_detail(task_id: str):
+        t = tasks.get(conn, task_id)
+        if not t:
+            raise HTTPException(404, "no such task")
+        runs = [dict(r) for r in conn.execute(
+            "SELECT id, attempt, provider, model, role, route_reason, status, fail_signal, fail_detail, tainted, steps,"
+            " cost_usd, diff, sandbox_ref IS NOT NULL AS has_sandbox, started_at, ended_at FROM runs WHERE task_id=?"
+            " ORDER BY started_at", (task_id,))]
+        kids = [dict(r) for r in conn.execute("SELECT id, title, status FROM tasks WHERE parent_id=? ORDER BY created_at",
+                                              (task_id,))]
+        return {"task": t, "runs": runs, "children": kids}
+
+    @app.post("/api/tasks")
+    def new_task(b: TaskIn):
+        if not b.spec.strip():
+            raise HTTPException(400, "describe the task")
+        if b.scope and not Path(b.scope).expanduser().is_dir():
+            raise HTTPException(400, f"not a folder: {b.scope}")
+        tid = tasks.create(conn, b.spec, scope_dir=b.scope or None, tags=b.tags + (["team"] if b.team else []),
+                           verify=b.verify or None, pin_local=b.pin_local, source="ui", actor="human:ui")
+        if app.state.daemon:
+            app.state.daemon.poke()
+        return {"id": tid}
+
+    def _sandboxed_run(task_id: str):
+        r = conn.execute("SELECT diff, sandbox_ref FROM runs WHERE task_id=? AND sandbox_ref IS NOT NULL"
+                         " ORDER BY (status='succeeded') DESC, started_at DESC LIMIT 1", (task_id,)).fetchone()
+        if not r:
+            raise HTTPException(404, "no sandbox for this task")
+        return r
+
+    @app.post("/api/tasks/{task_id}/apply")
+    def apply_diff(task_id: str):
+        r = _sandboxed_run(task_id)
+        try:
+            sandbox_mod.apply(sandbox_mod.Sandbox.from_ref(r["sandbox_ref"]), r["diff"] or "")
+        except sandbox_mod.SandboxError as e:
+            raise HTTPException(409, str(e))
+        audit.log(conn, "human:ui", "diff_applied", {"bytes": len(r["diff"] or "")}, task_id=task_id)
+        return {"applied": True}
+
+    @app.post("/api/tasks/{task_id}/discard")
+    def discard(task_id: str):
+        r = _sandboxed_run(task_id)
+        sandbox_mod.Sandbox.from_ref(r["sandbox_ref"]).remove()
+        audit.log(conn, "human:ui", "sandbox_discarded", {}, task_id=task_id)
+        return {"discarded": True}
+
+    @app.get("/api/approvals")
+    def list_approvals():
+        return approvals_mod.pending(conn)
+
+    @app.post("/api/approvals/{aid}")
+    def decide(aid: str, b: DecideIn):
+        try:
+            return {"status": approvals_mod.decide(conn, aid, b.approve, "human:ui", b.note)}
+        except ValueError as e:
+            raise HTTPException(409, str(e))
+
+    @app.get("/api/proposals")
+    def list_proposals():
+        return proposals_mod.pending(conn)
+
+    @app.post("/api/proposals/{pid}")
+    def decide_proposal(pid: str, b: DecideIn):
+        try:
+            if b.approve:
+                tid = proposals_mod.accept(conn, pid, "human:ui", b.note)
+                if app.state.daemon:
+                    app.state.daemon.poke()
+                return {"task": tid}
+            proposals_mod.reject(conn, pid, "human:ui", b.note)
+            return {"rejected": True}
+        except ValueError as e:
+            raise HTTPException(409, str(e))
+
+    @app.post("/api/kill")
+    def kill():
+        if app.state.daemon:
+            took = app.state.daemon.kill("dashboard", actor="human:ui")
+        else:
+            killswitch.engage("dashboard")
+            audit.log(conn, "human:ui", "kill_engaged", {"reason": "dashboard"})
+            took = 0.0
+        return {"killed": True, "seconds": round(took, 4)}
+
+    @app.post("/api/kill/release")
+    def release():
+        if app.state.daemon:
+            app.state.daemon.release(actor="human:ui")
+        else:
+            killswitch.release()
+            audit.log(conn, "human:ui", "kill_released", {})
+        return {"killed": False}
+
+    @app.get("/api/audit")
+    def audit_tail(n: int = 40, verify: bool = False):
+        ok, bad = audit.verify(conn) if verify else (None, None)  # O(log size): on demand only
+        return {"verified": ok, "broken_at": bad,
+                "entries": [dict(r) for r in audit.tail(conn, min(max(n, 1), 500))][::-1]}
 
     # ---------- webhooks ----------
 

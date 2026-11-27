@@ -142,7 +142,7 @@ async def run_cmd(argv: list[str], cwd: Path, timeout: float, max_chars: int = 2
     return proc.returncode, text
 
 
-def podman_argv(sb: Sandbox, image: str, command: str) -> list[str]:
-    return ["podman", "run", "--rm", "--network=none", "--pids-limit=256", "--memory=2g",
+def podman_argv(sb: Sandbox, image: str, command: str, name: str) -> list[str]:
+    return ["podman", "run", "--rm", "--name", name, "--network=none", "--pids-limit=256", "--memory=2g",
             "-v", f"{sb.top}:/work:Z", "-w", f"/work/{sb.rel}" if sb.rel else "/work",
             image, "sh", "-c", command]

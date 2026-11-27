@@ -23,6 +23,7 @@ class Daemon:
         self.started = time.time()
         self.last_activity = time.time()
         self.extras: list = []  # scheduler, proposer: coroutines started alongside
+        self.mcp_tools: list = []
         self._wake = asyncio.Event()
         self.build()
 
@@ -30,6 +31,8 @@ class Daemon:
         self.gw = Gateway(self.cfg, self.conn, self.clients)
         self.ctx = Ctx(self.cfg, self.conn, self.gw)
         self.memory = self.ctx.memory
+        for t in getattr(self, "mcp_tools", []):
+            self.ctx.tools.add(t)
 
     def reload(self) -> None:
         """Pick up a newly written tandem.yaml (e.g. after onboarding)."""

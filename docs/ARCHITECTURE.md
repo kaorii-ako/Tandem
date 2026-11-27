@@ -2,7 +2,7 @@
 
 > Local models do the legwork. Claude steps in when it matters.
 
-Status: **draft for approval**. No code has been written yet.
+Status: **approved and built (M1 to M8)**. Where the build differs from this plan, see *As built* at the end.
 
 ---
 
@@ -373,3 +373,19 @@ probe, and onboarding (CLI + web)** · M3 tools/permissions/approvals/sandbox ·
 threat model, README.
 
 Onboarding moves into M2 because the local model is the foundation everything else routes to.
+
+---
+
+## As built (differences from the plan above)
+
+- IDs are time-sortable hex (`<ms timestamp><random>`); the CLI accepts the last 8 characters.
+- `tasks` gained `inputs` (untrusted payloads from triggers), `verify`, `output_schema`, `result` and
+  `max_level` (default `L2`, meaning external actions are allowed *with approval*; accepted proposals get `L1`).
+- `runs` gained `provider`, `fail_detail` and `tainted`; `approvals` gained `tainted` and `note`.
+- Sticky trust is enforced by triggers: `pin_local`, memory `untrusted` and `private` can't be cleared.
+- The SQL schema lives in `src/tandem/schema.sql`; `memories_vec` is created at connect time with the
+  configured embedding dimension, and retrieval falls back to FTS5 when sqlite-vec or embeddings are missing.
+- Evals run under pytest (`pytest evals/`); there is no separate `tandem eval --live` yet.
+- The web UI and the terminal (`tandem init`) share detection and the live probe; onboarding shipped in M2.
+- Teams keep the whole-plan diff on the planner run; children share the root sandbox.
+- MCP uses the `mcp` 2.x client (`ClientSession` over stdio); MCP tools default to `external`.

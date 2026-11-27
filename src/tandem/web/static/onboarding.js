@@ -384,7 +384,7 @@ async function pull(m, btn, bar, err) {
         if (ev.error) throw new Error(ev.error);
         if (ev.total) {
           const pct = Math.round((ev.completed || 0) / ev.total * 100);
-          fill.style.width = `${pct}%`;
+          fill.style.transform = `scaleX(${pct / 100})`;
           btn.lastChild.textContent = `${pct}% of ${(ev.total / 1e9).toFixed(1)} GB`;
         } else if (ev.status) btn.lastChild.textContent = ev.status.replace(/^pulling [0-9a-f]+$/, "Downloading");
       }

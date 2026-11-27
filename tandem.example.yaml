@@ -1,0 +1,91 @@
+# Tandem configuration. Lives at ~/.tandem/tandem.yaml (or $TANDEM_CONFIG).
+# `tandem init` or the onboarding page writes this for you. Secrets are never stored here:
+# only the NAMES of environment variables that hold them.
+
+local:                                   # any OpenAI-compatible server
+  base_url: http://127.0.0.1:11434/v1    # Ollama; LM Studio :1234, llama.cpp :8080
+  model: qwen3:8b
+  embed_model: nomic-embed-text          # optional; enables meaning-based memory search
+  embed_dim: 768
+
+claude:                                  # optional; leave models empty to stay local-only
+  api_key_env: ANTHROPIC_API_KEY
+  planner: claude-opus-5-5
+  reviewer: claude-opus-5-5
+  worker: claude-opus-5-5
+  effort: medium                         # low | medium | high | xhigh | max
+  max_tokens: 8000
+  prices:                                # USD per million tokens; caps can't be enforced without these
+    claude-opus-5-5: {in_per_mtok: 4.0, out_per_mtok: 20.0}
+    claude-sonnet-5-5: {in_per_mtok: 2.0, out_per_mtok: 10.0}
+    claude-haiku-5-5: {in_per_mtok: 0.1, out_per_mtok: 0.5}
+
+budget:
+  daily_usd: 2.0
+  per_task_usd: 0.5
+
+limits:
+  max_steps: 40                          # per attempt
+  max_local_retries: 1                   # rung 2 (stricter local prompt); 0 skips it
+  approval_timeout_s: 86400              # unanswered approvals expire (the action never runs)
+
+router:
+  pin_local:                             # never leaves the machine, not even for review
+    tags: [private]
+    paths: ["~/Documents/finance/**"]
+  force_claude:                          # Claude handles these directly
+    tags: [planning, multi_file_change]
+  review:                                # local worker, Claude reviewer
+    tags: [review]
+
+autonomy:                                # per folder; longest matching path wins
+  - {path: ~/projects/my-repo, level: L1}                       # act in a sandbox, you apply the diff
+  - {path: ~/notes, level: L0, tools: [fs_read, fs_list, grep]}  # suggest only, limited tools
+# L2 (email, network writes, shell outside the sandbox) is never granted: it always asks you.
+
+sandbox:
+  shell: podman                          # shell runs in a network-less container; "none" = every command needs approval
+  image: docker.io/library/python:3.12-slim
+
+web:
+  allow_domains: []                      # empty = any public host; localhost/private IPs are always blocked
+
+email:
+  smtp_host: ""                          # empty = approved emails are written to ~/.tandem/outbox
+
+schedules:
+  - name: nightly-lint
+    cron: "30 2 * * *"
+    task: {title: Nightly lint, spec: "Run the linter and fix what is safe to fix.", scope_dir: ~/projects/my-repo, verify: "ruff check ."}
+
+watches:
+  - name: inbox
+    path: ~/notes/inbox
+    glob: "*.md"
+    task: {title: Triage notes, spec: "Summarize the changed notes into ~/notes/inbox/SUMMARY.md.", scope_dir: ~/notes/inbox}
+
+webhooks:                                # POST /hooks/<name> with header X-Tandem-Webhook-Token
+  - name: ci-failed
+    token_env: TANDEM_HOOK_CI
+    task: {title: Look at CI failure, spec: "Explain the CI failure in the payload and propose a fix.", scope_dir: ~/projects/my-repo, tags: [review]}
+
+proactive:
+  enabled: false                         # idle loop proposes tasks; never runs them
+  idle_minutes: 30
+  max_per_day: 5
+  max_pending: 10
+
+memory:
+  consolidate_cron: "0 3 * * *"
+  decay: 0.95
+  summarize_after_days: 7
+
+mcp_servers: []                          # MCP tools are external (approval) unless tiered here
+#  - name: github
+#    command: npx
+#    args: ["-y", "@modelcontextprotocol/server-github"]
+#    tiers: {search_issues: read}
+
+daemon:
+  concurrency: 2
+  port: 7777
