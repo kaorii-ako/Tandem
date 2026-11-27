@@ -246,6 +246,8 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
     def save(s: SetupIn):
         cfg = build_config(config_mod.load(), s)
         path = config_mod.save(cfg)
+        if app.state.daemon:
+            app.state.daemon.reload()
         audit.log(conn, "human:ui", "config_written", {"path": str(path), "local_model": cfg.local.model,
                                                        "claude": bool(cfg.claude.worker),
                                                        "scopes": [a.model_dump() for a in cfg.autonomy]})

@@ -14,22 +14,75 @@ def _conn(cfg=None):
     return db.connect(embed_dim=cfg.local.embed_dim)
 
 
+def _report(conn, tid: str) -> None:
+    t = tasks.get(conn, tid)
+    print(f"\ntask {short(tid)}: {t['status']}")
+    for r in conn.execute("SELECT * FROM runs WHERE task_id=? ORDER BY started_at", (tid,)):
+        sig = f" -> {r['fail_signal']}" if r["fail_signal"] else ""
+        print(f"  rung {r['attempt']} {r['provider']}:{r['model']}  {r['status']}{sig}  (${r['cost_usd']:.4f})")
+        print(f"     why: {r['route_reason']}")
+    if t["result"]:
+        print(f"\n{t['result']}")
+    diff = conn.execute("SELECT diff FROM runs WHERE task_id=? AND status='succeeded' ORDER BY started_at DESC LIMIT 1",
+                        (tid,)).fetchone()
+    if diff and diff[0]:
+        files = [l[6:] for l in diff[0].splitlines() if l.startswith("+++ b/")]
+        print(f"\nchanged in sandbox: {', '.join(files) or '(binary)'}\n  review: tandem diff {short(tid)}"
+              f"   apply: tandem apply {short(tid)}   discard: tandem discard {short(tid)}")
+
+
 def cmd_run(a) -> int:
-    conn = _conn()
+    import asyncio
+    from .agent.loop import Ctx, run_task
+    from .models.gateway import Gateway
+    cfg = config.load()
+    conn = _conn(cfg)
+    if not cfg.configured:
+        print("Tandem has no local model yet. Run `tandem init` or open the onboarding with `tandem up`.")
+        return 1
     tid = tasks.create(conn, a.spec, title=a.title, scope_dir=a.scope, tags=a.tag,
                        verify=a.verify, pin_local=a.pin_local)
-    print(f"queued task {short(tid)}")
+    if killswitch.daemon_pid():
+        print(f"queued task {short(tid)} (the daemon will pick it up; see tandem status)")
+        return 0
+    if killswitch.engaged():
+        print("kill switch is engaged; release it with: tandem kill --release")
+        return 1
+    print(f"running task {short(tid)} inline (no daemon running)...")
+    try:
+        asyncio.run(killswitch.guard(run_task(Ctx(cfg, conn, Gateway(cfg, conn)), tid)))
+    except killswitch.Killed:
+        print("halted by kill switch")
+    _report(conn, tid)
+    return 0 if tasks.get(conn, tid)["status"] == "done" else 1
+
+
+def cmd_show(a) -> int:
+    conn = _conn()
+    _report(conn, tasks.resolve_id(conn, "tasks", a.task))
     return 0
 
 
 def cmd_status(a) -> int:
+    from .models import cost
     cfg = config.load()
     conn = _conn(cfg)
     pid = killswitch.daemon_pid()
     print(f"daemon      {'running (pid %d)' % pid if pid else 'not running'}")
     print(f"kill switch {'ENGAGED' if killswitch.engaged() else 'off'}")
+    print(f"local model {cfg.local.model or '(not configured)'}")
+    print(f"claude      {cfg.claude.worker or 'off (local-only)'}")
+    print(f"spend today ${cost.spent_today(conn):.4f} of ${cfg.budget.daily_usd:.2f}")
     counts = dict(conn.execute("SELECT status, COUNT(*) FROM tasks GROUP BY status").fetchall())
     print("tasks       " + (", ".join(f"{k} {v}" for k, v in counts.items()) or "none"))
+    n = conn.execute("SELECT COUNT(*) FROM approvals WHERE status='pending'").fetchone()[0]
+    if n:
+        print(f"approvals   {n} waiting (tandem approvals)")
+    recent = conn.execute("SELECT t.id, t.title, t.status FROM tasks t ORDER BY t.updated_at DESC LIMIT 8").fetchall()
+    if recent:
+        print("\nrecent")
+        for r in recent:
+            print(f"  {short(r['id'])}  {r['status']:<16} {r['title'][:60]}")
     return 0
 
 
@@ -131,15 +184,31 @@ def cmd_init(a) -> int:
 
 
 def cmd_up(a) -> int:
+    import asyncio
     import uvicorn
+    from .daemon import Daemon
     from .web.app import create_app
     cfg = config.load()
     port = a.port or cfg.daemon.port
     conn = _conn(cfg)
-    app = create_app(conn, port=port)
+    if killswitch.daemon_pid():
+        print(f"a Tandem daemon is already running (pid {killswitch.daemon_pid()})")
+        return 1
+    daemon = Daemon(cfg, conn)
+    app = create_app(conn, daemon=daemon, port=port)
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
     where = "" if cfg.configured else "/onboarding"
-    print(f"Tandem at http://127.0.0.1:{port}{where}   (Ctrl+C to stop; tandem kill halts agents)")
-    uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
+    print(f"Tandem at http://127.0.0.1:{port}{where}   (Ctrl+C stops; `tandem kill` halts agents)")
+
+    async def main():
+        stop = asyncio.Event()
+        d = asyncio.create_task(daemon.run(stop))
+        try:
+            await server.serve()
+        finally:
+            stop.set()
+            await d
+    asyncio.run(main())
     return 0
 
 
@@ -213,6 +282,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--verify", help="command that must exit 0 for success, e.g. 'pytest -q'")
     s.add_argument("--pin-local", action="store_true", help="never send anything from this task to Claude")
     s.set_defaults(fn=cmd_run)
+
+    s = sub.add_parser("show", help="show a task's runs, routing reasons and result")
+    s.add_argument("task")
+    s.set_defaults(fn=cmd_show)
 
     s = sub.add_parser("status", help="daemon, kill switch, tasks, spend")
     s.set_defaults(fn=cmd_status)

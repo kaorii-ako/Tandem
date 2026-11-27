@@ -45,7 +45,8 @@ def test_approval_only_human(conn):
 
 
 def test_cli_run_status_kill(capsys):
-    assert cli.main(["run", "hello", "--tag", "t"]) == 0
+    assert cli.main(["run", "hello", "--tag", "t"]) == 1  # no local model configured yet
+    assert "tandem init" in capsys.readouterr().out
     assert cli.main(["kill", "--reason", "test"]) == 0
     assert killswitch.engaged()
     with pytest.raises(killswitch.Killed):
