@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 
 import jsonschema
 
-from .. import audit, killswitch, router, tasks
+from .. import audit, killswitch, permissions, router, sandbox as sandbox_mod, tasks
 from ..db import dumps, new_id, now, tx
 from ..models.cost import BudgetExceeded
 from ..models.gateway import Gateway, PinnedLocal, Unavailable
@@ -24,6 +24,13 @@ class Ctx:
     cfg: object
     conn: object
     gw: Gateway
+    tools: object = None  # tools.registry.Registry; defaults to the built-ins
+    memory: object = None  # memory.store.Memory (M5)
+
+    def __post_init__(self):
+        if self.tools is None:
+            from ..tools.builtin import default_registry
+            self.tools = default_registry(self.cfg)
 
 
 @dataclass
@@ -86,25 +93,33 @@ def parse_json(text: str):
 
 # ---------- one attempt ----------
 
-async def attempt(ctx: Ctx, task: dict, route, prior: Outcome | None) -> Outcome:
+async def attempt(ctx: Ctx, task: dict, route, prior: Outcome | None, sb) -> Outcome:
+    from ..tools.registry import Env, SchemaInvalid
     rid = start_run(ctx, task, route)
+    ctx.conn.execute("UPDATE runs SET sandbox_ref=? WHERE id=?", (sb.ref(), rid))
     audit.log(ctx.conn, "router", "route", {"rung": route.rung, "provider": route.provider, "model": route.model,
                                             "reason": route.reason}, task_id=task["id"], run_id=rid)
-    level = "L0" if task["max_level"] == "L0" else "L1"
+    level = permissions.level_for(ctx.cfg, task)
     messages = prompts.build(task, level, route.rung, prior)
     for m in messages:
         record(ctx, rid, m, trusted=True)
-    tools = [FINISH]
+    offered = ctx.tools.offered(ctx.cfg, task)
+    tools = [t.spec() for t in offered] + [FINISH]
+    env = Env(ctx.cfg, ctx.conn, task, rid, sb, extra={"gw": ctx.gw, "memory": ctx.memory})
     max_steps = task.get("max_steps") or ctx.cfg.limits.max_steps
     out = Outcome(ok=False, run_id=rid, transcript=messages)
 
     def fail(signal, detail=""):
         out.signal, out.detail = signal, detail
+        try:
+            out.diff = sb.diff()
+        except sandbox_mod.SandboxError:
+            pass
         end_run(ctx, rid, "stuck" if signal == "loop_detected" else "failed", signal, detail, out.diff)
         return out
 
     try:
-        return await _steps(ctx, task, route, rid, messages, tools, max_steps, out, fail)
+        return await _steps(ctx, task, route, rid, messages, tools, max_steps, out, fail, env, sb, SchemaInvalid)
     except Unavailable as e:
         end_run(ctx, rid, "failed", "local_unavailable" if route.provider == "local" else "provider_unavailable", str(e))
         raise
@@ -113,7 +128,9 @@ async def attempt(ctx: Ctx, task: dict, route, prior: Outcome | None) -> Outcome
         raise
 
 
-async def _steps(ctx, task, route, rid, messages, tools, max_steps, out, fail) -> Outcome:
+async def _steps(ctx, task, route, rid, messages, tools, max_steps, out, fail, env, sb, SchemaInvalid) -> Outcome:
+    from .stuck import StuckDetector
+    stuck = StuckDetector()
     final = None
     for _ in range(max_steps):
         comp = await ctx.gw.complete(route.provider, route.model, messages, tools, task=task, run_id=rid,
@@ -135,7 +152,17 @@ async def _steps(ctx, task, route, rid, messages, tools, max_steps, out, fail) -
             if c.name == "finish":
                 final = str(c.args.get("summary", ""))
                 break
+            if stuck.observe(c.name, c.args):
+                return fail("loop_detected", f"repeated {c.name} with the same arguments")
+            try:
+                content, is_error = await ctx.tools.execute(env, c.name, c.args, rationale=comp.text)
+            except SchemaInvalid as e:
+                return fail("schema_invalid", str(e))
+            tool_msg = {"role": "tool", "tool_call_id": c.id, "name": c.name, "content": content, "is_error": is_error}
+            messages.append(tool_msg)
+            record(ctx, rid, tool_msg, trusted=False)
         if final is not None:
+            # answer any calls that came after finish in the same turn, so transcripts stay well-formed
             break
     else:
         return fail("step_limit", f"no result after {max_steps} steps")
@@ -146,6 +173,14 @@ async def _steps(ctx, task, route, rid, messages, tools, max_steps, out, fail) -
             jsonschema.validate(parse_json(final), task["output_schema"])
         except (ValueError, jsonschema.ValidationError) as e:
             return fail("schema_invalid", str(e).splitlines()[0][:500])
+    if task.get("verify"):
+        killswitch.check()
+        code, output = await sandbox_mod.run_cmd(["sh", "-c", task["verify"]], sb.root, timeout=900)
+        audit.log(ctx.conn, f"agent:{rid}", "verify", {"command": task["verify"], "exit": code,
+                                                        "tail": output[-500:]}, task_id=task["id"], run_id=rid)
+        if code != 0:
+            return fail("tests_failed", f"`{task['verify']}` exited {code}:\n{output[-3000:]}")
+    out.diff = sb.diff()
     out.ok = True
     end_run(ctx, rid, "succeeded", diff=out.diff)
     return out
@@ -162,7 +197,7 @@ def _local_capable(ctx: Ctx) -> bool:
 async def run_task(ctx: Ctx, task_id: str) -> str:
     """Drive one task up the ladder until done, held, or failed. Returns the final task status."""
     tasks.set_status(ctx.conn, task_id, "running")
-    rung, prior = 1, None
+    rung, prior, sb = 1, None, None
     try:
         while True:
             task = tasks.get(ctx.conn, task_id)
@@ -177,8 +212,16 @@ async def run_task(ctx: Ctx, task_id: str) -> str:
                 status = {"hold": "held_for_claude", "fail": "failed", "refuse": "cancelled"}[route.action]
                 tasks.set_status(ctx.conn, task_id, status, route.reason)
                 return status
+            if sb is None:
+                try:
+                    sb = sandbox_for(ctx, task)
+                except sandbox_mod.SandboxError as e:
+                    tasks.set_status(ctx.conn, task_id, "failed", f"could not create sandbox: {e}")
+                    return "failed"
+            else:
+                sb.reset()  # every attempt starts from the original state
             try:
-                outcome = await attempt(ctx, task, route, prior)
+                outcome = await attempt(ctx, task, route, prior, sb)
             except Unavailable as e:
                 if route.provider == "local":
                     prior = Outcome(False, "", "local_unavailable", str(e))
@@ -193,6 +236,9 @@ async def run_task(ctx: Ctx, task_id: str) -> str:
             if outcome.ok:
                 tasks.set_status(ctx.conn, task_id, "done", outcome.final)
                 return "done"
+            if outcome.signal == "budget":
+                tasks.set_status(ctx.conn, task_id, "held_for_claude", f"over budget: {outcome.detail}")
+                return "held_for_claude"
             prior, rung = outcome, route.rung + 1
     except killswitch.Killed:
         _mark_killed(ctx, task_id)
@@ -209,6 +255,18 @@ async def run_task(ctx: Ctx, task_id: str) -> str:
                          " WHERE task_id=? AND status='running'", (repr(e)[:2000], now(), task_id))
         tasks.set_status(ctx.conn, task_id, "failed", f"error: {e!r}"[:2000])
         return "failed"
+
+
+def sandbox_for(ctx: Ctx, task: dict):
+    """Team subtasks share their root task's sandbox, so steps build on each other."""
+    if task.get("parent_id"):
+        r = ctx.conn.execute("SELECT r.sandbox_ref FROM runs r WHERE r.task_id=? AND r.sandbox_ref IS NOT NULL"
+                             " ORDER BY r.started_at DESC LIMIT 1", (task["parent_id"],)).fetchone()
+        if r:
+            sb = sandbox_mod.Sandbox.from_ref(r[0])
+            sb.base = sandbox_mod._snapshot(sb.top, f"tandem: before {task['id']}")
+            return sb
+    return sandbox_mod.create(task["id"], task.get("scope_dir"))
 
 
 def _mark_killed(ctx: Ctx, task_id: str) -> None:

@@ -1,0 +1,148 @@
+"""Reversible workspaces. Agents only ever write inside a sandbox; a human applies or discards the diff.
+
+- scope is (inside) a git repo -> `git worktree` of HEAD plus a snapshot of uncommitted changes
+- scope is a plain folder      -> a copy, turned into a throwaway git repo for diffing
+- no scope                     -> an empty throwaway repo
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import shutil
+import subprocess
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+from .config import home
+
+GIT = ["git", "-c", "user.name=Tandem", "-c", "user.email=tandem@localhost", "-c", "commit.gpgsign=false"]
+COPY_IGNORE = shutil.ignore_patterns(".git", "node_modules", ".venv", "venv", "__pycache__", ".tox", "target", "dist")
+
+
+class SandboxError(Exception):
+    pass
+
+
+def git(cwd, *args, input: str | None = None, check: bool = True) -> str:
+    r = subprocess.run([*GIT, *args], cwd=cwd, capture_output=True, text=True, input=input)
+    if check and r.returncode != 0:
+        raise SandboxError(f"git {' '.join(args[:2])} failed: {r.stderr.strip()[:500]}")
+    return r.stdout
+
+
+@dataclass
+class Sandbox:
+    kind: str           # worktree | copy | empty
+    top: str            # sandbox repo top level
+    rel: str            # scope path relative to top ("" = whole repo)
+    source_top: str | None  # where `apply` writes: the user's repo top level or plain folder
+    base: str           # commit the diff is taken against
+
+    @property
+    def root(self) -> Path:
+        return Path(self.top) / self.rel if self.rel else Path(self.top)
+
+    def ref(self) -> str:
+        return json.dumps(asdict(self))
+
+    @classmethod
+    def from_ref(cls, ref: str) -> "Sandbox":
+        return cls(**json.loads(ref))
+
+    def resolve(self, rel_path: str) -> Path:
+        """Map an agent-supplied path into the sandbox; refuse anything that escapes it."""
+        p = (self.root / rel_path.lstrip("/")).resolve()
+        root = self.root.resolve()
+        if p != root and root not in p.parents:
+            raise PermissionError(f"path escapes the sandbox: {rel_path}")
+        if ".git" in p.relative_to(root).parts:
+            raise PermissionError("the sandbox's .git directory is off limits")
+        return p
+
+    def reset(self) -> None:
+        git(self.top, "reset", "-q", "--hard", self.base)
+        git(self.top, "clean", "-q", "-fd")
+
+    def diff(self) -> str:
+        git(self.top, "add", "-A")
+        args = ["diff", "--cached", "--binary", self.base]
+        if self.rel:
+            args += ["--", self.rel]
+        return git(self.top, *args)
+
+    def remove(self) -> None:
+        if self.kind == "worktree" and self.source_top:
+            git(self.source_top, "worktree", "remove", "--force", self.top, check=False)
+        shutil.rmtree(self.top, ignore_errors=True)
+
+
+def _snapshot(top: Path, msg: str) -> str:
+    git(top, "add", "-A")
+    git(top, "commit", "-q", "--allow-empty", "--no-verify", "-m", msg)
+    return git(top, "rev-parse", "HEAD").strip()
+
+
+def create(task_id: str, scope_dir: str | None) -> Sandbox:
+    dest = home() / "sandboxes" / task_id
+    if dest.exists():
+        shutil.rmtree(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if not scope_dir:
+        dest.mkdir()
+        git(dest, "init", "-q")
+        return Sandbox("empty", str(dest), "", None, _snapshot(dest, "tandem: empty"))
+    src = Path(scope_dir)
+    if not src.is_dir():
+        raise SandboxError(f"scope is not a folder: {scope_dir}")
+    top = git(src, "rev-parse", "--show-toplevel", check=False).strip()
+    if top:
+        rel = str(src.resolve().relative_to(Path(top).resolve()))
+        rel = "" if rel == "." else rel
+        git(top, "worktree", "add", "-q", "--detach", str(dest), "HEAD")
+        # carry over uncommitted work so the agent sees what the user sees
+        patch = git(top, "diff", "--binary", "HEAD")
+        if patch.strip():
+            git(dest, "apply", "--whitespace=nowarn", input=patch)
+        for f in git(top, "ls-files", "--others", "--exclude-standard", "-z").split("\0"):
+            if f:
+                (dest / f).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(Path(top) / f, dest / f, follow_symlinks=False)
+        return Sandbox("worktree", str(dest), rel, top, _snapshot(dest, "tandem: snapshot"))
+    # ponytail: plain-folder copy has no size limit; add one if people scope huge non-git folders
+    shutil.copytree(src, dest, symlinks=True, ignore=COPY_IGNORE)
+    git(dest, "init", "-q")
+    return Sandbox("copy", str(dest), "", str(src.resolve()), _snapshot(dest, "tandem: snapshot"))
+
+
+def apply(sb: Sandbox, diff: str) -> None:
+    """Human-initiated: write the reviewed diff into the real folder."""
+    if not diff.strip():
+        return
+    if not sb.source_top:
+        raise SandboxError("this task had no folder; there is nothing to apply the diff to")
+    git(sb.source_top, "apply", "--check", "--whitespace=nowarn", input=diff)
+    git(sb.source_top, "apply", "--whitespace=nowarn", input=diff)
+
+
+async def run_cmd(argv: list[str], cwd: Path, timeout: float, max_chars: int = 20000) -> tuple[int, str]:
+    """Run a command; kill it on timeout or cancellation (kill switch)."""
+    proc = await asyncio.create_subprocess_exec(*argv, cwd=cwd, stdout=asyncio.subprocess.PIPE,
+                                                stderr=asyncio.subprocess.STDOUT, start_new_session=True)
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout)
+    except (asyncio.TimeoutError, asyncio.CancelledError) as e:
+        proc.kill()
+        await proc.wait()
+        if isinstance(e, asyncio.CancelledError):
+            raise
+        return 124, f"timed out after {timeout:.0f}s"
+    text = out.decode(errors="replace")
+    if len(text) > max_chars:
+        text = text[:max_chars // 2] + "\n...[truncated]...\n" + text[-max_chars // 2:]
+    return proc.returncode, text
+
+
+def podman_argv(sb: Sandbox, image: str, command: str) -> list[str]:
+    return ["podman", "run", "--rm", "--network=none", "--pids-limit=256", "--memory=2g",
+            "-v", f"{sb.top}:/work:Z", "-w", f"/work/{sb.rel}" if sb.rel else "/work",
+            image, "sh", "-c", command]

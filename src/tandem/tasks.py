@@ -12,7 +12,7 @@ def create(conn, spec: str, *, title: str | None = None, source: str = "cli",
            scope_dir: str | None = None, tags: list[str] | None = None,
            verify: str | None = None, inputs: list | None = None,
            output_schema: dict | None = None, pin_local: bool = False,
-           max_level: str = "L1", parent_id: str | None = None,
+           max_level: str = "L2", parent_id: str | None = None,
            budget_usd: float | None = None, max_steps: int | None = None,
            actor: str = "human:cli") -> str:
     tid = new_id()

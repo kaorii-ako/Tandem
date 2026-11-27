@@ -1,0 +1,62 @@
+"""Autonomy: granted per directory and per tool. Only config grants it; nothing an agent reads can.
+
+L0 suggest only  | L1 act in the sandbox | L2 external side effects -> always the approval queue.
+"""
+from __future__ import annotations
+
+import os
+import shutil
+from dataclasses import dataclass
+
+
+@dataclass
+class Decision:
+    verdict: str  # allow | approve | deny
+    reason: str
+
+
+def rule_for(cfg, scope_dir: str | None):
+    """Most specific autonomy rule covering the folder (longest path wins)."""
+    if not scope_dir:
+        return None
+    scope = os.path.realpath(scope_dir)
+    best = None
+    for r in cfg.autonomy:
+        base = os.path.realpath(os.path.expanduser(r.path))
+        if scope == base or scope.startswith(base.rstrip("/") + "/"):
+            if best is None or len(base) > len(os.path.realpath(os.path.expanduser(best.path))):
+                best = r
+    return best
+
+
+def level_for(cfg, task) -> str:
+    if task.get("max_level") == "L0":
+        return "L0"
+    r = rule_for(cfg, task.get("scope_dir"))
+    return r.level if r else ("L1" if not task.get("scope_dir") else "L0")
+
+
+def shell_tier(cfg) -> str:
+    """Shell runs in a network-less container when we can; otherwise every command needs approval."""
+    return "sandbox_write" if cfg.sandbox.shell == "podman" and shutil.which("podman") else "external"
+
+
+def decide(cfg, task, tool) -> Decision:
+    if tool.name == "finish":
+        return Decision("allow", "always")
+    r = rule_for(cfg, task.get("scope_dir"))
+    if r and r.tools and tool.name not in r.tools:
+        return Decision("deny", f"{tool.name} is not in the allowed tools for {r.path}")
+    if tool.name == "web_fetch" and task.get("pin_local"):
+        return Decision("deny", "pinned-local tasks make no network requests (private data could leak in the URL)")
+    level = level_for(cfg, task)
+    if tool.tier == "read":
+        return Decision("allow", f"read-only tool at {level}")
+    if tool.tier == "sandbox_write":
+        if level == "L1":
+            return Decision("allow", "L1: writes stay in the sandbox")
+        return Decision("deny", "L0 folder: suggest only, no changes")
+    # external
+    if task.get("max_level") != "L2":
+        return Decision("deny", "this task may not request external actions (proposal-originated tasks are capped at L1)")
+    return Decision("approve", "external side effect: a human must approve")

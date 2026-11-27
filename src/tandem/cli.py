@@ -143,6 +143,64 @@ def cmd_up(a) -> int:
     return 0
 
 
+def cmd_approvals(a) -> int:
+    from . import approvals
+    conn = _conn()
+    items = approvals.pending(conn)
+    if not items:
+        print("no pending approvals")
+    for x in items:
+        flag = "  [requested after reading untrusted content]" if x["tainted"] else ""
+        print(f"{short(x['id'])}  {x['tool']:<11} task {short(x['task_id'])} {x['title'][:40]}{flag}")
+        print(f"          args: {x['args'][:300]}")
+        if x["rationale"]:
+            print(f"          agent says (untrusted): {x['rationale'][:200]}")
+    return 0
+
+
+def cmd_decide(a) -> int:
+    from . import approvals
+    conn = _conn()
+    aid = tasks.resolve_id(conn, "approvals", a.id)
+    print(approvals.decide(conn, aid, a.cmd == "approve", "human:cli", a.note or ""))
+    return 0
+
+
+def _last_diff(conn, task_ref):
+    tid = tasks.resolve_id(conn, "tasks", task_ref)
+    r = conn.execute("SELECT diff, sandbox_ref FROM runs WHERE task_id=? AND role='worker' AND sandbox_ref IS NOT NULL"
+                     " ORDER BY (status='succeeded') DESC, started_at DESC LIMIT 1", (tid,)).fetchone()
+    if not r:
+        raise SystemExit("no runs with a sandbox for that task")
+    return tid, r["diff"] or "", r["sandbox_ref"]
+
+
+def cmd_diff(a) -> int:
+    _, diff, _ = _last_diff(_conn(), a.task)
+    print(diff or "(no changes)")
+    return 0
+
+
+def cmd_apply(a) -> int:
+    from . import sandbox
+    conn = _conn()
+    tid, diff, ref = _last_diff(conn, a.task)
+    sandbox.apply(sandbox.Sandbox.from_ref(ref), diff)
+    audit.log(conn, "human:cli", "diff_applied", {"bytes": len(diff)}, task_id=tid)
+    print("applied" if diff.strip() else "nothing to apply")
+    return 0
+
+
+def cmd_discard(a) -> int:
+    from . import sandbox
+    conn = _conn()
+    tid, _, ref = _last_diff(conn, a.task)
+    sandbox.Sandbox.from_ref(ref).remove()
+    audit.log(conn, "human:cli", "sandbox_discarded", {}, task_id=tid)
+    print("sandbox discarded")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="tandem", description="Local models do the legwork. Claude steps in when it matters.")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -179,6 +237,21 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("up", help="start the daemon and dashboard")
     s.add_argument("--port", type=int)
     s.set_defaults(fn=cmd_up)
+
+    s = sub.add_parser("approvals", help="list actions waiting for your approval")
+    s.set_defaults(fn=cmd_approvals)
+    for name in ("approve", "reject"):
+        s = sub.add_parser(name, help=f"{name} a pending action")
+        s.add_argument("id")
+        s.add_argument("--note")
+        s.set_defaults(fn=cmd_decide)
+
+    for name, fn, h in (("diff", cmd_diff, "show a task's sandbox diff"),
+                        ("apply", cmd_apply, "apply a task's reviewed diff to the real folder"),
+                        ("discard", cmd_discard, "delete a task's sandbox")):
+        s = sub.add_parser(name, help=h)
+        s.add_argument("task")
+        s.set_defaults(fn=fn)
 
     s = sub.add_parser("audit", help="show or verify the audit log")
     s.add_argument("-n", type=int, default=20)

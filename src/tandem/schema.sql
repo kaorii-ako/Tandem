@@ -11,7 +11,7 @@ CREATE TABLE tasks (
   verify        TEXT,                          -- shell command that must exit 0 for success
   output_schema TEXT,                          -- JSON schema the final answer must satisfy
   pin_local     INTEGER NOT NULL DEFAULT 0,
-  max_level     TEXT NOT NULL DEFAULT 'L1' CHECK (max_level IN ('L0','L1','L2')),
+  max_level     TEXT NOT NULL DEFAULT 'L2' CHECK (max_level IN ('L0','L1','L2')),
   status        TEXT NOT NULL DEFAULT 'queued'
                 CHECK (status IN ('queued','running','waiting_approval','held_for_claude',
                                   'done','failed','cancelled')),

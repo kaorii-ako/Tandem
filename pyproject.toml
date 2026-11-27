@@ -33,4 +33,5 @@ packages = ["src/tandem"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests", "evals"]
+pythonpath = ["."]
 python_files = ["test_*.py", "eval_*.py"]

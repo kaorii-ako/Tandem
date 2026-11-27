@@ -1,0 +1,188 @@
+"""Built-in tools. Each declares its risk tier; permissions.decide() turns tier + folder into a verdict."""
+from __future__ import annotations
+
+import asyncio
+import html
+import ipaddress
+import os
+import re
+import smtplib
+import socket
+from email.message import EmailMessage
+from urllib.parse import urlparse
+
+import httpx
+
+from ..config import home
+from ..db import new_id
+from ..permissions import shell_tier
+from ..sandbox import podman_argv, run_cmd
+from .registry import Env, Registry, Tool
+
+
+def obj(props: dict, required: list[str]) -> dict:
+    return {"type": "object", "properties": props, "required": required, "additionalProperties": False}
+
+
+S = {"type": "string"}
+
+
+# ---------- filesystem (always inside the sandbox) ----------
+
+async def fs_list(env: Env, a: dict) -> str:
+    p = env.sandbox.resolve(a.get("path", "."))
+    entries = []
+    for child in sorted(p.iterdir()):
+        if child.name == ".git":
+            continue
+        entries.append(child.name + ("/" if child.is_dir() else f"  ({child.stat().st_size} bytes)"))
+    return "\n".join(entries[:500]) or "(empty)"
+
+
+async def fs_read(env: Env, a: dict) -> str:
+    p = env.sandbox.resolve(a["path"])
+    data = p.read_bytes()
+    if b"\0" in data[:4096]:
+        return f"(binary file, {len(data)} bytes)"
+    return data.decode(errors="replace")
+
+
+async def fs_write(env: Env, a: dict) -> str:
+    p = env.sandbox.resolve(a["path"])
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(a["content"])
+    return f"wrote {len(a['content'])} chars to {a['path']}"
+
+
+async def fs_delete(env: Env, a: dict) -> str:
+    p = env.sandbox.resolve(a["path"])
+    if p == env.sandbox.root.resolve():
+        raise PermissionError("refusing to delete the sandbox root")
+    if p.is_dir():
+        import shutil
+        shutil.rmtree(p)
+    else:
+        p.unlink()
+    return f"deleted {a['path']} (in the sandbox; the diff shows it)"
+
+
+async def grep(env: Env, a: dict) -> str:
+    rx = re.compile(a["pattern"])
+    root = env.sandbox.resolve(a.get("path", "."))
+    hits = []
+    for dirpath, dirnames, files in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d != ".git"]
+        for f in files:
+            fp = os.path.join(dirpath, f)
+            try:
+                with open(fp, errors="replace") as fh:
+                    for i, line in enumerate(fh, 1):
+                        if rx.search(line):
+                            hits.append(f"{os.path.relpath(fp, env.sandbox.root)}:{i}: {line.rstrip()[:200]}")
+                            if len(hits) >= 200:
+                                return "\n".join(hits) + "\n(first 200 matches)"
+            except (OSError, UnicodeError):
+                continue
+    return "\n".join(hits) or "no matches"
+
+
+# ---------- shell ----------
+
+async def shell(env: Env, a: dict) -> str:
+    cfg = env.cfg
+    if shell_tier(cfg) == "sandbox_write":
+        argv = podman_argv(env.sandbox, cfg.sandbox.image, a["command"])
+    else:  # approved by a human (tier external): run on the host, in the sandbox folder
+        argv = ["sh", "-c", a["command"]]
+    code, out = await run_cmd(argv, env.sandbox.root, timeout=240, max_chars=cfg.limits.tool_output_chars)
+    return f"exit code {code}\n{out}"
+
+
+# ---------- network ----------
+
+def _check_url(url: str, cfg) -> None:
+    """Block SSRF: only public http(s) hosts; never localhost (Tandem's own API, the model server)."""
+    u = urlparse(url)
+    if u.scheme not in ("http", "https") or not u.hostname:
+        raise ValueError("only http(s) URLs are allowed")
+    if cfg.web.allow_domains and not any(u.hostname == d or u.hostname.endswith("." + d) for d in cfg.web.allow_domains):
+        raise PermissionError(f"{u.hostname} is not in web.allow_domains")
+    for info in socket.getaddrinfo(u.hostname, u.port or (443 if u.scheme == "https" else 80)):
+        ip = ipaddress.ip_address(info[4][0])
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+            raise PermissionError(f"{u.hostname} resolves to a private address; refusing")
+
+
+def html_to_text(s: str) -> str:
+    s = re.sub(r"(?is)<(script|style|noscript|template)\b.*?</\1>", " ", s)
+    s = re.sub(r"(?s)<!--.*?-->", " ", s)
+    s = re.sub(r"(?i)<br\s*/?>|</(p|div|li|h\d|tr)>", "\n", s)
+    s = html.unescape(re.sub(r"<[^>]+>", " ", s))
+    return re.sub(r"[ \t]+", " ", re.sub(r"\n\s*\n+", "\n\n", s)).strip()
+
+
+async def web_fetch(env: Env, a: dict) -> str:
+    url = a["url"]
+    async with httpx.AsyncClient(timeout=20, follow_redirects=False,
+                                 headers={"User-Agent": "Tandem/0.1 (local agent)"}) as c:
+        for _ in range(4):
+            await asyncio.to_thread(_check_url, url, env.cfg)
+            r = await c.get(url)
+            if r.is_redirect and "location" in r.headers:
+                url = str(r.url.join(r.headers["location"]))
+                continue
+            break
+        body = r.content[: env.cfg.web.max_bytes].decode(r.encoding or "utf-8", errors="replace")
+    text = html_to_text(body) if "html" in r.headers.get("content-type", "") else body
+    return f"HTTP {r.status_code} {url}\n\n{text}"
+
+
+async def http_post(env: Env, a: dict) -> str:
+    await asyncio.to_thread(_check_url, a["url"], env.cfg)
+    async with httpx.AsyncClient(timeout=30, follow_redirects=False) as c:
+        r = await c.post(a["url"], content=a["body"], headers={"Content-Type": a.get("content_type", "application/json")})
+    return f"HTTP {r.status_code}\n{r.text[:2000]}"
+
+
+async def email_send(env: Env, a: dict) -> str:
+    e = env.cfg.email
+    msg = EmailMessage()
+    msg["To"], msg["Subject"] = a["to"], a["subject"]
+    msg["From"] = e.from_addr or "tandem@localhost"
+    msg.set_content(a["body"])
+    if not e.smtp_host:
+        out = home() / "outbox"
+        out.mkdir(parents=True, exist_ok=True)
+        path = out / f"{new_id()}.eml"
+        path.write_bytes(bytes(msg))
+        return f"no SMTP configured; saved to {path}"
+
+    def send():
+        with smtplib.SMTP(e.smtp_host, e.smtp_port, timeout=30) as s:
+            s.starttls()
+            if e.username_env:
+                s.login(os.environ.get(e.username_env, ""), os.environ.get(e.password_env, ""))
+            s.send_message(msg)
+    await asyncio.to_thread(send)
+    return f"sent to {a['to']}"
+
+
+def default_registry(cfg) -> Registry:
+    return Registry([
+        Tool("fs_list", "List a folder in the workspace.", obj({"path": S}, []), "read", fs_list),
+        Tool("fs_read", "Read a text file from the workspace.", obj({"path": S}, ["path"]), "read", fs_read,
+             untrusted_output=True),
+        Tool("grep", "Search files in the workspace with a regular expression.",
+             obj({"pattern": S, "path": S}, ["pattern"]), "read", grep, untrusted_output=True),
+        Tool("fs_write", "Create or overwrite a file in the workspace.", obj({"path": S, "content": S}, ["path", "content"]),
+             "sandbox_write", fs_write),
+        Tool("fs_delete", "Delete a file or folder in the workspace.", obj({"path": S}, ["path"]), "sandbox_write", fs_delete),
+        Tool("shell", "Run a shell command in the workspace (no network).", obj({"command": S}, ["command"]),
+             shell_tier(cfg), shell, untrusted_output=True),
+        Tool("web_fetch", "Fetch a public web page (GET) and return its text.", obj({"url": S}, ["url"]), "read",
+             web_fetch, untrusted_output=True, timeout_s=60),
+        Tool("http_post", "Send an HTTP POST to an external service.",
+             obj({"url": S, "body": S, "content_type": S}, ["url", "body"]), "external", http_post),
+        Tool("email_send", "Send an email.", obj({"to": S, "subject": S, "body": S}, ["to", "subject", "body"]),
+             "external", email_send),
+    ])
