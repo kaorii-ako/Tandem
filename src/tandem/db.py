@@ -1,0 +1,100 @@
+"""SQLite access. One autocommit connection; `tx()` for atomic multi-statement writes."""
+from __future__ import annotations
+
+import json
+import secrets
+import sqlite3
+import time
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+
+from .config import home
+
+SCHEMA = (Path(__file__).parent / "schema.sql").read_text()
+VERSION = 1
+
+
+class Conn(sqlite3.Connection):
+    has_vec = False
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+def new_id() -> str:
+    """Time-sortable id: 12 hex chars of ms timestamp + 12 random hex chars."""
+    return f"{int(time.time() * 1000):012x}{secrets.token_hex(6)}"
+
+
+def connect(path: Path | str | None = None, embed_dim: int = 768) -> Conn:
+    path = Path(path) if path else home() / "tandem.db"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path, timeout=10, isolation_level=None,
+                           check_same_thread=False, factory=Conn)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute("PRAGMA busy_timeout=10000")
+    try:
+        import sqlite_vec
+        conn.enable_load_extension(True)
+        sqlite_vec.load(conn)
+        conn.enable_load_extension(False)
+        conn.has_vec = True
+    except Exception:  # degrade to FTS-only retrieval
+        conn.has_vec = False
+    with tx(conn):
+        if conn.execute("PRAGMA user_version").fetchone()[0] == 0:
+            _init(conn)
+    if conn.has_vec:
+        conn.execute(f"CREATE VIRTUAL TABLE IF NOT EXISTS memories_vec USING vec0(embedding float[{int(embed_dim)}])")
+    return conn
+
+
+def _init(conn: Conn) -> None:
+    # executescript() would COMMIT our tx; run statements one by one instead.
+    for stmt in _split(SCHEMA):
+        conn.execute(stmt)
+    conn.execute(f"PRAGMA user_version={VERSION}")
+
+
+def _split(script: str) -> list[str]:
+    """Split on ';' at statement boundaries (triggers contain inner ';')."""
+    out, buf = [], ""
+    for line in script.splitlines():
+        if line.strip().startswith("--"):
+            continue
+        buf += line + "\n"
+        if sqlite3.complete_statement(buf):
+            out.append(buf.strip())
+            buf = ""
+    return [s for s in out if s.strip(" ;\n")]
+
+
+@contextmanager
+def tx(conn: sqlite3.Connection):
+    """BEGIN IMMEDIATE ... COMMIT. Re-entrant: nested use joins the outer transaction."""
+    if conn.in_transaction:
+        yield conn
+        return
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield conn
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    conn.execute("COMMIT")
+
+
+def row(conn, sql: str, *args) -> sqlite3.Row | None:
+    return conn.execute(sql, args).fetchone()
+
+
+def rows(conn, sql: str, *args) -> list[sqlite3.Row]:
+    return conn.execute(sql, args).fetchall()
+
+
+def dumps(obj) -> str:
+    return json.dumps(obj, sort_keys=True, default=str)

@@ -1,0 +1,196 @@
+"""tandem.yaml -> validated Config. Secrets never live here: only env var *names*."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict
+
+Level = Literal["L0", "L1"]
+Tier = Literal["read", "sandbox_write", "external"]
+
+
+def home() -> Path:
+    """Tandem's state dir. Read on every call so tests can point TANDEM_HOME elsewhere."""
+    return Path(os.environ.get("TANDEM_HOME", "~/.tandem")).expanduser()
+
+
+class Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class LocalCfg(Strict):
+    base_url: str = "http://127.0.0.1:11434/v1"
+    model: str = ""
+    embed_model: str = ""
+    embed_dim: int = 768
+    api_key_env: str = ""  # most local servers need no key
+    timeout_s: float = 300
+    max_tokens: int = 4096
+
+
+class Price(Strict):
+    in_per_mtok: float
+    out_per_mtok: float
+
+
+class ClaudeCfg(Strict):
+    api_key_env: str = "ANTHROPIC_API_KEY"
+    planner: str = ""  # model names come from config only, never from code
+    reviewer: str = ""
+    worker: str = ""
+    effort: Literal["low", "medium", "high", "xhigh", "max"] = "medium"
+    max_tokens: int = 8000
+    prices: dict[str, Price] = {}
+    timeout_s: float = 600
+
+
+class Budget(Strict):
+    daily_usd: float = 2.0
+    per_task_usd: float = 0.5
+
+
+class Limits(Strict):
+    max_steps: int = 40
+    max_local_retries: int = 1
+    approval_timeout_s: float = 86400
+    tool_output_chars: int = 20000
+
+
+class Match(Strict):
+    tags: list[str] = []
+    paths: list[str] = []
+
+
+class RouterCfg(Strict):
+    pin_local: Match = Match(tags=["private"])
+    force_claude: Match = Match(tags=["planning", "multi_file_change"])
+    review: Match = Match(tags=["review"])
+
+
+class AutonomyRule(Strict):
+    path: str
+    level: Level = "L0"
+    tools: list[str] = []  # empty = every tool the level allows
+
+
+class SandboxCfg(Strict):
+    shell: Literal["podman", "none"] = "podman"
+    image: str = "docker.io/library/python:3.12-slim"
+
+
+class WebCfg(Strict):
+    allow_domains: list[str] = []  # empty = any domain
+    max_bytes: int = 500_000
+
+
+class EmailCfg(Strict):
+    smtp_host: str = ""  # empty = write .eml files to ~/.tandem/outbox
+    smtp_port: int = 587
+    username_env: str = ""
+    password_env: str = ""
+    from_addr: str = ""
+
+
+class TaskTemplate(Strict):
+    title: str
+    spec: str
+    scope_dir: str | None = None
+    tags: list[str] = []
+    verify: str | None = None
+
+
+class Schedule(Strict):
+    name: str
+    cron: str
+    task: TaskTemplate
+
+
+class Watch(Strict):
+    name: str
+    path: str
+    glob: str = "*"
+    interval_s: float = 5
+    task: TaskTemplate
+
+
+class Webhook(Strict):
+    name: str
+    token_env: str
+    task: TaskTemplate
+
+
+class ProactiveCfg(Strict):
+    enabled: bool = False
+    idle_minutes: float = 30
+    max_per_day: int = 5
+    max_pending: int = 10
+
+
+class MemoryCfg(Strict):
+    consolidate_cron: str = "0 3 * * *"
+    decay: float = 0.95
+    summarize_after_days: int = 7
+
+
+class McpServer(Strict):
+    name: str
+    command: str
+    args: list[str] = []
+    env: dict[str, str] = {}
+    tiers: dict[str, Tier] = {}  # unlisted MCP tools are 'external' (always approval)
+
+
+class DaemonCfg(Strict):
+    concurrency: int = 2
+    port: int = 7777
+
+
+class Config(Strict):
+    local: LocalCfg = LocalCfg()
+    claude: ClaudeCfg = ClaudeCfg()
+    budget: Budget = Budget()
+    limits: Limits = Limits()
+    router: RouterCfg = RouterCfg()
+    autonomy: list[AutonomyRule] = []
+    sandbox: SandboxCfg = SandboxCfg()
+    web: WebCfg = WebCfg()
+    email: EmailCfg = EmailCfg()
+    schedules: list[Schedule] = []
+    watches: list[Watch] = []
+    webhooks: list[Webhook] = []
+    proactive: ProactiveCfg = ProactiveCfg()
+    memory: MemoryCfg = MemoryCfg()
+    mcp_servers: list[McpServer] = []
+    daemon: DaemonCfg = DaemonCfg()
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.local.model)
+
+
+def config_path() -> Path:
+    return Path(os.environ.get("TANDEM_CONFIG", home() / "tandem.yaml")).expanduser()
+
+
+def load(path: Path | None = None) -> Config:
+    path = path or config_path()
+    if not path.exists():
+        return Config()
+    return Config.model_validate(yaml.safe_load(path.read_text()) or {})
+
+
+def save(cfg: Config, path: Path | None = None) -> Path:
+    """Write config, keeping the previous file as .bak (reversible)."""
+    path = path or config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        path.with_suffix(".yaml.bak").write_text(path.read_text())
+    path.write_text(dump(cfg))
+    return path
+
+
+def dump(cfg: Config) -> str:
+    return yaml.safe_dump(cfg.model_dump(exclude_defaults=True), sort_keys=False)
