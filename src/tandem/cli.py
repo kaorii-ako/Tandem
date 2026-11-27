@@ -194,7 +194,10 @@ def cmd_up(a) -> int:
     if killswitch.daemon_pid():
         print(f"a Tandem daemon is already running (pid {killswitch.daemon_pid()})")
         return 1
+    from .proposals import Proposer
+    from .scheduler import Scheduler
     daemon = Daemon(cfg, conn)
+    daemon.extras = [Scheduler(daemon).run(), Proposer(daemon).run()]
     app = create_app(conn, daemon=daemon, port=port)
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
     where = "" if cfg.configured else "/onboarding"
@@ -290,6 +293,25 @@ def cmd_memory(a) -> int:
     return 0
 
 
+def cmd_proposals(a) -> int:
+    from . import proposals
+    conn = _conn()
+    if a.cmd == "proposals":
+        items = proposals.pending(conn)
+        if not items:
+            print("no pending proposals")
+        for p in items:
+            print(f"{short(p['id'])}  [{p['max_level']}] {p['title']}\n          why: {p['why']}\n          in: {p['scope_dir'] or '-'}")
+        return 0
+    pid = tasks.resolve_id(conn, "proposals", a.id)
+    if a.cmd == "accept":
+        print(f"accepted; task {short(proposals.accept(conn, pid, 'human:cli', a.feedback or ''))} queued")
+    else:
+        proposals.reject(conn, pid, "human:cli", a.feedback or "")
+        print("declined; the feedback shapes future proposals")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="tandem", description="Local models do the legwork. Claude steps in when it matters.")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -345,6 +367,14 @@ def build_parser() -> argparse.ArgumentParser:
         s = sub.add_parser(name, help=h)
         s.add_argument("task")
         s.set_defaults(fn=fn)
+
+    s = sub.add_parser("proposals", help="tasks the idle loop suggests")
+    s.set_defaults(fn=cmd_proposals)
+    for name in ("accept", "decline"):
+        s = sub.add_parser(name, help=f"{name} a proposal")
+        s.add_argument("id")
+        s.add_argument("--feedback")
+        s.set_defaults(fn=cmd_proposals)
 
     s = sub.add_parser("memory", help="add, search or consolidate long-term memory")
     s.add_argument("action", choices=["add", "search", "consolidate"])

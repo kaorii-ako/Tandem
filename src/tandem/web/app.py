@@ -126,7 +126,8 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
-        if request.headers.get("host") not in allowed_hosts:
+        hook = request.url.path.startswith("/hooks/")  # authenticated by their own per-hook token
+        if not hook and request.headers.get("host") not in allowed_hosts:
             return JSONResponse({"error": "bad host"}, status_code=403)
         if request.method not in ("GET", "HEAD") and not request.url.path.startswith("/hooks/"):
             if not secrets.compare_digest(request.headers.get("x-tandem-token", ""), tok):
@@ -252,6 +253,25 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
                                                        "claude": bool(cfg.claude.worker),
                                                        "scopes": [a.model_dump() for a in cfg.autonomy]})
         return {"saved": str(path)}
+
+    # ---------- webhooks ----------
+
+    @app.post("/hooks/{name}")
+    async def webhook(name: str, request: Request):
+        from ..scheduler import create_from_template
+        cfg = config_mod.load()
+        wh = next((w for w in cfg.webhooks if w.name == name), None)
+        if not wh:
+            raise HTTPException(404, "no such webhook")
+        expected = os.environ.get(wh.token_env, "")
+        got = request.headers.get("x-tandem-webhook-token", "")
+        if not expected or not secrets.compare_digest(got, expected):
+            raise HTTPException(403, "bad webhook token")
+        body = (await request.body())[:20000].decode(errors="replace")
+        tid = create_from_template(conn, wh.task, "webhook", inputs=[f"payload of webhook {name}:\n{body}"])
+        if app.state.daemon:
+            app.state.daemon.poke()
+        return {"task": tid}
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
     return app
