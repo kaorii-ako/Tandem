@@ -167,6 +167,32 @@ async def email_send(env: Env, a: dict) -> str:
     return f"sent to {a['to']}"
 
 
+# ---------- memory ----------
+
+async def memory_search(env: Env, a: dict) -> str:
+    from .. import tasks
+    from ..memory.store import render
+    mem = env.extra.get("memory")
+    if not mem:
+        return "memory is not enabled"
+    items = await mem.search(a["query"], k=5, include_private=env.extra.get("provider") != "claude")
+    if any(m["private"] for m in items) and not env.task.get("pin_local"):
+        tasks.pin(env.conn, env.task["id"], "read a private memory")  # sticky: never escalates now
+        env.task["pin_local"] = 1
+    if any(m["untrusted"] for m in items):
+        env.taint()
+    return render(items)
+
+
+async def memory_note(env: Env, a: dict) -> str:
+    mem = env.extra.get("memory")
+    if not mem:
+        return "memory is not enabled"
+    mid = await mem.add("semantic", a["content"], "run", env.run_id, untrusted=env.tainted,
+                        private=bool(env.task.get("pin_local")), actor=f"agent:{env.run_id}")
+    return f"noted ({'untrusted' if env.tainted else 'trusted'} memory {mid[-8:]})"
+
+
 def default_registry(cfg) -> Registry:
     return Registry([
         Tool("fs_list", "List a folder in the workspace.", obj({"path": S}, []), "read", fs_list),
@@ -183,6 +209,9 @@ def default_registry(cfg) -> Registry:
              web_fetch, untrusted_output=True, timeout_s=60),
         Tool("http_post", "Send an HTTP POST to an external service.",
              obj({"url": S, "body": S, "content_type": S}, ["url", "body"]), "external", http_post),
+        Tool("memory_search", "Search Tandem's long-term memory.", obj({"query": S}, ["query"]), "read", memory_search),
+        Tool("memory_note", "Save a fact worth remembering for future tasks.", obj({"content": S}, ["content"]),
+             "read", memory_note),
         Tool("email_send", "Send an email.", obj({"to": S, "subject": S, "body": S}, ["to", "subject", "body"]),
              "external", email_send),
     ])

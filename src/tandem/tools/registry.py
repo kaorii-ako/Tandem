@@ -42,7 +42,12 @@ class Env:
     run_id: str
     sandbox: object
     tainted: bool = False
-    extra: dict = field(default_factory=dict)  # e.g. memory store, gateway
+    extra: dict = field(default_factory=dict)  # e.g. memory store, gateway, provider
+
+    def taint(self) -> None:
+        if not self.tainted:
+            self.tainted = True
+            self.conn.execute("UPDATE runs SET tainted=1 WHERE id=?", (self.run_id,))
 
 
 class Registry:
@@ -93,9 +98,7 @@ class Registry:
         if len(out) > limit:
             out = out[:limit] + f"\n...[truncated {len(out) - limit} chars]"
         if tool.untrusted_output and not is_error:
-            if not env.tainted:
-                env.tainted = True
-                env.conn.execute("UPDATE runs SET tainted=1 WHERE id=?", (env.run_id,))
+            env.taint()
             out = data_block(f"{name}:{json.dumps(args)[:120]}", out)
         audit.log(env.conn, actor, "tool_result", {"tool": name, "error": is_error, "chars": len(out),
                                                    "preview": out[:300]}, task_id=env.task["id"], run_id=env.run_id)

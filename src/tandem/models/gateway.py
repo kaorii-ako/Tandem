@@ -86,5 +86,5 @@ class Gateway:
             return None
         try:
             return await self.client("local").embed(self.cfg.local.embed_model, texts)
-        except Unavailable:
+        except Exception:  # unreachable, wrong model type, bad dims: fall back to keyword search
             return None

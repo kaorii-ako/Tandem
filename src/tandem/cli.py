@@ -270,6 +270,26 @@ def cmd_discard(a) -> int:
     return 0
 
 
+def cmd_memory(a) -> int:
+    import asyncio
+    from .memory.consolidate import consolidate
+    from .memory.store import Memory, render
+    from .models.gateway import Gateway
+    cfg = config.load()
+    conn = _conn(cfg)
+    gw = Gateway(cfg, conn)
+    mem = Memory(conn, gw)
+    if a.action == "add":
+        kind = "procedural" if a.procedural else "semantic"
+        mid = asyncio.run(mem.add(kind, a.text, "user", "cli", untrusted=False, private=a.private, actor="human:cli"))
+        print(f"remembered {short(mid)} ({kind})")
+    elif a.action == "search":
+        print(render(asyncio.run(mem.search(a.text, k=10))))
+    elif a.action == "consolidate":
+        print(asyncio.run(consolidate(conn, cfg, gw)))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="tandem", description="Local models do the legwork. Claude steps in when it matters.")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -325,6 +345,13 @@ def build_parser() -> argparse.ArgumentParser:
         s = sub.add_parser(name, help=h)
         s.add_argument("task")
         s.set_defaults(fn=fn)
+
+    s = sub.add_parser("memory", help="add, search or consolidate long-term memory")
+    s.add_argument("action", choices=["add", "search", "consolidate"])
+    s.add_argument("text", nargs="?", default="")
+    s.add_argument("--procedural", action="store_true", help="a standing instruction agents follow (trusted)")
+    s.add_argument("--private", action="store_true", help="never sent to Claude")
+    s.set_defaults(fn=cmd_memory)
 
     s = sub.add_parser("audit", help="show or verify the audit log")
     s.add_argument("-n", type=int, default=20)

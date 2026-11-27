@@ -31,6 +31,9 @@ class Ctx:
         if self.tools is None:
             from ..tools.builtin import default_registry
             self.tools = default_registry(self.cfg)
+        if self.memory is None:
+            from ..memory.store import Memory
+            self.memory = Memory(self.conn, self.gw)
 
 
 @dataclass
@@ -100,12 +103,14 @@ async def attempt(ctx: Ctx, task: dict, route, prior: Outcome | None, sb) -> Out
     audit.log(ctx.conn, "router", "route", {"rung": route.rung, "provider": route.provider, "model": route.model,
                                             "reason": route.reason}, task_id=task["id"], run_id=rid)
     level = permissions.level_for(ctx.cfg, task)
-    messages = prompts.build(task, level, route.rung, prior)
+    procedures = ctx.memory.procedures(include_private=route.provider != "claude") if ctx.memory else []
+    messages = prompts.build(task, level, route.rung, prior, procedures)
     for m in messages:
         record(ctx, rid, m, trusted=True)
     offered = ctx.tools.offered(ctx.cfg, task)
     tools = [t.spec() for t in offered] + [FINISH]
-    env = Env(ctx.cfg, ctx.conn, task, rid, sb, extra={"gw": ctx.gw, "memory": ctx.memory})
+    env = Env(ctx.cfg, ctx.conn, task, rid, sb, extra={"gw": ctx.gw, "memory": ctx.memory,
+                                                                    "provider": route.provider})
     max_steps = task.get("max_steps") or ctx.cfg.limits.max_steps
     out = Outcome(ok=False, run_id=rid, transcript=messages)
 
@@ -235,6 +240,7 @@ async def run_task(ctx: Ctx, task_id: str) -> str:
                 return "held_for_claude"
             if outcome.ok:
                 tasks.set_status(ctx.conn, task_id, "done", outcome.final)
+                await _remember(ctx, task, outcome)
                 return "done"
             if outcome.signal == "budget":
                 tasks.set_status(ctx.conn, task_id, "held_for_claude", f"over budget: {outcome.detail}")
@@ -255,6 +261,17 @@ async def run_task(ctx: Ctx, task_id: str) -> str:
                          " WHERE task_id=? AND status='running'", (repr(e)[:2000], now(), task_id))
         tasks.set_status(ctx.conn, task_id, "failed", f"error: {e!r}"[:2000])
         return "failed"
+
+
+async def _remember(ctx: Ctx, task: dict, outcome: Outcome) -> None:
+    """Episodic memory of what happened. Inherits the run's taint and the task's privacy."""
+    if not ctx.memory:
+        return
+    r = ctx.conn.execute("SELECT tainted, provider FROM runs WHERE id=?", (outcome.run_id,)).fetchone()
+    t = tasks.get(ctx.conn, task["id"])
+    text = f"Task: {t['title']}\nHandled by: {r['provider']}\nOutcome: {outcome.final[:800]}"
+    await ctx.memory.add("episodic", text, "run", outcome.run_id, untrusted=bool(r["tainted"]) or bool(t["inputs"]),
+                         private=bool(t["pin_local"]))
 
 
 def sandbox_for(ctx: Ctx, task: dict):

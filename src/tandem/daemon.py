@@ -29,6 +29,7 @@ class Daemon:
     def build(self) -> None:
         self.gw = Gateway(self.cfg, self.conn, self.clients)
         self.ctx = Ctx(self.cfg, self.conn, self.gw)
+        self.memory = self.ctx.memory
 
     def reload(self) -> None:
         """Pick up a newly written tandem.yaml (e.g. after onboarding)."""
