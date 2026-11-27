@@ -57,6 +57,92 @@ def cmd_audit(a) -> int:
     return 0
 
 
+def _print_detect(info: dict) -> None:
+    hw = info
+    g = hw["gpus"][0] if hw["gpus"] else None
+    rows = [("System", f"{hw['os']['name']} ({hw['os']['arch']})"),
+            ("Processor", f"{hw['cpu']['model']}, {hw['cpu']['threads']} threads"),
+            ("Memory", f"{hw['memory']['total_gb']} GB ({hw['memory']['available_gb']} GB free)"),
+            ("Graphics", f"{g['name']}, {g['vram_gb']} GB" if g else "none found (CPU only)"),
+            ("Disk", f"{hw['disk']['free_gb']} GB free"),
+            ("Sandbox", "git " + ("+ podman" if hw["tools"]["podman"] else "+ docker" if hw["tools"]["docker"] else "only (shell needs approval)")),
+            ("Claude key", "set" if hw["claude"]["key_present"] else f"${hw['claude']['key_env']} not set (optional)")]
+    for rt in hw["runtimes"]:
+        if rt["installed"] or rt["running"]:
+            rows.append((rt["name"], ("running, " + ", ".join(m["name"] for m in rt["models"]) if rt["running"]
+                                      else "installed, not running")))
+    for k, v in rows:
+        print(f"  {k:<12} {v}")
+    rec = hw["recommendations"]
+    b = rec["budget"]
+    print(f"\n  Fits fast: models up to ~{max(0, b['fast'] - 1):.0f} GB; with offload ~{max(0, b['max'] - 1):.0f} GB")
+    print(f"  Recommended: {rec['pick'] or 'nothing fits'}")
+
+
+def cmd_doctor(a) -> int:
+    import asyncio
+    from .system import detect
+    _print_detect(asyncio.run(detect.detect(config.load().claude.api_key_env)))
+    return 0
+
+
+def cmd_init(a) -> int:
+    """Terminal onboarding. Same detection and probe as the web page."""
+    import asyncio
+    from .system import detect, probe
+    from .web.app import SetupIn, LocalIn, ScopeIn, build_config, save_profile
+    cfg = config.load()
+    print("Reading this machine (nothing leaves it)...\n")
+    info = asyncio.run(detect.detect(cfg.claude.api_key_env))
+    _print_detect(info)
+    running = next((r for r in info["runtimes"] if r["running"]), None)
+    if not running:
+        print("\nNo local model server is running. Start Ollama (ollama serve) or another OpenAI-compatible server, then rerun.")
+        return 1
+    rec = info["recommendations"]
+    installed = [m["name"] for m in running["models"]]
+    default = rec["pick"] if rec["pick"] in installed else (installed[0] if installed else rec["pick"])
+    model = a.model or input(f"\nModel to use [{default}]: ").strip() or default
+    if running["name"] == "ollama" and model not in installed:
+        print(f"{model} is not installed. Run: ollama pull {model}   then rerun tandem init.")
+        return 1
+    print(f"\nTesting {model} with real prompts...")
+    res = asyncio.run(probe.probe(running["base_url"], model))
+    conn = _conn(cfg)
+    save_profile(conn, detected=info, probe=res)
+    if res["error"]:
+        print(f"  failed: {res['error']}")
+        return 1
+    print(f"  speed {res['tok_s']} tok/s, JSON {res['json_ok']}/{res['json_total']}, tool call "
+          f"{'passed' if res['tools_ok'] else 'FAILED (chat only: Claude will take tool tasks)'}")
+    embed = rec["embed"] if rec["embed_installed"] else ""
+    dim = asyncio.run(probe.embed_dim(running["base_url"], embed)) if embed else None
+    claude = (a.claude if a.claude is not None else
+              (input("\nEscalate to Claude when local attempts fail? [y/N]: ").strip().lower() == "y"))
+    scopes = [ScopeIn(path=p, level=a.level) for p in a.scope]
+    new = build_config(cfg, SetupIn(local=LocalIn(base_url=running["base_url"], model=model, embed_model=embed,
+                                                  embed_dim=dim or rec["embed_dim"]),
+                                    claude_enabled=claude, scopes=scopes,
+                                    daily_usd=cfg.budget.daily_usd, per_task_usd=cfg.budget.per_task_usd))
+    path = config.save(new)
+    audit.log(conn, "human:cli", "config_written", {"path": str(path), "local_model": model, "claude": claude})
+    print(f"\nWrote {path}\nNext: tandem up   (dashboard at http://127.0.0.1:{new.daemon.port})")
+    return 0
+
+
+def cmd_up(a) -> int:
+    import uvicorn
+    from .web.app import create_app
+    cfg = config.load()
+    port = a.port or cfg.daemon.port
+    conn = _conn(cfg)
+    app = create_app(conn, port=port)
+    where = "" if cfg.configured else "/onboarding"
+    print(f"Tandem at http://127.0.0.1:{port}{where}   (Ctrl+C to stop; tandem kill halts agents)")
+    uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="tandem", description="Local models do the legwork. Claude steps in when it matters.")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -77,6 +163,22 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--release", action="store_true")
     s.add_argument("--reason", default="")
     s.set_defaults(fn=cmd_kill)
+
+    s = sub.add_parser("init", help="set up a local model from the terminal")
+    s.add_argument("--model")
+    s.add_argument("--scope", action="append", default=[], help="folder to grant (repeatable)")
+    s.add_argument("--level", default="L1", choices=["L0", "L1"])
+    g = s.add_mutually_exclusive_group()
+    g.add_argument("--claude", dest="claude", action="store_true", default=None)
+    g.add_argument("--local-only", dest="claude", action="store_false")
+    s.set_defaults(fn=cmd_init)
+
+    s = sub.add_parser("doctor", help="show what Tandem detects on this machine")
+    s.set_defaults(fn=cmd_doctor)
+
+    s = sub.add_parser("up", help="start the daemon and dashboard")
+    s.add_argument("--port", type=int)
+    s.set_defaults(fn=cmd_up)
 
     s = sub.add_parser("audit", help="show or verify the audit log")
     s.add_argument("-n", type=int, default=20)

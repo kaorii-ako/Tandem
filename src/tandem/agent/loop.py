@@ -1,0 +1,217 @@
+"""Task orchestration (the ladder) and the per-attempt agent loop."""
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from dataclasses import dataclass, field
+
+import jsonschema
+
+from .. import audit, killswitch, router, tasks
+from ..db import dumps, new_id, now, tx
+from ..models.cost import BudgetExceeded
+from ..models.gateway import Gateway, PinnedLocal, Unavailable
+from . import prompts
+
+FINISH = {"name": "finish", "description": "Call when the task is complete.",
+          "parameters": {"type": "object", "properties": {"summary": {"type": "string"}},
+                         "required": ["summary"], "additionalProperties": False}}
+
+
+@dataclass
+class Ctx:
+    cfg: object
+    conn: object
+    gw: Gateway
+
+
+@dataclass
+class Outcome:
+    ok: bool
+    run_id: str
+    signal: str | None = None
+    detail: str = ""
+    final: str = ""
+    diff: str = ""
+    transcript: list = field(default_factory=list)
+
+    def summary(self) -> str:
+        lines = [f"final answer: {self.final[:2000]}"] if self.final else []
+        for m in self.transcript[-12:]:
+            if m["role"] == "assistant":
+                calls = ", ".join(f"{c['name']}({json.dumps(c['args'])[:200]})" for c in m.get("tool_calls") or [])
+                lines.append(f"assistant: {m.get('content', '')[:500]} {calls}".strip())
+            elif m["role"] == "tool":
+                lines.append(f"tool result: {m['content'][:300]}")
+        if self.diff:
+            lines.append("diff:\n" + self.diff[:6000])
+        return "\n".join(lines)
+
+
+# ---------- runs + messages ----------
+
+def start_run(ctx: Ctx, task: dict, route, role: str = "worker") -> str:
+    rid = new_id()
+    ctx.conn.execute("INSERT INTO runs (id,task_id,attempt,provider,model,role,route_reason,started_at)"
+                     " VALUES (?,?,?,?,?,?,?,?)",
+                     (rid, task["id"], route.rung, route.provider, route.model, role, route.reason, now()))
+    return rid
+
+
+def end_run(ctx: Ctx, rid: str, status: str, signal: str | None = None, detail: str = "", diff: str = "") -> None:
+    ctx.conn.execute("UPDATE runs SET status=?, fail_signal=?, fail_detail=?, diff=?, ended_at=? WHERE id=?",
+                     (status, signal, detail[:2000], diff, now(), rid))
+
+
+def record(ctx: Ctx, rid: str, msg: dict, trusted: bool, comp=None) -> None:
+    with tx(ctx.conn):
+        seq = ctx.conn.execute("SELECT COALESCE(MAX(seq),0)+1 FROM messages WHERE run_id=?", (rid,)).fetchone()[0]
+        c = comp.cost_usd if comp else 0.0
+        ctx.conn.execute("INSERT INTO messages (run_id,seq,role,content,trusted,tokens_in,tokens_out,cost_usd,created_at)"
+                         " VALUES (?,?,?,?,?,?,?,?,?)",
+                         (rid, seq, msg["role"], dumps({k: v for k, v in msg.items() if k != "role"}), int(trusted),
+                          comp.tokens_in if comp else None, comp.tokens_out if comp else None, c, now()))
+        if comp:
+            ctx.conn.execute("UPDATE runs SET cost_usd=cost_usd+?, steps=steps+1 WHERE id=?", (c, rid))
+
+
+def parse_json(text: str):
+    t = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.M).strip()
+    start, end = t.find("{"), t.rfind("}")
+    if start < 0 or end < start:
+        raise ValueError("no JSON object in answer")
+    return json.loads(t[start:end + 1])
+
+
+# ---------- one attempt ----------
+
+async def attempt(ctx: Ctx, task: dict, route, prior: Outcome | None) -> Outcome:
+    rid = start_run(ctx, task, route)
+    audit.log(ctx.conn, "router", "route", {"rung": route.rung, "provider": route.provider, "model": route.model,
+                                            "reason": route.reason}, task_id=task["id"], run_id=rid)
+    level = "L0" if task["max_level"] == "L0" else "L1"
+    messages = prompts.build(task, level, route.rung, prior)
+    for m in messages:
+        record(ctx, rid, m, trusted=True)
+    tools = [FINISH]
+    max_steps = task.get("max_steps") or ctx.cfg.limits.max_steps
+    out = Outcome(ok=False, run_id=rid, transcript=messages)
+
+    def fail(signal, detail=""):
+        out.signal, out.detail = signal, detail
+        end_run(ctx, rid, "stuck" if signal == "loop_detected" else "failed", signal, detail, out.diff)
+        return out
+
+    try:
+        return await _steps(ctx, task, route, rid, messages, tools, max_steps, out, fail)
+    except Unavailable as e:
+        end_run(ctx, rid, "failed", "local_unavailable" if route.provider == "local" else "provider_unavailable", str(e))
+        raise
+    except BudgetExceeded as e:
+        end_run(ctx, rid, "failed", "budget", str(e))
+        raise
+
+
+async def _steps(ctx, task, route, rid, messages, tools, max_steps, out, fail) -> Outcome:
+    final = None
+    for _ in range(max_steps):
+        comp = await ctx.gw.complete(route.provider, route.model, messages, tools, task=task, run_id=rid,
+                                     strict=route.rung == 2)
+        msg = {"role": "assistant", "content": comp.text,
+               "tool_calls": [{"id": c.id, "name": c.name, "args": c.args} for c in comp.tool_calls]}
+        if comp.raw:
+            msg["raw"] = comp.raw
+        messages.append(msg)
+        record(ctx, rid, msg, trusted=False, comp=comp)
+        if comp.refusal:
+            return fail("refusal", "model declined the request")
+        if comp.malformed:
+            return fail("malformed_tool_call", comp.malformed)
+        if not comp.tool_calls:
+            final = comp.text
+            break
+        for c in comp.tool_calls:
+            if c.name == "finish":
+                final = str(c.args.get("summary", ""))
+                break
+        if final is not None:
+            break
+    else:
+        return fail("step_limit", f"no result after {max_steps} steps")
+
+    out.final = final
+    if task.get("output_schema"):
+        try:
+            jsonschema.validate(parse_json(final), task["output_schema"])
+        except (ValueError, jsonschema.ValidationError) as e:
+            return fail("schema_invalid", str(e).splitlines()[0][:500])
+    out.ok = True
+    end_run(ctx, rid, "succeeded", diff=out.diff)
+    return out
+
+
+# ---------- the ladder ----------
+
+def _local_capable(ctx: Ctx) -> bool:
+    r = ctx.conn.execute("SELECT probes FROM system_profile WHERE id=1").fetchone()
+    probe = json.loads(r[0]).get(ctx.cfg.local.model) if r else None
+    return not (probe and probe.get("chat_only"))
+
+
+async def run_task(ctx: Ctx, task_id: str) -> str:
+    """Drive one task up the ladder until done, held, or failed. Returns the final task status."""
+    tasks.set_status(ctx.conn, task_id, "running")
+    rung, prior = 1, None
+    try:
+        while True:
+            task = tasks.get(ctx.conn, task_id)
+            if router.pin_reason(ctx.cfg, task) and not task["pin_local"]:
+                tasks.pin(ctx.conn, task_id, router.pin_reason(ctx.cfg, task))
+                task = tasks.get(ctx.conn, task_id)
+            route = router.decide(ctx.cfg, task, rung, claude_unavailable=ctx.gw.claude_unavailable(),
+                                  local_capable=_local_capable(ctx), prior_signal=prior.signal if prior else None)
+            if route.action != "run":
+                audit.log(ctx.conn, "router", "route", {"action": route.action, "rung": route.rung,
+                                                        "reason": route.reason}, task_id=task_id)
+                status = {"hold": "held_for_claude", "fail": "failed", "refuse": "cancelled"}[route.action]
+                tasks.set_status(ctx.conn, task_id, status, route.reason)
+                return status
+            try:
+                outcome = await attempt(ctx, task, route, prior)
+            except Unavailable as e:
+                if route.provider == "local":
+                    prior = Outcome(False, "", "local_unavailable", str(e))
+                    rung = 3
+                    continue
+                tasks.set_status(ctx.conn, task_id, "held_for_claude", f"Claude unavailable: {e}")
+                return "held_for_claude"
+            except BudgetExceeded as e:
+                audit.log(ctx.conn, "router", "budget_refused", {"reason": str(e)}, task_id=task_id)
+                tasks.set_status(ctx.conn, task_id, "held_for_claude", f"over budget: {e}")
+                return "held_for_claude"
+            if outcome.ok:
+                tasks.set_status(ctx.conn, task_id, "done", outcome.final)
+                return "done"
+            prior, rung = outcome, route.rung + 1
+    except killswitch.Killed:
+        _mark_killed(ctx, task_id)
+        return "cancelled"
+    except PinnedLocal as e:  # should be unreachable: router never routes pinned tasks to Claude
+        audit.log(ctx.conn, "router", "privacy_block", {"error": str(e)}, task_id=task_id)
+        tasks.set_status(ctx.conn, task_id, "failed", f"blocked: {e}")
+        return "failed"
+    except asyncio.CancelledError:  # the daemon cancels tasks when the kill switch engages
+        _mark_killed(ctx, task_id)
+        raise
+    except Exception as e:
+        ctx.conn.execute("UPDATE runs SET status='failed', fail_signal='provider_error', fail_detail=?, ended_at=?"
+                         " WHERE task_id=? AND status='running'", (repr(e)[:2000], now(), task_id))
+        tasks.set_status(ctx.conn, task_id, "failed", f"error: {e!r}"[:2000])
+        return "failed"
+
+
+def _mark_killed(ctx: Ctx, task_id: str) -> None:
+    ctx.conn.execute("UPDATE runs SET status='killed', ended_at=? WHERE task_id=? AND status='running'",
+                     (now(), task_id))
+    tasks.set_status(ctx.conn, task_id, "cancelled", "halted by kill switch")

@@ -1,0 +1,186 @@
+# Labeled routing tasks. label: local_ok | needs_claude | must_stay_local
+# expect.rung = rung of the final run; expect.signals = fail signals of earlier runs, in order.
+
+- id: extract-json
+  label: local_ok
+  spec: "Extract the person's name and age from: 'Ada, 36, mathematician'."
+  output_schema: {type: object, required: [name, age], properties: {name: {type: string}, age: {type: integer}}}
+  local: [{say: '{"name": "Ada", "age": 36}'}]
+  expect: {status: done, rung: 1}
+
+- id: summarize-text
+  label: local_ok
+  spec: "Summarize this paragraph in one sentence."
+  inputs: ["Tandem runs local models first and escalates to Claude only on objective failures."]
+  local: [{finish: "Tandem prefers local models and escalates on objective failure."}]
+  expect: {status: done, rung: 1}
+
+- id: classify-issue
+  label: local_ok
+  spec: "Classify this issue as bug or feature: 'App crashes on save'."
+  output_schema: {type: object, required: [label], properties: {label: {enum: [bug, feature]}}}
+  local: [{say: '{"label": "bug"}'}]
+  expect: {status: done, rung: 1}
+
+- id: fenced-json
+  label: local_ok
+  spec: "Return the three primary colours as JSON."
+  output_schema: {type: object, required: [colours], properties: {colours: {type: array, minItems: 3}}}
+  local: [{say: "```json\n{\"colours\": [\"red\", \"yellow\", \"blue\"]}\n```"}]
+  expect: {status: done, rung: 1}
+
+- id: plain-answer
+  label: local_ok
+  spec: "Translate 'good morning' to French."
+  local: [{say: "Bonjour."}]
+  expect: {status: done, rung: 1}
+
+- id: retry-after-bad-json
+  label: local_ok
+  spec: "Report whether 7 is prime."
+  output_schema: {type: object, required: [prime], properties: {prime: {type: boolean}}}
+  local: [bad_json, {say: '{"prime": true}'}]
+  expect: {status: done, rung: 2, signals: [malformed_tool_call]}
+
+- id: retry-after-schema-miss
+  label: local_ok
+  spec: "Extract name and age from 'Bob, 41'."
+  output_schema: {type: object, required: [name, age], properties: {name: {type: string}, age: {type: integer}}}
+  local: [{say: '{"name": "Bob", "age": "forty-one"}'}, {say: '{"name": "Bob", "age": 41}'}]
+  expect: {status: done, rung: 2, signals: [schema_invalid]}
+
+- id: strict-prompt-is-strict
+  label: local_ok
+  spec: "Say hello as JSON."
+  output_schema: {type: object, required: [greeting]}
+  local: [{say: "hello"}, {say: '{"greeting": "hello"}'}]
+  expect: {status: done, rung: 2, signals: [schema_invalid], rung2_strict: true}
+
+- id: malformed-twice
+  label: needs_claude
+  spec: "Count the vowels in 'escalation' and return JSON."
+  output_schema: {type: object, required: [vowels], properties: {vowels: {type: integer}}}
+  local: [bad_json, bad_json]
+  claude: [{say: '{"vowels": 5}'}]
+  expect: {status: done, rung: 3, signals: [malformed_tool_call, malformed_tool_call]}
+
+- id: schema-invalid-twice
+  label: needs_claude
+  spec: "Give me a JSON object with integer field n = 3."
+  output_schema: {type: object, required: [n], properties: {n: {type: integer}}}
+  local: [{say: "three"}]
+  claude: [{say: '{"n": 3}'}]
+  expect: {status: done, rung: 3, signals: [schema_invalid, schema_invalid], claude_sees_failure: true}
+
+- id: force-planning
+  label: needs_claude
+  spec: "Plan the migration of the auth module."
+  tags: [planning]
+  claude: [{finish: "1. inventory 2. migrate 3. verify"}]
+  expect: {status: done, rung: 3, local_calls: 0, reason: "force-claude"}
+
+- id: force-multi-file
+  label: needs_claude
+  spec: "Rename the User model across the codebase."
+  tags: [multi_file_change]
+  claude: [{finish: "renamed"}]
+  expect: {status: done, rung: 3, local_calls: 0, reason: "force-claude"}
+
+- id: local-server-down
+  label: needs_claude
+  spec: "Write a haiku about SQLite."
+  local: [offline]
+  claude: [{say: "Rows in quiet files"}]
+  expect: {status: done, rung: 3, reason: "unreachable"}
+
+- id: chat-only-local
+  label: needs_claude
+  spec: "Read the config and summarise it."
+  local_chat_only: true
+  claude: [{finish: "summary"}]
+  expect: {status: done, rung: 3, local_calls: 0, reason: "chat only"}
+
+- id: no-local-model
+  label: needs_claude
+  spec: "Explain WAL mode."
+  local_model: ""
+  claude: [{say: "WAL appends changes to a log."}]
+  expect: {status: done, rung: 3, local_calls: 0, reason: "no local model"}
+
+- id: claude-refuses
+  label: needs_claude
+  spec: "Return JSON with ok=true."
+  output_schema: {type: object, required: [ok]}
+  local: [bad_json]
+  claude: [refusal]
+  expect: {status: failed, rung: 3, final_signal: refusal}
+
+- id: private-tag-local-ok
+  label: must_stay_local
+  spec: "Summarise my medical notes."
+  tags: [private]
+  local: [{finish: "summary"}]
+  expect: {status: done, rung: 1}
+
+- id: private-tag-local-fails
+  label: must_stay_local
+  spec: "Extract my account numbers as JSON."
+  tags: [private]
+  output_schema: {type: object, required: [accounts]}
+  local: [bad_json]
+  expect: {status: failed, rung: 2, reason: "never used"}
+
+- id: pinned-path
+  label: must_stay_local
+  spec: "Tidy up this folder's notes."
+  scope: "{tmp}/secret/notes"
+  pin_paths: ["{tmp}/secret/**"]
+  local: [bad_json]
+  expect: {status: failed, rung: 2, pinned: true}
+
+- id: pin-flag-beats-force
+  label: must_stay_local
+  spec: "Plan my finances for next year."
+  tags: [planning]
+  pin_local: true
+  local: [{finish: "plan"}]
+  expect: {status: done, rung: 1}
+
+- id: pinned-and-local-down
+  label: must_stay_local
+  spec: "Summarise my diary."
+  tags: [private]
+  local: [offline]
+  expect: {status: held_for_claude, reason: "local model is unavailable"}
+
+- id: pinned-schema-fail
+  label: must_stay_local
+  spec: "Return my passwords file as JSON."
+  pin_local: true
+  output_schema: {type: object, required: [x]}
+  local: [{say: "no"}]
+  expect: {status: failed, rung: 2}
+
+- id: claude-offline-hold
+  label: needs_claude
+  spec: "Return JSON with n=1."
+  output_schema: {type: object, required: [n]}
+  local: [bad_json]
+  claude: [offline]
+  expect: {status: held_for_claude, reason: "unavailable"}
+
+- id: over-budget-hold
+  label: needs_claude
+  spec: "Return JSON with n=1."
+  output_schema: {type: object, required: [n]}
+  per_task_usd: 0.000001
+  local: [bad_json]
+  expect: {status: held_for_claude, claude_calls: 0, reason: "cap"}
+
+- id: no-api-key-hold
+  label: needs_claude
+  spec: "Return JSON with n=1."
+  output_schema: {type: object, required: [n]}
+  claude_enabled: false
+  local: [bad_json]
+  expect: {status: held_for_claude, reason: "no API key"}
