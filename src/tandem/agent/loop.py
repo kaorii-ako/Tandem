@@ -238,6 +238,23 @@ async def run_task(ctx: Ctx, task_id: str) -> str:
                 audit.log(ctx.conn, "router", "budget_refused", {"reason": str(e)}, task_id=task_id)
                 tasks.set_status(ctx.conn, task_id, "held_for_claude", f"over budget: {e}")
                 return "held_for_claude"
+            if outcome.ok and route.provider == "local" and router.needs_review(ctx.cfg, task):
+                pinned = router.pin_reason(ctx.cfg, task)
+                why_not = pinned or ctx.gw.claude_unavailable(ctx.cfg.claude.reviewer)
+                if pinned:
+                    audit.log(ctx.conn, "router", "review_skipped", {"reason": pinned}, task_id=task_id)
+                elif why_not:
+                    tasks.set_status(ctx.conn, task_id, "held_for_claude", f"needs Claude review but {why_not}")
+                    return "held_for_claude"
+                else:
+                    from ..teams import review
+                    ok, issues, review_rid = await review(ctx, task, outcome)
+                    if not ok:
+                        end_run(ctx, outcome.run_id, "failed", "reviewer_rejected", "; ".join(issues), outcome.diff)
+                        prior = Outcome(False, review_rid, "reviewer_rejected", "; ".join(issues)[:2000],
+                                        final=outcome.final, diff=outcome.diff, transcript=outcome.transcript)
+                        rung = route.rung + 1
+                        continue
             if outcome.ok:
                 tasks.set_status(ctx.conn, task_id, "done", outcome.final)
                 await _remember(ctx, task, outcome)

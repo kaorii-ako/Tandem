@@ -14,14 +14,17 @@ def _conn(cfg=None):
     return db.connect(embed_dim=cfg.local.embed_dim)
 
 
-def _report(conn, tid: str) -> None:
+def _report(conn, tid: str, indent: str = "") -> None:
     t = tasks.get(conn, tid)
-    print(f"\ntask {short(tid)}: {t['status']}")
+    print(f"\n{indent}task {short(tid)}: {t['status']}  {t['title'][:60]}")
     for r in conn.execute("SELECT * FROM runs WHERE task_id=? ORDER BY started_at", (tid,)):
         sig = f" -> {r['fail_signal']}" if r["fail_signal"] else ""
-        print(f"  rung {r['attempt']} {r['provider']}:{r['model']}  {r['status']}{sig}  (${r['cost_usd']:.4f})")
-        print(f"     why: {r['route_reason']}")
-    if t["result"]:
+        print(f"{indent}  {r['role']} rung {r['attempt']} {r['provider']}:{r['model']}  {r['status']}{sig}"
+              f"  (${r['cost_usd']:.4f})")
+        print(f"{indent}     why: {r['route_reason']}")
+    for c in conn.execute("SELECT id FROM tasks WHERE parent_id=? ORDER BY created_at", (tid,)):
+        _report(conn, c["id"], indent + "    ")
+    if t["result"] and not indent:
         print(f"\n{t['result']}")
     diff = conn.execute("SELECT diff FROM runs WHERE task_id=? AND status='succeeded' ORDER BY started_at DESC LIMIT 1",
                         (tid,)).fetchone()
@@ -40,7 +43,8 @@ def cmd_run(a) -> int:
     if not cfg.configured:
         print("Tandem has no local model yet. Run `tandem init` or open the onboarding with `tandem up`.")
         return 1
-    tid = tasks.create(conn, a.spec, title=a.title, scope_dir=a.scope, tags=a.tag,
+    team = getattr(a, "team", False)
+    tid = tasks.create(conn, a.spec, title=a.title, scope_dir=a.scope, tags=a.tag + (["team"] if team else []),
                        verify=a.verify, pin_local=a.pin_local)
     if killswitch.daemon_pid():
         print(f"queued task {short(tid)} (the daemon will pick it up; see tandem status)")
@@ -50,7 +54,9 @@ def cmd_run(a) -> int:
         return 1
     print(f"running task {short(tid)} inline (no daemon running)...")
     try:
-        asyncio.run(killswitch.guard(run_task(Ctx(cfg, conn, Gateway(cfg, conn)), tid)))
+        from .teams import run_team
+        runner = run_team if team else run_task
+        asyncio.run(killswitch.guard(runner(Ctx(cfg, conn, Gateway(cfg, conn)), tid)))
     except killswitch.Killed:
         print("halted by kill switch")
     _report(conn, tid)
@@ -240,7 +246,7 @@ def cmd_decide(a) -> int:
 
 def _last_diff(conn, task_ref):
     tid = tasks.resolve_id(conn, "tasks", task_ref)
-    r = conn.execute("SELECT diff, sandbox_ref FROM runs WHERE task_id=? AND role='worker' AND sandbox_ref IS NOT NULL"
+    r = conn.execute("SELECT diff, sandbox_ref FROM runs WHERE task_id=? AND sandbox_ref IS NOT NULL"
                      " ORDER BY (status='succeeded') DESC, started_at DESC LIMIT 1", (tid,)).fetchone()
     if not r:
         raise SystemExit("no runs with a sandbox for that task")
@@ -312,6 +318,24 @@ def cmd_proposals(a) -> int:
     return 0
 
 
+def cmd_team(a) -> int:
+    a.team = True
+    return cmd_run(a)
+
+
+def cmd_board(a) -> int:
+    from .teams import board
+    cols = board(_conn())
+    for name, items in cols.items():
+        if not items:
+            continue
+        print(f"\n{name.upper().replace('_', ' ')} ({len(items)})")
+        for t in items[:15]:
+            child = "  └ " if t["parent_id"] else "  "
+            print(f"{child}{short(t['id'])}  {t['title'][:70]}  [{t['source']}]")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="tandem", description="Local models do the legwork. Claude steps in when it matters.")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -324,6 +348,18 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--verify", help="command that must exit 0 for success, e.g. 'pytest -q'")
     s.add_argument("--pin-local", action="store_true", help="never send anything from this task to Claude")
     s.set_defaults(fn=cmd_run)
+
+    s = sub.add_parser("team", help="plan a bigger task, then run its steps one by one")
+    s.add_argument("spec")
+    s.add_argument("--title")
+    s.add_argument("--scope")
+    s.add_argument("--tag", action="append", default=[])
+    s.add_argument("--verify", help="command that must pass after the last step")
+    s.add_argument("--pin-local", action="store_true")
+    s.set_defaults(fn=cmd_team)
+
+    s = sub.add_parser("board", help="the task board")
+    s.set_defaults(fn=cmd_board)
 
     s = sub.add_parser("show", help="show a task's runs, routing reasons and result")
     s.add_argument("task")

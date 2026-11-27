@@ -184,3 +184,65 @@
   claude_enabled: false
   local: [bad_json]
   expect: {status: held_for_claude, reason: "no API key"}
+
+- id: review-approves-local-work
+  label: needs_claude
+  spec: "Write a docstring for parse_date."
+  tags: [review]
+  local: [{finish: "added docstring"}]
+  claude: [{say: '{"verdict": "approve", "issues": []}'}]
+  expect: {status: done, rung: 1, claude_calls: 1}
+
+- id: review-rejects-then-local-fixes
+  label: needs_claude
+  spec: "Rename variable x to total in report.py."
+  tags: [review]
+  local: [{finish: "renamed one usage"}, {finish: "renamed all usages"}]
+  claude: [{say: '{"verdict": "reject", "issues": ["two usages still say x"]}'}, {say: '{"verdict": "approve", "issues": []}'}]
+  expect: {status: done, rung: 2, signals: [reviewer_rejected]}
+
+- id: review-rejects-twice-claude-takes-over
+  label: needs_claude
+  spec: "Fix the off-by-one in paginate()."
+  tags: [review]
+  local: [{finish: "changed < to <="}]
+  claude: [{say: '{"verdict": "reject", "issues": ["wrong bound"]}'}, {say: '{"verdict": "reject", "issues": ["still wrong"]}'}, {finish: "fixed the start index"}]
+  expect: {status: done, rung: 3, signals: [reviewer_rejected, reviewer_rejected]}
+
+- id: review-skipped-when-private
+  label: must_stay_local
+  spec: "Tidy my journal entries."
+  tags: [review, private]
+  local: [{finish: "tidied"}]
+  expect: {status: done, rung: 1}
+
+- id: review-needs-key
+  label: needs_claude
+  spec: "Refactor the loader."
+  tags: [review]
+  claude_enabled: false
+  local: [{finish: "refactored"}]
+  expect: {status: held_for_claude, reason: "needs Claude review"}
+
+- id: tests-fail-locally
+  label: needs_claude
+  spec: "Create out.txt containing the word ready."
+  verify: "grep -q ready out.txt"
+  local: [{finish: "I created it"}]
+  claude: [{call: fs_write, args: {path: out.txt, content: "ready\n"}}, {finish: "created out.txt"}]
+  expect: {status: done, rung: 3, signals: [tests_failed, tests_failed]}
+
+- id: local-loops
+  label: needs_claude
+  spec: "Find the config file."
+  local: [{call: fs_list, args: {path: "."}}]
+  claude: [{finish: "there is no config file"}]
+  expect: {status: done, rung: 3, signals: [loop_detected, loop_detected]}
+
+- id: local-wanders-to-step-limit
+  label: needs_claude
+  spec: "Find the largest file."
+  max_steps: 3
+  local: [{call: fs_list, args: {path: "a"}}, {call: fs_list, args: {path: "b"}}, {call: fs_list, args: {path: "c"}}]
+  claude: [{finish: "largest is x"}]
+  expect: {status: done, rung: 3}

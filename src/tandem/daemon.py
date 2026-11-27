@@ -78,7 +78,12 @@ class Daemon:
 
     async def _run(self, task_id: str) -> None:
         try:
-            await run_task(self.ctx, task_id)
+            t = tasks.get(self.conn, task_id)
+            if "team" in t["tags"] and not t["parent_id"]:
+                from .teams import run_team
+                await run_team(self.ctx, task_id)
+            else:
+                await run_task(self.ctx, task_id)
         except asyncio.CancelledError:
             pass
         finally:
@@ -90,7 +95,7 @@ class Daemon:
         free = self.cfg.daemon.concurrency - len(self.running)
         if free <= 0 or self.killed:
             return
-        for t in self.conn.execute("SELECT id FROM tasks WHERE status='queued' AND id NOT IN (%s)"
+        for t in self.conn.execute("SELECT id FROM tasks WHERE status='queued' AND parent_id IS NULL AND id NOT IN (%s)"
                                    " ORDER BY created_at LIMIT ?" % ",".join("?" * len(self.running)),
                                    (*self.running, free)).fetchall():
             self.running[t["id"]] = asyncio.create_task(self._run(t["id"]))
