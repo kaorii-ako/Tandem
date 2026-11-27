@@ -15,9 +15,26 @@ effects waits for your approval. Private work never leaves your machine.
 
 ```sh
 uv venv -p 3.12 && uv pip install -e .
-tandem up                 # opens http://127.0.0.1:7777/onboarding
+tandem app --install      # adds Tandem to your app menu, then: open it from there
+tandem app                # or open it now (starts Tandem in the background if needed)
 tandem service install    # optional: start Tandem at login (systemd user unit / launchd)
 ```
+
+## The app
+
+Tandem is a desktop app. It opens in its own window: a chromeless app window of a Chrome, Chromium, Brave or
+Edge you already have, or your default browser otherwise. There is an icon in your application menu.
+
+- **Chat** is home. Ask for something in plain words, pick a folder, and mark it Private or Plan first if you
+  want. Your local model takes it first. Each reply shows who is working on it (and why Claude stepped in, if it
+  did), asks for your OK inline before anything with outside effects, and ends with the changed files and
+  **Review / Apply to folder / Discard**. Ideas from the proactive loop arrive as messages you can accept.
+- **Tasks**: every task with its full attempt history, diffs, the approval queue and the audit log.
+- **Models**: what's running, the last test result, and quantized models ranked for your machine. **Get and
+  use** downloads one (verified), restarts llama.cpp, tests it, and switches.
+- **Memory**: search what agents remember, and teach standing instructions only you can add.
+- **Settings**: harness, Claude on/off and sign-in (browser or Google), spending caps, proactive ideas.
+- **Stop all agents** is always in the sidebar.
 
 Onboarding reads your machine (OS, CPU, RAM, GPU and VRAM, disk), finds every local model server that is
 running, recommends a model that fits, and **tests it live**: tokens per second, whether it returns valid

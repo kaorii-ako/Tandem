@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="Tandem">
+  <rect width="256" height="256" rx="40" fill="#121110"/>
+  <rect x="44" y="76" width="120" height="104" rx="10" fill="#ffcf00"/>
+  <rect x="104" y="104" width="108" height="76" rx="10" fill="#f3f0e7"/>
+  <path d="M128 132h52l-15-15 9-9 30 30-30 30-9-9 15-15h-52z" fill="#121110"/>
+</svg>

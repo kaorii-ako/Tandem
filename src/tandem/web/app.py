@@ -101,6 +101,37 @@ class TaskIn(BaseModel):
     team: bool = False
 
 
+class NameIn(BaseModel):
+    name: str
+    embed: str = ""
+
+class LoginIn(BaseModel):
+    kind: str  # account | google
+
+class ChatIn(BaseModel):
+    text: str
+    scope: str | None = None
+    pin_local: bool = False
+    team: bool = False
+    review: bool = False
+
+class UseModelIn(BaseModel):
+    name: str
+
+class MemIn(BaseModel):
+    content: str
+    procedural: bool = False
+    private: bool = False
+
+class SettingsIn(BaseModel):
+    daily_usd: float | None = None
+    per_task_usd: float | None = None
+    harness: str | None = None
+    claude_enabled: bool | None = None
+    claude_auth: str | None = None
+    proactive: bool | None = None
+
+
 def build_config(cur: config_mod.Config, s: SetupIn) -> config_mod.Config:
     cfg = cur.model_copy(deep=True)
     if not MODEL_NAME.match(s.local.model):
@@ -182,7 +213,13 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
 
     @app.get("/")
     def root():
-        return RedirectResponse("/dashboard" if config_mod.load().configured else "/onboarding")
+        return RedirectResponse("/app" if config_mod.load().configured else "/onboarding")
+
+    @app.get("/app")
+    def app_page():
+        if not config_mod.load().configured:
+            return RedirectResponse("/onboarding")
+        return page("app.html")
 
     @app.get("/onboarding")
     def onboarding():
@@ -342,9 +379,6 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         audit.log(conn, "human:ui", "llamacpp_install", {})
         return _job("llama-install", "llama.cpp", lambda j: llamacpp.install(j))
 
-    class NameIn(BaseModel):
-        name: str
-        embed: str = ""
 
     @app.post("/api/llama/download")
     def llama_download(b: NameIn):
@@ -375,8 +409,6 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
             llamacpp.stop(port)
         return {"stopped": True}
 
-    class LoginIn(BaseModel):
-        kind: str  # account | google
 
     @app.get("/api/claude/status")
     def claude_status():
@@ -416,9 +448,196 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
 
     @app.get("/dashboard")
     def dashboard():
-        if not config_mod.load().configured:
-            return RedirectResponse("/onboarding")
-        return page("dashboard.html")
+        return RedirectResponse("/app#tasks")
+
+    # ---------- the app: chat, models, memory, settings ----------
+
+
+    def _task_view(tid: str) -> dict:
+        t = tasks.get(conn, tid)
+        if not t:
+            return {}
+        run = conn.execute("SELECT provider, model, attempt, steps, status, fail_signal, fail_detail, diff, role"
+                           " FROM runs WHERE task_id=? ORDER BY started_at DESC LIMIT 1", (tid,)).fetchone()
+        done = conn.execute("SELECT diff FROM runs WHERE task_id=? AND status='succeeded' AND diff IS NOT NULL"
+                            " AND diff != '' ORDER BY started_at DESC LIMIT 1", (tid,)).fetchone()
+        files = [l[6:] for l in (done["diff"] if done else "").splitlines() if l.startswith("+++ b/")]
+        prior = conn.execute("SELECT fail_signal FROM runs WHERE task_id=? AND fail_signal IS NOT NULL"
+                             " ORDER BY started_at", (tid,)).fetchall()
+        kids = conn.execute("SELECT status, COUNT(*) n FROM tasks WHERE parent_id=? GROUP BY status", (tid,)).fetchall()
+        applied = conn.execute("SELECT 1 FROM audit_log WHERE task_id=? AND event='diff_applied' LIMIT 1", (tid,)).fetchone()
+        apps = [dict(a) for a in conn.execute("SELECT id, tool, args, tainted, rationale FROM approvals a WHERE status='pending'"
+                                              " AND run_id IN (SELECT id FROM runs WHERE task_id=?)", (tid,))]
+        return {"id": tid, "status": t["status"], "title": t["title"], "result": (t["result"] or "")[:6000],
+                "scope_dir": t["scope_dir"], "pin_local": bool(t["pin_local"]),
+                "run": dict(run) | {"diff": None} if run else None, "signals": [r[0] for r in prior],
+                "files": files, "applied": bool(applied), "approvals": apps,
+                "steps": {r["status"]: r["n"] for r in kids}, "updated_at": t["updated_at"]}
+
+    @app.get("/api/chat")
+    def chat_list(limit: int = 80):
+        msgs = [dict(r) for r in conn.execute("SELECT * FROM chat ORDER BY id DESC LIMIT ?", (min(limit, 500),))][::-1]
+        return {"messages": msgs, "tasks": {m["task_id"]: _task_view(m["task_id"]) for m in msgs if m["task_id"]},
+                "proposals": proposals_mod.pending(conn), "status": status()}
+
+    @app.post("/api/chat")
+    def chat_send(b: ChatIn):
+        text = b.text.strip()
+        if not text:
+            raise HTTPException(400, "say something")
+        if b.scope and not Path(b.scope).expanduser().is_dir():
+            raise HTTPException(400, f"not a folder: {b.scope}")
+        prev = conn.execute("SELECT c.text, t.result FROM chat c LEFT JOIN tasks t ON c.task_id=t.id"
+                            " WHERE c.role='user' ORDER BY c.id DESC LIMIT 4").fetchall()[::-1]
+        spec = text
+        if prev:  # the user's own earlier words are instructions; earlier *answers* are only data
+            spec = ("Earlier in this conversation the user asked:\n" + "\n".join(f"- {p['text'][:300]}" for p in prev)
+                    + f"\n\nNow the user asks:\n{text}")
+        inputs = [f"answer to the earlier request '{p['text'][:80]}':\n{p['result'][:1500]}" for p in prev if p["result"]]
+        tags = (["team"] if b.team else []) + (["review"] if b.review else [])
+        tid = tasks.create(conn, spec, title=text.splitlines()[0][:80], source="chat", scope_dir=b.scope or None,
+                           tags=tags, pin_local=b.pin_local, inputs=inputs, actor="human:ui")
+        cid = conn.execute("INSERT INTO chat (role, text, task_id, created_at) VALUES ('user', ?, ?, ?)",
+                           (text, tid, now())).lastrowid
+        if app.state.daemon:
+            app.state.daemon.poke()
+        return {"id": cid, "task_id": tid}
+
+
+    @app.post("/api/models/use")
+    def models_use(b: UseModelIn):
+        """Switch Tandem's managed llama.cpp to a catalog model: download if needed, start, test, save."""
+        e = _entry(b.name)
+        audit.log(conn, "human:ui", "model_switch", {"model": e["name"]})
+
+        def run(j):
+            import asyncio as aio
+            cfg = config_mod.load()
+            if not llamacpp.server_binary():
+                j.message = "installing llama.cpp"
+                llamacpp.install(j)
+            if not llamacpp.model_path(e).exists():
+                j.message = f"downloading {e['name']}"
+                llamacpp.download_model(e, j)
+            emb = llamacpp.catalog()["embed"][0]
+            if not llamacpp.model_path(emb).exists():
+                llamacpp.download_model(emb, j)
+            L = cfg.local
+            L.provider, L.managed, L.model, L.gguf = "llamacpp", True, e["name"], e["name"]
+            L.base_url = f"http://127.0.0.1:{L.port}/v1"
+            L.embed_model, L.embed_gguf, L.embed_dim = emb["name"], emb["name"], emb["dim"]
+            L.embed_base_url = f"http://127.0.0.1:{L.embed_port}/v1"
+            j.total = j.done = 0
+            llamacpp.stop_all(cfg)
+            llamacpp.ensure_running(cfg, j)
+            j.message = "testing with real prompts"
+            res = aio.run(probe_mod.probe(L.base_url, L.model))
+            save_profile(conn, probe=res)
+            if res["error"]:
+                raise RuntimeError(res["error"])
+            config_mod.save(cfg)
+            if app.state.daemon:
+                app.state.daemon.reload()
+            return {"probe": res}
+        return _job("model-switch", e["name"], run)
+
+    @app.get("/api/models")
+    async def models_list():
+        cfg = config_mod.load()
+        r = conn.execute("SELECT detected, probes FROM system_profile WHERE id=1").fetchone()
+        info = json.loads(r[0]) if r and r[0] != "{}" else None
+        if not info or "memory" not in info:
+            info = await detect_mod.detect(cfg.claude.api_key_env)
+            save_profile(conn, detected=info)
+        else:
+            info["runtimes"] = await detect_mod.runtimes()
+            info["recommendations"] = detect_mod.recommend(info)
+        probes = json.loads(r[1]) if r else {}
+        return {"local": cfg.local.model_dump(), "running": bool(llamacpp.running_pid(cfg.local.port)) if cfg.local.managed
+                else any(rt["running"] for rt in info["runtimes"] if rt["base_url"] == cfg.local.base_url),
+                "probe": probes.get(cfg.local.model), "recommendations": info["recommendations"],
+                "runtimes": info["runtimes"], "llama": llama_status()}
+
+    @app.post("/api/models/start")
+    def models_start():
+        cfg = config_mod.load()
+        if not cfg.local.managed:
+            raise HTTPException(400, "this model runs in a server you manage yourself")
+        return _job("llama-start", cfg.local.model, lambda j: llamacpp.ensure_running(cfg, j))
+
+    @app.post("/api/models/stop")
+    def models_stop():
+        llamacpp.stop_all(config_mod.load())
+        return {"stopped": True}
+
+
+    @app.get("/api/memory")
+    async def memory_search(q: str = "", limit: int = 30):
+        from ..memory.store import Memory
+        if q.strip():
+            mem = app.state.daemon.memory if app.state.daemon else Memory(conn, None)
+            items = await mem.search(q, k=min(limit, 50))
+        else:
+            items = [dict(r) for r in conn.execute("SELECT * FROM memories WHERE superseded_by IS NULL"
+                                                   " ORDER BY created_at DESC LIMIT ?", (min(limit, 100),))]
+        return [{k: m[k] for k in ("id", "kind", "content", "source_type", "source_ref", "untrusted", "private",
+                                   "strength", "created_at")} for m in items]
+
+    @app.post("/api/memory")
+    async def memory_add(b: MemIn):
+        from ..memory.store import Memory
+        if not b.content.strip():
+            raise HTTPException(400, "nothing to remember")
+        mem = app.state.daemon.memory if app.state.daemon else Memory(conn, None)
+        mid = await mem.add("procedural" if b.procedural else "semantic", b.content.strip(), "user", "app",
+                            untrusted=False, private=b.private, actor="human:ui")
+        return {"id": mid}
+
+
+    @app.get("/api/settings")
+    def settings_get():
+        cfg = config_mod.load()
+        return {"local": cfg.local.model_dump(), "claude": {**cfg.claude.model_dump(exclude={"prices"}),
+                                                           "enabled": bool(cfg.claude.worker)},
+                "budget": cfg.budget.model_dump(), "harness": cfg.harness.model_dump(),
+                "autonomy": [a.model_dump() for a in cfg.autonomy], "proactive": cfg.proactive.enabled,
+                "claude_status": claude_auth.status(cfg), "harnesses": harness_mod.available(cfg),
+                "config_path": str(config_mod.config_path())}
+
+    @app.post("/api/settings")
+    def settings_set(b: SettingsIn):
+        cfg = config_mod.load()
+        if b.daily_usd is not None or b.per_task_usd is not None:
+            d = cfg.budget.daily_usd if b.daily_usd is None else b.daily_usd
+            t = cfg.budget.per_task_usd if b.per_task_usd is None else b.per_task_usd
+            if not (0 <= t <= d <= 1000):
+                raise HTTPException(400, "caps must satisfy 0 <= per-task <= daily <= 1000")
+            cfg.budget.daily_usd, cfg.budget.per_task_usd = d, t
+        if b.harness is not None:
+            if b.harness not in ("builtin", "pi", "opencode"):
+                raise HTTPException(400, "unknown harness")
+            cfg.harness.local = b.harness
+        if b.claude_auth is not None:
+            if b.claude_auth not in ("api_key", "account", "google_cloud", "vertex"):
+                raise HTTPException(400, "unknown sign-in method")
+            cfg.claude.auth = b.claude_auth
+        if b.claude_enabled is not None:
+            if b.claude_enabled:
+                cat = yaml.safe_load(detect_mod.CATALOG.read_text())["claude"]
+                cfg.claude.planner = cfg.claude.planner or cat["planner"]
+                cfg.claude.reviewer = cfg.claude.reviewer or cat["reviewer"]
+                cfg.claude.worker = cfg.claude.worker or cat["worker"]
+                for name, p in cat["prices"].items():
+                    cfg.claude.prices.setdefault(name, Price(**p))
+            else:
+                cfg.claude.planner = cfg.claude.reviewer = cfg.claude.worker = ""
+        if b.proactive is not None:
+            cfg.proactive.enabled = b.proactive
+        config_mod.save(cfg)
+        audit.log(conn, "human:ui", "settings_changed", b.model_dump(exclude_none=True))
+        if app.state.daemon:
+            app.state.daemon.reload()
+        return settings_get()
 
     @app.get("/api/status")
     def status():

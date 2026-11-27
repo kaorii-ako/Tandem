@@ -23,7 +23,8 @@ def client(conn, tmp_path):
 
 def test_dashboard_page_and_status(client):
     c, _ = client
-    assert "Stop all agents" in c.get("/dashboard").text
+    assert "Stop all agents" in c.get("/app").text
+    assert c.get("/dashboard", follow_redirects=False).headers["location"] == "/app#tasks"
     s = c.get("/api/status").json()
     assert s["daemon"] and not s["killed"] and s["local_model"] == "fake-local"
 

@@ -12,7 +12,20 @@ from pathlib import Path
 from .config import home
 
 SCHEMA = (Path(__file__).parent / "schema.sql").read_text()
-VERSION = 1
+VERSION = 2
+
+# Additive migrations, applied in order to databases created at an older version.
+MIGRATIONS = {
+    2: [
+        """CREATE TABLE chat (
+             id         INTEGER PRIMARY KEY,
+             role       TEXT NOT NULL CHECK (role IN ('user','agent','note')),
+             text       TEXT NOT NULL,
+             task_id    TEXT REFERENCES tasks(id),
+             created_at TEXT NOT NULL)""",
+        "CREATE INDEX chat_task ON chat(task_id)",
+    ],
+}
 
 
 class Conn(sqlite3.Connection):
@@ -46,8 +59,14 @@ def connect(path: Path | str | None = None, embed_dim: int = 768) -> Conn:
     except Exception:  # degrade to FTS-only retrieval
         conn.has_vec = False
     with tx(conn):
-        if conn.execute("PRAGMA user_version").fetchone()[0] == 0:
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if version == 0:
             _init(conn)
+            version = 1
+        for v in range(version + 1, VERSION + 1):
+            for stmt in MIGRATIONS[v]:
+                conn.execute(stmt)
+            conn.execute(f"PRAGMA user_version={v}")
     if conn.has_vec:
         conn.execute(f"CREATE VIRTUAL TABLE IF NOT EXISTS memories_vec USING vec0(embedding float[{int(embed_dim)}])")
     return conn
@@ -57,7 +76,7 @@ def _init(conn: Conn) -> None:
     # executescript() would COMMIT our tx; run statements one by one instead.
     for stmt in _split(SCHEMA):
         conn.execute(stmt)
-    conn.execute(f"PRAGMA user_version={VERSION}")
+    conn.execute("PRAGMA user_version=1")
 
 
 def _split(script: str) -> list[str]:

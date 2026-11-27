@@ -552,6 +552,21 @@ def cmd_service(a) -> int:
     return 0
 
 
+def cmd_app(a) -> int:
+    from .system import desktop
+    cfg = config.load()
+    port = a.port or cfg.daemon.port
+    if a.install:
+        print(desktop.install_launcher())
+        if not a.open:
+            return 0
+    if not desktop.ensure_daemon(port):
+        print(f"Tandem didn't start; see {config.home() / 'tandem.log'}")
+        return 1
+    print(desktop.open_window(desktop.daemon_url(port) + ("/app" if cfg.configured else "/onboarding")))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="tandem", description="Local models do the legwork. Claude steps in when it matters.")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -636,6 +651,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--procedural", action="store_true", help="a standing instruction agents follow (trusted)")
     s.add_argument("--private", action="store_true", help="never sent to Claude")
     s.set_defaults(fn=cmd_memory)
+
+    s = sub.add_parser("app", help="open Tandem in its own window (starts it in the background if needed)")
+    s.add_argument("--install", action="store_true", help="add Tandem to your application menu")
+    s.add_argument("--open", action="store_true", help="with --install: also open the window")
+    s.add_argument("--port", type=int)
+    s.set_defaults(fn=cmd_app)
 
     s = sub.add_parser("models", help="recommended quantized models for this machine")
     s.add_argument("action", nargs="?", default="list", choices=["list", "pull"])

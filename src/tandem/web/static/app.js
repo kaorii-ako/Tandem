@@ -1,0 +1,587 @@
+// Tandem app: chat with your agents, watch them work, approve what matters. Vanilla JS, no build step.
+
+const TOKEN = document.querySelector('meta[name="tandem-token"]').content;
+const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
+const $ = (s, el = document) => el.querySelector(s);
+
+// ---------- helpers ----------
+
+async function api(path, body) {
+  const r = await fetch(path, {
+    method: body === undefined ? "GET" : "POST",
+    headers: { "Content-Type": "application/json", "X-Tandem-Token": TOKEN },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(typeof data.detail === "string" ? data.detail : data.error || r.statusText);
+  return data;
+}
+function h(tag, attrs = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v == null || v === false) continue;
+    if (k === "class") el.className = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid);
+  return el;
+}
+const icon = (id) => {
+  const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  s.setAttribute("aria-hidden", "true");
+  const u = document.createElementNS("http://www.w3.org/2000/svg", "use");
+  u.setAttribute("href", `#i-${id}`);
+  s.append(u);
+  return s;
+};
+const say = (m) => { $("#live").textContent = m; };
+const short = (id) => (id ? id.slice(-8) : "");
+const btn = (label, cls, onclick, ic) => h("button", { class: `btn small ${cls || ""}`, type: "button", onclick }, ic ? icon(ic) : null, label);
+function ago(iso) {
+  const s = (Date.now() - new Date(iso).getTime()) / 1000;
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+  return new Date(iso).toLocaleDateString();
+}
+function statusChip(text, kind = "") { return h("span", { class: `status ${kind}` }, text); }
+async function waitJob(job, onTick) {
+  for (;;) {
+    const j = await api(`/api/jobs/${job.id}`);
+    onTick?.(j);
+    if (j.status === "done") return j.result;
+    if (j.status === "error") throw new Error(j.error || j.message || "failed");
+    await new Promise((r) => setTimeout(r, 600));
+  }
+}
+
+function flap(el, text) {
+  text = String(text);
+  el.dataset.target = text;
+  if (el.textContent === text || el.dataset.flipping) return;
+  if (reduceMotion.matches) { el.textContent = text; return; }
+  el.dataset.flipping = "1";
+  el.animate([{ transform: "rotateX(0deg)", opacity: 1 }, { transform: "rotateX(-88deg)", opacity: 0.3 }],
+    { duration: 90, easing: "cubic-bezier(0.55, 0, 1, 0.45)" }).onfinish = () => {
+    el.textContent = el.dataset.target;
+    el.animate([{ transform: "rotateX(88deg)", opacity: 0.3 }, { transform: "rotateX(0deg)", opacity: 1 }],
+      { duration: 150, easing: "cubic-bezier(0.23, 1, 0.32, 1)" }).onfinish = () => {
+      delete el.dataset.flipping;
+      if (el.textContent !== el.dataset.target) flap(el, el.dataset.target);
+    };
+  };
+}
+
+function diffView(diff) {
+  const pre = h("pre", { class: "diff mono" });
+  for (const line of diff.split("\n").slice(0, 1500)) {
+    const cls = line.startsWith("+") && !line.startsWith("+++") ? "add" : line.startsWith("-") && !line.startsWith("---") ? "del" : line.startsWith("@@") ? "hunk" : "";
+    pre.append(cls ? h("span", { class: cls }, line) : line, "\n");
+  }
+  return pre;
+}
+
+// ---------- shell: status, kill switch, navigation ----------
+
+let status = null, settings = null;
+const VIEWS = { chat: "Chat", tasks: "Tasks", models: "Models", memory: "Memory", settings: "Settings" };
+let view = "chat";
+
+function renderStatus() {
+  const s = status;
+  if (!s) return;
+  const need = s.approvals + s.proposals;
+  const via = { account: "Anthropic account", google_cloud: "Google Cloud", vertex: "Vertex AI", api_key: "API key" }[s.claude_auth];
+  $("#engine-text").textContent = `${s.local_model} on ${s.managed ? "Tandem's llama.cpp" : s.provider}` +
+    (s.harness !== "builtin" ? ` via ${s.harness}` : "") + (s.claude_model ? ` · Claude via ${via}` : " · local-only");
+  $("#dot").className = `dot${s.killed ? " stop" : s.daemon ? "" : " off"}`;
+  $("#spend").textContent = `$${s.spent_today.toFixed(2)} of $${s.daily_cap.toFixed(2)} Claude spend today`;
+  const k = $("#kill");
+  k.disabled = s.killed;
+  k.lastChild.textContent = s.killed ? "Halted" : "Stop all agents";
+  const bt = $("#b-tasks");
+  bt.hidden = !need; bt.textContent = need;
+  // the band: what needs you, or which view you're in
+  const band = $("#band");
+  band.classList.toggle("halted", s.killed);
+  band.classList.toggle("calm", !s.killed && need === 0);
+  const running = s.counts.running || 0;
+  band.classList.toggle("nogate", !s.killed && !need && !running);
+  flap($("#gate"), s.killed ? "!" : need || running || "");
+  flap($("#band-title"), s.killed ? "All agents halted" : need ? `${need} decision${need === 1 ? "" : "s"} need${need === 1 ? "s" : ""} you` : VIEWS[view]);
+  $("#band-sub").textContent = s.killed ? "Nothing runs until you resume. Sandboxes are kept."
+    : [running ? `${running} working` : "Idle", s.counts.queued ? `${s.counts.queued} queued` : null,
+       s.counts.held_for_claude ? `${s.counts.held_for_claude} held` : null].filter(Boolean).join(" · ");
+  const act = $("#band-action");
+  act.hidden = !(s.killed || need);
+  $("#band-action-label").textContent = s.killed ? "Resume agents" : "Review";
+}
+
+$("#kill").addEventListener("click", async () => {
+  const t0 = performance.now();
+  await api("/api/kill", {}).catch(() => {});
+  say(`All agents halted in ${Math.round(performance.now() - t0)} ms`);
+  refresh();
+});
+$("#band-action").addEventListener("click", async () => {
+  if (status?.killed) { await api("/api/kill/release", {}); say("Agents resumed"); return refresh(); }
+  location.hash = view === "chat" ? "#chat" : "#tasks";
+  if (view === "chat") $(".needs-me")?.scrollIntoView({ behavior: reduceMotion.matches ? "auto" : "smooth" });
+});
+
+function route() {
+  const v = (location.hash || "#chat").slice(1);
+  view = VIEWS[v] ? v : "chat";
+  for (const k of Object.keys(VIEWS)) {
+    $(`#v-${k}`).hidden = k !== view;
+    const a = $(`.nav a[data-view="${k}"]`);
+    if (k === view) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+  }
+  renderStatus();
+  ({ chat: loadChat, tasks: loadTasks, models: loadModels, memory: loadMemory, settings: loadSettings })[view]();
+  if (view === "chat") $("#msg").focus();
+}
+addEventListener("hashchange", route);
+
+// ---------- chat ----------
+
+let chatSig = "", chatData = null;
+
+async function loadChat() {
+  if (!settings) settings = await api("/api/settings").catch(() => null);
+  fillScopes();
+  await refreshChat(true);
+}
+
+function fillScopes() {
+  const sel = $("#scope");
+  if (sel.options.length) return;
+  sel.append(h("option", { value: "" }, "No folder"));
+  for (const a of settings?.autonomy || []) {
+    const name = a.path.split("/").filter(Boolean).pop() || a.path;
+    sel.append(h("option", { value: a.path }, `${name} · ${a.level === "L1" ? "can edit a copy" : "read only"}`));
+  }
+  try { const last = localStorage.getItem("tandem.scope"); if (last != null) sel.value = last; } catch {}
+  sel.addEventListener("change", () => { try { localStorage.setItem("tandem.scope", sel.value); } catch {} });
+}
+
+async function refreshChat(force = false) {
+  const d = await api("/api/chat");
+  status = d.status; renderStatus();
+  const sig = JSON.stringify([d.messages.map((m) => m.id), Object.values(d.tasks).map((t) => [t.status, t.updated_at, t.run?.steps]),
+                              d.proposals.map((p) => p.id)]);
+  if (sig === chatSig && !force) return;
+  chatSig = sig; chatData = d;
+  const box = $("#convo");
+  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
+  box.replaceChildren(...renderConvo(d));
+  if (atBottom || force) box.scrollTop = box.scrollHeight;
+}
+
+function renderConvo(d) {
+  if (!d.messages.length && !d.proposals.length) return [emptyChat()];
+  const out = [];
+  for (const m of d.messages) {
+    if (m.role === "user") {
+      out.push(h("div", { class: "msg user" }, h("div", {},
+        h("div", { class: "bubble" }, m.text),
+        h("span", { class: "meta" }, ago(m.created_at)))));
+      const t = d.tasks[m.task_id];
+      if (t) out.push(agentReply(t, m));
+    }
+  }
+  for (const p of d.proposals) out.push(proposalBubble(p));
+  return out;
+}
+
+function emptyChat() {
+  const folder = (settings?.autonomy || []).find((a) => a.level === "L1");
+  const name = folder ? folder.path.split("/").pop() : null;
+  const ideas = [
+    name ? `Summarize what's in ${name} and what looks unfinished` : "Explain what a mixture-of-experts model is, briefly",
+    name ? `Add tests for the most important function in ${name}` : "Write a shell one-liner that finds the 10 largest files here",
+    name ? `Find TODO comments in ${name} and list them by file` : "Draft a checklist for setting up a new laptop",
+  ];
+  return h("div", { class: "empty-chat" },
+    (() => { const m = markSvg(); m.setAttribute("class", "mark"); return m; })(),
+    h("h2", {}, "What should your agents do?"),
+    h("p", {}, "Your local model takes it first. Claude steps in only if the local attempt demonstrably fails. Changes land in a sandbox for you to review."),
+    h("div", { class: "suggest" }, ideas.map((t) => h("button", { type: "button", onclick: () => { $("#msg").value = t; grow(); $("#msg").focus(); } }, t))));
+}
+
+const LIVE = { queued: "Queued", running: "Working", waiting_approval: "Needs you", held_for_claude: "Held", done: "Done", failed: "Couldn't finish", cancelled: "Stopped" };
+const KIND = { running: "run", waiting_approval: "warn", held_for_claude: "warn", done: "go", failed: "stop", cancelled: "stop" };
+
+function routeText(t) {
+  const r = t.run;
+  if (!r) return "";
+  const who = r.provider === "claude" ? `Claude (${r.model})` : `${r.model}, local`;
+  const esc = t.signals.length ? ` · after ${t.signals.map((s) => s.replaceAll("_", " ")).join(", ")}` : "";
+  return `${who}${r.role !== "worker" ? ` · ${r.role}` : ""}${t.status === "running" ? ` · step ${r.steps}` : ""}${esc}`;
+}
+
+function agentReply(t, m) {
+  const body = h("div", { class: "body" });
+  const head = h("div", { class: "head" }, h("span", { class: "who" }, "Tandem"), statusChip(LIVE[t.status], KIND[t.status]),
+    h("span", { class: "via" }, routeText(t)), t.pin_local ? h("span", { class: "via" }, "· private") : null);
+  body.append(head);
+  const steps = Object.entries(t.steps || {});
+  if (t.status === "queued") body.append(h("div", { class: "text muted" }, "On it. Waiting for a free agent."));
+  if (t.status === "running") {
+    body.append(h("div", { class: "text muted" }, h("span", { class: "working", "aria-label": "working" }, h("i"), h("i"), h("i")),
+      steps.length ? `  ${t.steps.done || 0} of ${steps.reduce((a, [, n]) => a + n, 0)} plan steps done` : ""));
+  }
+  if (t.status === "waiting_approval") {
+    body.append(h("div", { class: "text" }, "I need your OK before I do this:"));
+    for (const a of t.approvals) body.append(approvalCard(a));
+  }
+  if (t.status === "held_for_claude") {
+    body.append(h("div", { class: "text muted" }, t.result || "Waiting for Claude."),
+      h("div", { class: "actions" }, btn("Set up Claude", "quiet", () => { location.hash = "#settings"; })));
+  }
+  if (t.status === "failed" || t.status === "cancelled") {
+    body.append(h("div", { class: "text muted" }, t.result || "Stopped."),
+      h("div", { class: "actions" }, btn("Try again", "quiet", () => { $("#msg").value = m.text; grow(); $("#msg").focus(); })));
+  }
+  if (t.status === "done") {
+    body.append(md(t.result || "Done."));
+    if (t.files.length) body.append(changesCard(t));
+  }
+  return h("div", { class: "msg agent" }, h("div", { class: "avatar" }, markSvg()), body);
+}
+
+// Model output is untrusted: build DOM nodes, never innerHTML. Handles **bold**, `code`, # headings, - lists.
+function md(text) {
+  const out = h("div", { class: "text md" });
+  for (const line of String(text).split("\n")) {
+    const m = line.match(/^\s*(#{1,4})\s+(.*)$/);
+    const li = line.match(/^\s*[-*]\s+(.*)$/);
+    const el = m ? h("div", { class: "mdh" }) : li ? h("div", { class: "mdli" }) : h("div", {});
+    const body = m ? m[2] : li ? li[1] : line;
+    for (const part of body.split(/(\*\*[^*]+\*\*|`[^`]+`)/)) {
+      if (!part) continue;
+      if (part.startsWith("**") && part.endsWith("**")) el.append(h("strong", {}, part.slice(2, -2)));
+      else if (part.startsWith("`") && part.endsWith("`")) el.append(h("code", {}, part.slice(1, -1)));
+      else el.append(part);
+    }
+    if (!body.trim()) el.append("\u00a0");
+    out.append(el);
+  }
+  return out;
+}
+
+function markSvg() {
+  const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  s.setAttribute("viewBox", "0 0 256 256"); s.setAttribute("aria-hidden", "true");
+  const u = document.createElementNS("http://www.w3.org/2000/svg", "use");
+  u.setAttribute("href", "#i-mark"); s.append(u);
+  return s;
+}
+
+function approvalCard(a) {
+  let args = a.args;
+  try { args = JSON.stringify(JSON.parse(a.args), null, 2); } catch {}
+  const decide = (approve) => async () => { await api(`/api/approvals/${a.id}`, { approve }); say(approve ? "Approved" : "Rejected"); refresh(); };
+  return h("div", { class: "card needs-me" },
+    h("b", {}, a.tool.replaceAll("_", " ")),
+    h("pre", { class: "args mono" }, args),
+    a.tainted ? h("div", { class: "warnline" }, icon("warn"), "Requested after reading untrusted content (a file, page or email)") : null,
+    a.rationale ? h("p", { class: "note" }, `Agent's reason (unverified): ${a.rationale.slice(0, 300)}`) : null,
+    h("div", { class: "actions" }, btn("Approve", "on-ground", decide(true)), btn("Reject", "quiet", decide(false))));
+}
+
+function changesCard(t) {
+  const holder = h("div", {});
+  const err = h("p", { class: "error", role: "alert" });
+  const card = h("div", { class: "card" },
+    h("b", {}, `${t.files.length} file${t.files.length === 1 ? "" : "s"} changed in a sandbox copy`),
+    h("div", { class: "files" }, t.files.slice(0, 12).map((f) => h("code", {}, f))),
+    holder,
+    t.applied ? h("p", { class: "note" }, statusChip("Applied", "go"), "  written to your folder")
+      : h("div", { class: "actions" },
+        btn("Review changes", "quiet", async (e) => {
+          if (holder.firstChild) { holder.replaceChildren(); return; }
+          const d = await api(`/api/tasks/${t.id}`);
+          const run = [...d.runs].reverse().find((r) => r.diff);
+          holder.replaceChildren(diffView(run?.diff || ""));
+        }),
+        btn("Apply to folder", "on-ground", async (e) => {
+          e.currentTarget.disabled = true;
+          try { await api(`/api/tasks/${t.id}/apply`, {}); say("Applied to your folder"); chatSig = ""; refresh(); }
+          catch (x) { err.textContent = x.message; }
+        }),
+        btn("Discard", "quiet", async () => { await api(`/api/tasks/${t.id}/discard`, {}); say("Discarded"); })),
+    err);
+  return card;
+}
+
+function proposalBubble(p) {
+  const fb = h("input", { type: "text", placeholder: "Feedback (optional)", "aria-label": "Feedback" });
+  const decide = (approve) => async () => { await api(`/api/proposals/${p.id}`, { approve, note: fb.value }); say(approve ? "Accepted" : "Declined"); chatSig = ""; refresh(); };
+  return h("div", { class: "msg agent" }, h("div", { class: "avatar" }, markSvg()), h("div", { class: "body" },
+    h("div", { class: "head" }, h("span", { class: "who" }, "Tandem"), statusChip("Idea", "warn")),
+    h("div", { class: "text" }, `While things were quiet I thought of something: ${p.title}`),
+    h("div", { class: "card needs-me" }, h("p", { class: "note", style: "margin-top:0" }, p.spec), h("p", { class: "note" }, `Why: ${p.why}`),
+      h("div", { style: "margin-top:10px" }, fb),
+      h("div", { class: "actions" }, btn("Do it", "on-ground", decide(true)), btn("Not now", "quiet", decide(false))))));
+}
+
+const msg = $("#msg");
+function grow() { msg.style.height = "auto"; msg.style.height = `${Math.min(msg.scrollHeight, innerHeight * 0.4)}px`; }
+msg.addEventListener("input", grow);
+msg.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("#composer").requestSubmit(); }
+});
+$("#composer").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const text = msg.value.trim();
+  if (!text) return;
+  const send = $("#send");
+  send.disabled = true;
+  try {
+    await api("/api/chat", { text, scope: $("#scope").value || null, pin_local: $("#opt-private").checked,
+                             team: $("#opt-team").checked, review: $("#opt-review").checked });
+    msg.value = ""; grow();
+    await refreshChat(true);
+  } catch (x) { say(x.message); alert_(x.message); }
+  send.disabled = false; msg.focus();
+});
+function alert_(text) {
+  const box = $("#convo");
+  box.append(h("div", { class: "msg agent" }, h("div", { class: "avatar" }, markSvg()), h("div", { class: "body" },
+    h("div", { class: "text muted" }, `That didn't go through: ${text}`))));
+  box.scrollTop = box.scrollHeight;
+}
+
+// ---------- tasks (the board) ----------
+
+const LABEL = { queued: "Queued", running: "Working", waiting_approval: "Needs you", held_for_claude: "Held", done: "Done", failed: "Failed", cancelled: "Halted" };
+const open = new Set();
+let tasksSig = "", needsSig = "";
+
+async function loadTasks() { tasksSig = needsSig = ""; await Promise.all([renderTasks(), renderNeeds(), renderAudit()]); }
+
+async function renderNeeds() {
+  const [apps, props] = await Promise.all([api("/api/approvals"), api("/api/proposals")]);
+  const sig = JSON.stringify([apps.map((a) => a.id), props.map((p) => p.id)]);
+  if (sig === needsSig) return;
+  needsSig = sig;
+  const items = apps.map((a) => h("div", { class: "item" }, h("div", { class: "note" }, `for “${a.title}”`), approvalCard(a)));
+  for (const p of props) items.push(h("div", { class: "item" }, proposalBubble(p)));
+  if (!items.length) items.push(h("p", { class: "empty" }, "Nothing waiting. External actions (email, network writes, deleting outside the sandbox) appear here before they happen."));
+  $("#needs").replaceChildren(...items);
+}
+
+async function renderTasks() {
+  const board = await api("/api/board");
+  const order = ["waiting_approval", "running", "queued", "held_for_claude", "failed", "done", "cancelled"];
+  const all = order.flatMap((k) => board[k]).filter((t) => !t.parent_id);
+  const sig = JSON.stringify([all.map((t) => [t.id, t.status, t.updated_at]), [...open]]);
+  if (sig === tasksSig) return;
+  tasksSig = sig;
+  $("#task-count").textContent = all.length ? `${all.length}` : "";
+  if (!all.length) { $("#tasks").replaceChildren(h("p", { class: "empty" }, "No tasks yet. Ask for something in Chat.")); return; }
+  const rows = [];
+  for (const t of all) {
+    const tags = JSON.parse(t.tags || "[]");
+    rows.push(h("div", { class: "row", role: "button", tabindex: "0", "aria-expanded": open.has(t.id) ? "true" : "false",
+      onclick: () => toggle(t.id), onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(t.id); } } },
+      statusChip(LABEL[t.status], KIND[t.status]),
+      h("span", { class: "title" }, t.title, h("span", { class: "meta" }, [short(t.id), t.source, ...tags].join(" · "))),
+      h("span", { class: "when" }, ago(t.updated_at))));
+    if (open.has(t.id)) rows.push(await detail(t.id));
+  }
+  $("#tasks").replaceChildren(...rows);
+}
+function toggle(id) { open.has(id) ? open.delete(id) : open.add(id); tasksSig = ""; renderTasks(); }
+
+async function detail(id) {
+  const d = await api(`/api/tasks/${id}`);
+  const t = d.task;
+  const ladder = h("ol", { class: "ladder" }, d.runs.map((r) => h("li", {},
+    h("span", { class: `rung ${r.provider === "claude" ? "claude" : ""}`, title: `rung ${r.attempt}` }, String(r.attempt)),
+    h("span", {}, h("span", { class: "who" }, `${r.role} · ${r.provider}:${r.model}`),
+      r.fail_signal ? h("span", { class: "sig" }, `  ${r.fail_signal.replaceAll("_", " ")}`) : null),
+    h("span", { class: "fit" }, `${r.steps} steps · $${r.cost_usd.toFixed(4)}`),
+    h("span", { class: "why" }, `Why: ${r.route_reason}${r.fail_detail ? ` · ${r.fail_detail.slice(0, 240)}` : ""}${r.tainted ? " · read untrusted content" : ""}`))));
+  const withDiff = [...d.runs].reverse().find((r) => r.has_sandbox && r.diff);
+  return h("div", { class: "detail" },
+    h("p", { class: "note", style: "margin:12px 0" }, t.spec.slice(0, 600)), ladder,
+    d.children.length ? h("div", { class: "board", style: "margin-top:14px" }, d.children.map((c, i) =>
+      h("div", { class: "row", style: "grid-template-columns:28px 1fr auto;min-height:44px" },
+        h("span", { class: "fit" }, String(i + 1)), h("span", {}, c.title), statusChip(LABEL[c.status], KIND[c.status])))) : null,
+    t.result ? (() => { const r = md(t.result); r.classList.add("result"); return r; })() : null,
+    withDiff ? diffView(withDiff.diff) : null,
+    withDiff && t.status === "done" ? h("div", { class: "actions" },
+      btn("Apply to folder", "on-ground", async (e) => { e.currentTarget.disabled = true; await api(`/api/tasks/${id}/apply`, {}).catch((x) => say(x.message)); say("Applied"); }),
+      btn("Discard", "quiet", async () => { await api(`/api/tasks/${id}/discard`, {}); say("Discarded"); })) : null);
+}
+
+async function renderAudit() {
+  const a = await api("/api/audit?n=40");
+  $("#audit").replaceChildren(...a.entries.map((e) => h("div", {},
+    h("span", {}, new Date(e.ts).toLocaleTimeString()), h("span", {}, e.actor), h("span", {}, e.event), h("span", { title: e.data }, e.data))));
+}
+$("#verify").addEventListener("click", async () => {
+  const a = await api("/api/audit?n=1&verify=true");
+  $("#verify-result").textContent = a.verified ? "chain intact" : `broken at entry ${a.broken_at}`;
+});
+
+// ---------- models ----------
+
+const FIT = { fast: "Fast: all on GPU", moe: "Good: experts in RAM", offload: "Slow: split GPU/CPU", cpu: "CPU only", too_big: "Too big", unknown: "" };
+
+async function loadModels() {
+  const box = $("#models");
+  box.replaceChildren(h("p", { class: "note" }, "Reading your machine…"));
+  const d = await api("/api/models");
+  const L = d.local, rec = d.recommendations, p = d.probe;
+  const err = h("p", { class: "error", role: "alert" }), out = h("p", { class: "note" });
+  const lead = h("div", { class: "lead" },
+    h("div", {}, h("h2", {}, L.model || "No model"),
+      h("p", { class: "note" }, `${L.managed ? "Tandem's llama.cpp" : L.provider} · ${L.base_url}` +
+        (p && !p.error ? ` · last test ${p.tok_s} tok/s, ${p.ok ? "ready" : p.chat_only ? "chat only" : "partly ready"}` : "")),
+      h("p", { class: "note" }, statusChip(d.running ? "Running" : "Stopped", d.running ? "go" : "warn"))),
+    L.managed ? h("div", { class: "actions" },
+      d.running ? btn("Stop", "quiet", async () => { await api("/api/models/stop", {}); loadModels(); })
+        : btn("Start", "on-ground", async (e) => {
+          e.currentTarget.disabled = true; out.textContent = "Starting…";
+          try { await waitJob(await api("/api/models/start", {}), (j) => { out.textContent = j.message || "Starting…"; }); loadModels(); }
+          catch (x) { err.textContent = x.message; }
+        }, "play")) : null);
+  const rows = rec.chat.filter((m) => m.repo);
+  const list = h("div", { class: "board models" }, rows.map((m) => {
+    const here = (d.llama.models || []).some((f) => f.file === m.file);
+    const current = L.managed && L.gguf === m.name;
+    return h("div", { class: `row ${m.fit}`, style: "grid-template-columns:1fr auto auto auto" },
+      h("span", {}, h("span", { class: "name" }, m.name), m.name === rec.pick ? h("span", { class: "tag" }, "Recommended") : null,
+        here ? h("span", { class: "tag inst" }, "Downloaded") : null,
+        h("span", { class: "why" }, [m.params, m.quant, m.note].filter(Boolean).join(" · "))),
+      h("span", { class: "fit size" }, `${m.size_gb} GB`),
+      h("span", { class: `fit ${m.fit}` }, FIT[m.fit]),
+      current ? statusChip("In use", "go") : m.fit === "too_big" ? h("span", {}) :
+        btn(here ? "Use" : `Get and use`, m.name === rec.pick ? "on-ground" : "quiet", (e) => useModel(m, e.currentTarget, out, err), here ? null : "down"));
+  }));
+  box.replaceChildren(lead, out, err,
+    h("h2", {}, "Quantized models for this machine"),
+    h("p", { class: "note", style: "margin-bottom:14px" }, `Sized against ${rec.budget.where}. Mixture-of-experts models keep their experts in system RAM and still run quickly. Switching downloads the file (verified), restarts llama.cpp and tests the model before Tandem uses it.`),
+    list);
+}
+
+async function useModel(m, b, out, err) {
+  b.disabled = true; err.textContent = "";
+  try {
+    const job = await api("/api/models/use", { name: m.name });
+    await waitJob(job, (j) => {
+      out.textContent = j.total ? `${j.message || "Downloading"} · ${Math.round(j.done / j.total * 100)}% of ${(j.total / 1e9).toFixed(1)} GB` : (j.message || "Working…");
+    });
+    say(`${m.name} is now in use`); loadModels(); refresh();
+  } catch (x) { err.textContent = x.message; b.disabled = false; out.textContent = ""; }
+}
+
+// ---------- memory ----------
+
+async function loadMemory(q = "") {
+  const box = $("#memory");
+  const input = h("input", { type: "text", value: q, placeholder: "Search memory…", "aria-label": "Search memory" });
+  const go = () => loadMemory(input.value);
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
+  const teach = h("input", { type: "text", placeholder: "e.g. Always run the tests before finishing", "aria-label": "Standing instruction" });
+  const priv = h("input", { type: "checkbox", id: "mem-priv" });
+  const items = await api(`/api/memory?q=${encodeURIComponent(q)}`);
+  box.replaceChildren(
+    h("div", { class: "searchbar" }, input, btn("Search", "quiet", go)),
+    h("div", { class: "card", style: "max-width:760px;margin:0 0 28px" },
+      h("b", {}, "Teach a standing instruction"),
+      h("p", { class: "note" }, "Agents follow these on every task. Only you can add them; nothing an agent reads can become one."),
+      h("div", { class: "searchbar", style: "margin:12px 0 0" }, teach,
+        btn("Save", "on-ground", async () => {
+          if (!teach.value.trim()) return;
+          await api("/api/memory", { content: teach.value, procedural: true, private: priv.checked }); say("Saved"); loadMemory(q);
+        })),
+      h("label", { class: "toggles", style: "margin-top:8px" }, priv, " Private (never sent to Claude)")),
+    h("h2", {}, q ? `Results for “${q}”` : "Recent memories"),
+    items.length ? h("div", {}, items.map((m) => h("div", { class: "mem" },
+      h("div", { class: "chips" }, statusChip(m.kind), m.untrusted ? statusChip("From untrusted content", "warn") : null,
+        m.private ? statusChip("Private", "run") : null),
+      h("p", {}, m.content),
+      h("div", { class: "src" }, `from ${m.source_type}: ${m.source_ref.slice(0, 80)} · ${ago(m.created_at)}`))))
+      : h("p", { class: "empty" }, "Nothing remembered yet. Finished tasks leave a short note here."));
+}
+
+// ---------- settings ----------
+
+async function loadSettings() {
+  settings = await api("/api/settings");
+  const s = settings, box = $("#settings");
+  const cs = s.claude_status;
+  const signed = { account: cs.account.signed_in, google_cloud: cs.google.signed_in, vertex: cs.google.signed_in, api_key: cs.api_key.present }[s.claude.auth];
+  const out = h("p", { class: "note" }), err = h("p", { class: "error", role: "alert" });
+  const save = async (patch) => { try { await api("/api/settings", patch); say("Saved"); loadSettings(); refresh(); } catch (x) { err.textContent = x.message; } };
+  const daily = h("input", { type: "number", min: "0", step: "0.5", value: s.budget.daily_usd, "aria-label": "Daily cap", style: "max-width:120px" });
+  const per = h("input", { type: "number", min: "0", step: "0.05", value: s.budget.per_task_usd, "aria-label": "Per-task cap", style: "max-width:120px" });
+  const method = h("select", { "aria-label": "Claude sign-in method", class: "plainselect" },
+    [["account", "Anthropic account (Google sign-in works)"], ["google_cloud", "Google Cloud"], ["vertex", "Vertex AI"], ["api_key", "API key"]]
+      .map(([v, t]) => h("option", { value: v, selected: s.claude.auth === v }, t)));
+  method.addEventListener("change", () => save({ claude_auth: method.value }));
+  const harness = h("select", { "aria-label": "Harness", class: "plainselect" },
+    Object.entries({ builtin: "Tandem's built-in agent", pi: "pi", opencode: "OpenCode" })
+      .map(([v, t]) => h("option", { value: v, selected: s.harness.local === v, disabled: !s.harnesses[v]?.installed }, t)));
+  harness.addEventListener("change", () => save({ harness: harness.value }));
+  const signin = async (kind) => {
+    out.textContent = "Finish signing in in your browser…"; err.textContent = "";
+    try {
+      const r = await waitJob(await api("/api/claude/login", { kind }), (j) => {
+        if (j.result?.url) out.replaceChildren("If no browser opened, ", h("a", { href: j.result.url, target: "_blank", rel: "noopener" }, "open the sign-in page"), ".");
+      });
+      out.textContent = "Signed in. Checking…"; await verify();
+    } catch (x) { err.textContent = x.message; out.textContent = ""; }
+  };
+  const verify = async () => {
+    const r = await api("/api/claude/verify", { auth: s.claude.auth, gcp_project: s.claude.gcp_project, gcp_workspace_id: s.claude.gcp_workspace_id, gcp_region: s.claude.gcp_region });
+    out.textContent = r.ok ? `Claude is reachable (${r.models.slice(0, 2).join(", ")}).` : ""; err.textContent = r.ok ? "" : r.error;
+  };
+  box.replaceChildren(
+    h("dl", { class: "kv", style: "max-width:1000px" },
+      h("dt", {}, "Local model"), h("dd", {}, `${s.local.model} on ${s.local.managed ? "Tandem's llama.cpp" : s.local.provider}`),
+        h("div", { class: "act" }, btn("Change", "quiet", () => { location.hash = "#models"; })),
+      h("dt", {}, "Agent harness"), h("dd", {}, harness), h("div", { class: "act" }, h("span", { class: "note" }, s.harnesses[s.harness.local]?.note || "")),
+      h("dt", {}, "Use Claude"), h("dd", {}, s.claude.enabled ? `Yes, ${s.claude.worker}` : "No, local-only"),
+        h("div", { class: "act" }, btn(s.claude.enabled ? "Turn off" : "Turn on", "quiet", () => save({ claude_enabled: !s.claude.enabled }))),
+      h("dt", {}, "Claude sign-in"), h("dd", {}, method, " ", statusChip(signed ? "Signed in" : "Not signed in", signed ? "go" : "warn")),
+        h("div", { class: "act" },
+          s.claude.auth === "account" ? btn("Sign in with browser", "on-ground", () => signin("account")) :
+          s.claude.auth === "api_key" ? h("span", {}) : btn("Sign in with Google", "on-ground", () => signin("google")),
+          " ", btn("Check", "quiet", verify)),
+      h("dt", {}, "Spending caps"), h("dd", {}, "$ ", daily, " per day   $ ", per, " per task"),
+        h("div", { class: "act" }, btn("Save", "quiet", () => save({ daily_usd: Number(daily.value), per_task_usd: Number(per.value) }))),
+      h("dt", {}, "Proactive ideas"), h("dd", {}, s.proactive ? "On: suggests tasks when idle (never runs them)" : "Off"),
+        h("div", { class: "act" }, btn(s.proactive ? "Turn off" : "Turn on", "quiet", () => save({ proactive: !s.proactive }))),
+      h("dt", {}, "Folders"), h("dd", {}, s.autonomy.length ? s.autonomy.map((a) => h("div", {}, `${a.path} (${a.level})`)) : "None granted"),
+        h("div", { class: "act" }, btn("Run setup again", "quiet", () => { location.href = "/onboarding"; })),
+      h("dt", {}, "Config file"), h("dd", { class: "mono" }, s.config_path), h("div", {})),
+    out, err);
+}
+
+// ---------- loop ----------
+
+let busy = false;
+async function refresh() {
+  if (busy) return;
+  busy = true;
+  try {
+    if (view === "chat") await refreshChat();
+    else {
+      status = await api("/api/status"); renderStatus();
+      if (view === "tasks") await Promise.all([renderTasks(), renderNeeds(), renderAudit()]);
+    }
+  } catch (e) {
+    $("#engine-text").textContent = `Tandem isn't responding (${e.message})`;
+    $("#dot").className = "dot off";
+  }
+  busy = false;
+}
+
+route();
+setInterval(() => { if (!document.hidden) refresh(); }, 1500);
