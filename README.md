@@ -16,13 +16,13 @@ effects waits for your approval. Private work never leaves your machine.
 ```sh
 uv venv -p 3.12 && uv pip install -e .
 tandem up                 # opens http://127.0.0.1:7777/onboarding
+tandem service install    # optional: start Tandem at login (systemd user unit / launchd)
 ```
 
-Onboarding reads your machine (OS, CPU, RAM, GPU and VRAM, disk, running model servers, installed models),
-recommends a model that fits, and **tests it live**: tokens per second, whether it returns valid JSON,
-and whether it makes a correct tool call. A model that fails the tool-call test is marked chat-only, and
-tool tasks go straight to Claude. Then it asks about Claude (optional), spending caps and which folders
-agents may work in, and writes `~/.tandem/tandem.yaml`.
+Onboarding reads your machine (OS, CPU, RAM, GPU and VRAM, disk), finds every local model server that is
+running, recommends a model that fits, and **tests it live**: tokens per second, whether it returns valid
+JSON, and whether it makes a correct tool call. A model that fails the tool-call test is marked chat-only,
+and tool tasks go straight to Claude.
 
 Prefer the terminal? `tandem doctor` shows what's detected; `tandem init` does the same setup.
 
@@ -32,6 +32,49 @@ tandem show <id>          # every attempt, which model, and why it was routed th
 tandem diff <id>          # review the sandbox diff
 tandem apply <id>         # write it to the real folder (or: tandem discard <id>)
 ```
+
+## Local models
+
+**Any local server works.** Tandem detects llama.cpp, Ollama, LM Studio, vLLM, SGLang, LocalAI, llamafile,
+MLX LM, KoboldCpp, text-generation-webui, TabbyAPI, Jan, GPT4All and Lemonade (servers that share a port
+are told apart by fingerprint), and takes any other OpenAI-compatible URL.
+
+**Or let Tandem run llama.cpp for you.** It downloads the right prebuilt for your hardware (CUDA for NVIDIA,
+Vulkan for AMD and Intel, Metal on Apple Silicon, CPU otherwise) and serves models on `127.0.0.1`.
+llama.cpp places layers and mixture-of-experts weights to fit your VRAM on its own.
+
+```sh
+tandem models             # quantized models ranked for *this* machine
+tandem models pull qwen3.6-35b-a3b        # resumable, SHA-256 verified (add --ollama to pull into Ollama)
+tandem llama install && tandem llama start qwen3.6-35b-a3b
+```
+
+The catalog (`src/tandem/system/catalog.yaml`, plain data) lists quantized GGUF builds of current open
+models: Qwen3.8 27B, Qwen3.6 35B-A3B, Gemma 4 (12B, 26B-A4B, 31B), Qwen3-Coder 30B-A3B, gpt-oss 20B,
+LFM2.5 24B-A2B and Qwen3.5 (2B to 9B), plus EmbeddingGemma for memory search. MoE models run well on
+modest GPUs because only the attention sits in VRAM while the experts stay in system RAM. On an 8 GB GPU
+with 32 GB of RAM, for example, Tandem recommends Qwen3.6 35B-A3B.
+
+## Harnesses
+
+The local model can be driven by Tandem's own agent loop (default), by **[pi](https://pi.dev)**, or by
+**OpenCode**. pi runs in a podman container that sees only the sandbox copy and has no shell, so it works
+unattended (`tandem harness setup pi` builds the container). Any harness on your host, or one with a shell
+tool, needs your approval for every launch, because it can reach your files and the network. Whichever
+harness runs, Tandem checks the result itself: the output schema, your `verify` command, and the diff.
+Claude always runs in Tandem's own loop so spend caps stay exact.
+
+## Claude, without pasting a key
+
+| Method | How you sign in |
+|---|---|
+| Anthropic account | `tandem claude login`, which opens Anthropic's sign-in page in your browser; **Continue with Google** works. Uses Anthropic's official `ant` CLI, which Tandem installs and checksum-verifies if needed. |
+| Google Cloud | Claude on Google Cloud (Anthropic managed). `tandem claude login --google`: Google sign-in via `gcloud`, billed to your Cloud project. |
+| Vertex AI | Claude on Google's Vertex AI, with the same Google sign-in. |
+| API key | `ANTHROPIC_API_KEY` in your environment. |
+
+Tandem never stores passwords or tokens. The provider's own tools keep the credentials, and the SDK reads
+them. `tandem claude verify` makes one free request to prove it works.
 
 ## How routing works
 
@@ -92,6 +135,8 @@ that is always visible.
 
 `init` `doctor` `up` `run` `team` `show` `status` `board` `kill [--release]` `approvals` `approve` `reject`
 `diff` `apply` `discard` `proposals` `accept` `decline` `memory add|search|consolidate` `audit [--verify]`
+`models [pull]` `llama install|start|stop|status` `claude login|status|verify` `harness status|setup`
+`service install|uninstall|status`
 
 ## Configuration
 

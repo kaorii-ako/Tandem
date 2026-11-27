@@ -389,3 +389,11 @@ Onboarding moves into M2 because the local model is the foundation everything el
 - The web UI and the terminal (`tandem init`) share detection and the live probe; onboarding shipped in M2.
 - Teams keep the whole-plan diff on the planner run; children share the root sandbox.
 - MCP uses the `mcp` 2.x client (`ClientSession` over stdio); MCP tools default to `external`.
+- Local providers live in `system/providers.py` (one probe per port, fingerprints for shared ports).
+  `system/llamacpp.py` installs and runs a pinned llama.cpp build and downloads catalog GGUFs; `system/jobs.py`
+  runs long work in threads with progress the UI polls.
+- Claude reach: `claude.auth` is `api_key | account | google_cloud | vertex` (`system/claude_auth.py`,
+  `models/claude.make_client`).
+- External harnesses (`agent/harness.py`) replace only the inner loop on local rungs; `_finish()` applies
+  the same schema/verify/diff checks to every result. Codex was evaluated and left out: it couldn't stream
+  from llama.cpp's Responses endpoint.

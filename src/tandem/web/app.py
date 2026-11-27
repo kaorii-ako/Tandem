@@ -427,6 +427,8 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         return {"daemon": bool(app.state.daemon), "killed": killswitch.engaged(),
                 "running": len(app.state.daemon.running) if app.state.daemon else 0,
                 "local_model": cfg.local.model, "claude_model": cfg.claude.worker or None,
+                "provider": cfg.local.provider, "managed": cfg.local.managed, "harness": cfg.harness.local,
+                "claude_auth": cfg.claude.auth,
                 "spent_today": round(cost.spent_today(conn), 4), "daily_cap": cfg.budget.daily_usd,
                 "counts": counts, "approvals": len(approvals_mod.pending(conn)),
                 "proposals": len(proposals_mod.pending(conn)), "proactive": cfg.proactive.enabled}

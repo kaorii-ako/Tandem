@@ -2,14 +2,30 @@
 # `tandem init` or the onboarding page writes this for you. Secrets are never stored here:
 # only the NAMES of environment variables that hold them.
 
-local:                                   # any OpenAI-compatible server
-  base_url: http://127.0.0.1:11434/v1    # Ollama; LM Studio :1234, llama.cpp :8080
-  model: qwen3:8b
-  embed_model: nomic-embed-text          # optional; enables meaning-based memory search
+local:
+  # Tandem-managed llama.cpp (tandem llama install; tandem models pull <name>):
+  provider: llamacpp
+  managed: true
+  base_url: http://127.0.0.1:8080/v1
+  model: qwen3.6-35b-a3b                 # served name
+  gguf: qwen3.6-35b-a3b                  # catalog name, file in ~/.tandem/models, or a path
+  embed_model: embeddinggemma-300m       # optional; meaning-based memory search
+  embed_gguf: embeddinggemma-300m
+  embed_base_url: http://127.0.0.1:8081/v1
   embed_dim: 768
+  ctx: 32768
+  thinking: true                         # false asks the server to skip the reasoning phase
+  # Or any server you run yourself, e.g. Ollama:
+  #   provider: ollama
+  #   base_url: http://127.0.0.1:11434/v1
+  #   model: hf.co/unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M
 
 claude:                                  # optional; leave models empty to stay local-only
+  auth: account                          # account (browser, Google sign-in works) | google_cloud | vertex | api_key
   api_key_env: ANTHROPIC_API_KEY
+  # gcp_project: my-project              # google_cloud / vertex
+  # gcp_workspace_id: wrkspc_...         # google_cloud
+  # gcp_region: global                   # vertex
   planner: claude-opus-5-5
   reviewer: claude-opus-5-5
   worker: claude-opus-5-5
@@ -85,6 +101,11 @@ mcp_servers: []                          # MCP tools are external (approval) unl
 #    command: npx
 #    args: ["-y", "@modelcontextprotocol/server-github"]
 #    tiers: {search_issues: read}
+
+harness:
+  local: builtin                         # builtin | pi | opencode (drives the local model on rungs 1-2)
+  isolation: podman                      # pi in a container that sees only the sandbox (tandem harness setup pi)
+  shell: false                           # a shell tool always makes the harness need approval
 
 daemon:
   concurrency: 2

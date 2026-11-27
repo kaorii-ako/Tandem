@@ -188,6 +188,13 @@ def model_path(entry: dict) -> Path:
 
 def download_model(entry: dict, job=None) -> dict:
     meta = hf_file_info(entry["repo"], entry["file"])
+    models_dir().mkdir(parents=True, exist_ok=True)
+    part = model_path(entry).with_name(entry["file"] + ".part")
+    need = (meta["size"] or 0) - (part.stat().st_size if part.exists() else 0)
+    free = shutil.disk_usage(models_dir()).free
+    if need > free - 1_000_000_000:  # keep 1 GB spare
+        raise RuntimeError(f"not enough disk space: {entry['name']} needs {need / 1e9:.1f} GB, "
+                           f"{free / 1e9:.1f} GB free in {models_dir()}")
     url = f"https://huggingface.co/{entry['repo']}/resolve/main/{entry['file']}"
     p = download(url, model_path(entry), job, sha256=meta["sha256"], expected=meta["size"])
     return {"path": str(p), "size": p.stat().st_size}
@@ -337,5 +344,12 @@ def ensure_running(cfg, job=None) -> dict:
 
 
 def stop_all(cfg) -> None:
-    stop(cfg.local.port)
-    stop(cfg.local.embed_port)
+    """Signal both servers first, then wait, so shutdown takes one grace period, not two."""
+    ports = [p for p in (cfg.local.port, cfg.local.embed_port) if running_pid(p)]
+    for p in ports:
+        try:
+            os.killpg(running_pid(p), signal.SIGTERM)
+        except (OSError, TypeError):
+            pass
+    for p in ports:
+        stop(p)

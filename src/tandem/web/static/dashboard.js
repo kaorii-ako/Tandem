@@ -91,7 +91,10 @@ function renderBand() {
   bits.push(`$${s.spent_today.toFixed(2)} of $${s.daily_cap.toFixed(2)} today`);
   $("#band-sub").textContent = s.killed ? "Nothing runs until you resume. Running tasks were cancelled; their sandboxes are kept." : bits.join(" · ");
   $("#band-action-label").textContent = s.killed ? "Resume agents" : need ? "Review below" : "New task";
-  $("#where").textContent = `${s.local_model} locally${s.claude_model ? ` · ${s.claude_model} on escalation` : " · local-only"}`;
+  const via = { account: "Anthropic account", google_cloud: "Google Cloud", vertex: "Vertex AI", api_key: "API key" }[s.claude_auth];
+  $("#where").textContent = `${s.local_model} on ${s.managed ? "Tandem's llama.cpp" : s.provider}` +
+    (s.harness !== "builtin" ? ` via ${s.harness}` : "") +
+    (s.claude_model ? ` · ${s.claude_model} (${via}) on escalation` : " · local-only");
   $("#dot").className = `dot${s.killed ? " stop" : s.daemon ? "" : " off"}`;
   const k = $("#kill");
   k.disabled = s.killed;

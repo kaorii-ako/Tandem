@@ -165,11 +165,10 @@ def cmd_init(a) -> int:
     print("Reading this machine (nothing leaves it)...\n")
     info = asyncio.run(detect.detect(cfg.claude.api_key_env))
     _print_detect(info)
-    running = next((r for r in info["runtimes"] if r["running"]), None)
-    if not running:
-        print("\nNo local model server is running. Start Ollama (ollama serve) or another OpenAI-compatible server, then rerun.")
-        return 1
+    running = next((r for r in info["runtimes"] if r["running"] and r["models"]), None)
     rec = info["recommendations"]
+    if a.managed or not running:
+        return _init_managed(a, cfg, info)
     installed = [m["name"] for m in running["models"]]
     default = rec["pick"] if rec["pick"] in installed else (installed[0] if installed else rec["pick"])
     model = a.model or input(f"\nModel to use [{default}]: ").strip() or default
@@ -185,18 +184,70 @@ def cmd_init(a) -> int:
         return 1
     print(f"  speed {res['tok_s']} tok/s, JSON {res['json_ok']}/{res['json_total']}, tool call "
           f"{'passed' if res['tools_ok'] else 'FAILED (chat only: Claude will take tool tasks)'}")
-    embed = rec["embed"] if rec["embed_installed"] else ""
+    embed = rec.get("embed_served") or ""
     dim = asyncio.run(probe.embed_dim(running["base_url"], embed)) if embed else None
     claude = (a.claude if a.claude is not None else
               (input("\nEscalate to Claude when local attempts fail? [y/N]: ").strip().lower() == "y"))
     scopes = [ScopeIn(path=p, level=a.level) for p in a.scope]
-    new = build_config(cfg, SetupIn(local=LocalIn(base_url=running["base_url"], model=model, embed_model=embed,
+    new = build_config(cfg, SetupIn(local=LocalIn(provider=running["name"], base_url=running["base_url"], model=model,
+                                                  embed_model=embed,
                                                   embed_dim=dim or rec["embed_dim"]),
                                     claude_enabled=claude, scopes=scopes,
                                     daily_usd=cfg.budget.daily_usd, per_task_usd=cfg.budget.per_task_usd))
     path = config.save(new)
     audit.log(conn, "human:cli", "config_written", {"path": str(path), "local_model": model, "claude": claude})
     print(f"\nWrote {path}\nNext: tandem up   (dashboard at http://127.0.0.1:{new.daemon.port})")
+    return 0
+
+
+def _init_managed(a, cfg, info) -> int:
+    """No server running (or --managed): Tandem installs llama.cpp and a recommended quantized model."""
+    import asyncio
+    from .system import llamacpp, probe
+    from .web.app import ClaudeIn, LocalIn, ScopeIn, SetupIn, build_config, save_profile
+    rec = info["recommendations"]
+    name = a.model or rec["pick"]
+    entry = next((e for e in llamacpp.catalog()["chat"] if e["name"] == name), None)
+    if not entry:
+        raise SystemExit(f"{name} is not in the catalog (see tandem models)")
+    emb = llamacpp.catalog()["embed"][0]
+    have = {m["file"] for m in llamacpp.installed_models()}
+    todo = [] if llamacpp.server_binary() else [f"llama.cpp ({llamacpp.pick_build(info)['why']})"]
+    todo += [f"{e['name']} ({e['size_gb']} GB)" for e in (entry, emb) if e["file"] not in have]
+    print(f"\nTandem will run llama.cpp for you with {name}.")
+    if todo and not a.yes:
+        if input(f"Download {', '.join(todo)}? [Y/n]: ").strip().lower() not in ("", "y", "yes"):
+            return 1
+    if not llamacpp.server_binary():
+        _run_job("installing llama.cpp", lambda j: llamacpp.install(j, info))
+    for e in (entry, emb):
+        if e["file"] not in have:
+            _run_job(f"downloading {e['name']}", lambda j, e=e: llamacpp.download_model(e, j))
+    new = cfg.model_copy(deep=True)
+    L = new.local
+    L.provider, L.managed, L.model, L.gguf = "llamacpp", True, entry["name"], entry["name"]
+    L.base_url, L.embed_model, L.embed_gguf = f"http://127.0.0.1:{L.port}/v1", emb["name"], emb["name"]
+    L.embed_base_url, L.embed_dim = f"http://127.0.0.1:{L.embed_port}/v1", emb["dim"]
+    _run_job(f"starting {name}", lambda j: llamacpp.ensure_running(new, j))
+    print(f"Testing {name} with real prompts...")
+    res = asyncio.run(probe.probe(L.base_url, L.model))
+    save_profile(_conn(cfg), detected=info, probe=res)
+    if res["error"]:
+        print(f"  failed: {res['error']}")
+        return 1
+    print(f"  speed {res['tok_s']} tok/s, JSON {res['json_ok']}/{res['json_total']}, tool call "
+          f"{'passed' if res['tools_ok'] else 'FAILED (chat only)'}")
+    final = build_config(new, SetupIn(
+        local=LocalIn(provider="llamacpp", base_url=L.base_url, model=L.model, embed_model=L.embed_model,
+                      embed_base_url=L.embed_base_url, embed_dim=L.embed_dim, managed=True, gguf=L.gguf,
+                      embed_gguf=L.embed_gguf),
+        claude=ClaudeIn(enabled=bool(a.claude), auth=new.claude.auth), scopes=[ScopeIn(path=p, level=a.level) for p in a.scope],
+        daily_usd=new.budget.daily_usd, per_task_usd=new.budget.per_task_usd, harness=new.harness.local))
+    final.local.ctx = new.local.ctx
+    path = config.save(final)
+    audit.log(_conn(cfg), "human:cli", "config_written", {"path": str(path), "local_model": name, "managed": True})
+    print(f"\nWrote {path}\nNext: tandem up   (dashboard at http://127.0.0.1:{final.daemon.port})"
+          + ("" if a.claude is False else "\nClaude (optional): tandem claude login"))
     return 0
 
 
@@ -542,6 +593,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--model")
     s.add_argument("--scope", action="append", default=[], help="folder to grant (repeatable)")
     s.add_argument("--level", default="L1", choices=["L0", "L1"])
+    s.add_argument("--managed", action="store_true", help="let Tandem install and run llama.cpp")
+    s.add_argument("-y", "--yes", action="store_true", help="don't ask before downloading")
     g = s.add_mutually_exclusive_group()
     g.add_argument("--claude", dest="claude", action="store_true", default=None)
     g.add_argument("--local-only", dest="claude", action="store_false")

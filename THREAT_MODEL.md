@@ -67,6 +67,26 @@ does is either confined to a sandbox you review, or waits for your approval.
   token. The audit log is hash-chained, so edits to past entries are detected by `tandem audit --verify`,
   but someone who rewrites the whole chain can't be detected without anchoring the latest hash elsewhere.
 
+### External harnesses (pi, OpenCode)
+- They run their own tools, which Tandem can't inspect call by call. A test showed pi on the host writing to
+  an absolute path outside its working folder. So **on the host they are L2**: every launch goes through
+  the approval queue and shows the exact command. A declined launch falls back to Tandem's own loop.
+- pi in podman, without a shell tool, sees only the sandbox copy (plus a throwaway config folder), so it is
+  L1. It uses host networking to reach the local model server. Its tools can't open sockets, but a fooled
+  model could still put data into requests to *that* local server.
+- Harnesses get no cloud credentials (provider keys are stripped from their environment), repository
+  `AGENTS.md`/`CLAUDE.md` files are not loaded as instructions, and Claude never runs through a harness.
+
+### Downloads and credentials
+- llama.cpp builds come from the pinned GitHub release over HTTPS; model files are checked against the
+  SHA-256 that Hugging Face publishes; the `ant` CLI is checked against its release checksums. Archives
+  are extracted with Python's `data` filter (no absolute paths, no `..`, no device files).
+- Claude sign-in uses the providers' own tools (`ant auth login`, `gcloud auth application-default login`).
+  Their credential files live in their usual places (`~/.config/anthropic`, `~/.config/gcloud`); Tandem
+  only checks that they exist and lets the SDK read them.
+- Managed llama-server binds `127.0.0.1` without an API key; other local users on a shared machine could
+  use it.
+
 ### Trusting the wrong thing
 - The `verify:` command and approved shell commands run on the host as you. They come from you, so review them.
 - An approved action runs exactly the arguments shown in the queue; read them, not the agent's stated reason
