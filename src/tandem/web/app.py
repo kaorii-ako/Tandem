@@ -197,6 +197,12 @@ class SecretIn(BaseModel):
     name: str
     value: str = ""
 
+class FolderIn(BaseModel):
+    path: str
+    level: str = "L0"
+    remove: bool = False
+
+
 class SettingsIn(BaseModel):
     daily_usd: float | None = None
     per_task_usd: float | None = None
@@ -236,18 +242,19 @@ def build_config(cur: config_mod.Config, s: SetupIn) -> config_mod.Config:
     if s.harness not in ("builtin", "pi", "opencode"):
         raise HTTPException(400, f"unknown harness {s.harness}")
     cfg.harness.local, cfg.harness.shell = s.harness, s.harness_shell
-    rules = []
-    for sc in s.scopes:
-        p = Path(sc.path).expanduser()
-        if sc.level not in ("L0", "L1"):
-            raise HTTPException(400, f"autonomy level must be L0 or L1 (L2 is never granted): {sc.level}")
-        if not p.is_dir():
-            raise HTTPException(400, f"not a folder: {sc.path}")
-        if p.resolve() == Path("/"):
-            raise HTTPException(400, "refusing to grant autonomy over /")
-        rules.append(AutonomyRule(path=str(p.resolve()), level=sc.level))
-    cfg.autonomy = rules
+    cfg.autonomy = [folder_rule(sc.path, sc.level) for sc in s.scopes]
     return cfg
+
+
+def folder_rule(path: str, level: str) -> AutonomyRule:
+    p = Path(path).expanduser()
+    if level not in ("L0", "L1"):
+        raise HTTPException(400, f"autonomy level must be L0 or L1 (L2 is never granted): {level}")
+    if not p.is_dir():
+        raise HTTPException(400, f"not a folder: {path}")
+    if p.resolve() in (Path("/"), Path.home().resolve()):
+        raise HTTPException(400, "share a project folder, not / or your whole home folder")
+    return AutonomyRule(path=str(p.resolve()), level=level)
 
 
 def save_profile(conn, detected: dict | None = None, probe: dict | None = None) -> None:
@@ -990,6 +997,19 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
             cfg.proactive.enabled = b.proactive
         config_mod.save(cfg)
         audit.log(conn, "human:ui", "settings_changed", b.model_dump(exclude_none=True))
+        if app.state.daemon:
+            app.state.daemon.reload()
+        return settings_get()
+
+    @app.post("/api/settings/folders")
+    def folders_set(b: FolderIn):
+        """Share a folder (L0 read-only, L1 read-write via the sandbox), change its access, or stop sharing it."""
+        cfg = config_mod.load()
+        key = str(Path(b.path).expanduser().resolve())
+        rest = [r for r in cfg.autonomy if os.path.realpath(os.path.expanduser(r.path)) != key]
+        cfg.autonomy = rest if b.remove else [*rest, folder_rule(b.path, b.level)]
+        config_mod.save(cfg)
+        audit.log(conn, "human:ui", "folder_access", {"path": key, "level": None if b.remove else b.level})
         if app.state.daemon:
             app.state.daemon.reload()
         return settings_get()

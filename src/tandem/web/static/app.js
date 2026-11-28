@@ -894,6 +894,27 @@ function secretField(label, envName, env, onSaved) {
   return wrap;
 }
 
+const ACCESS = { L0: "Read only", L1: "Read and write" };
+
+function foldersCard(s, done) {
+  const set = async (body) => { try { await api("/api/settings/folders", body); done(body.remove ? "Folder no longer shared" : "Folder access saved"); } catch (x) { done(null, x.message); } };
+  const level = (a) => {
+    const sel = h("select", { class: "plainselect", "aria-label": `Access to ${a.path}` },
+      Object.entries(ACCESS).map(([v, t]) => h("option", { value: v, selected: a.level === v }, t)));
+    sel.addEventListener("change", () => set({ path: a.path, level: sel.value }));
+    return sel;
+  };
+  const path = h("input", { type: "text", class: "mono", placeholder: "/home/you/projects/app", "aria-label": "Folder to share" });
+  const rows = s.autonomy.map((a) => h("div", { class: "row", style: "grid-template-columns:1fr auto auto" },
+    h("span", { class: "name mono" }, a.path), level(a), btn("Stop sharing", "quiet", () => set({ path: a.path, remove: true }))));
+  const add = h("select", { class: "plainselect", "aria-label": "Access for the new folder" },
+    Object.entries(ACCESS).map(([v, t]) => h("option", { value: v }, t)));
+  return h("section", { class: "card wide", id: "folders-card", style: "margin-top:28px" }, h("h2", {}, "Folders"),
+    h("p", { class: "note" }, "Tandem's agents can only see folders you share here. They always work on a copy; with read and write, you review the changes and apply them yourself."),
+    rows.length ? h("div", { class: "board" }, rows) : h("p", { class: "note" }, "No folders shared yet."),
+    h("div", { class: "actions" }, path, add, btn("Share folder", "on-ground", () => path.value.trim() && set({ path: path.value.trim(), level: add.value }))));
+}
+
 function alertsCard(s, done) {
   const n = s.notify;
   const t = (v, ph) => h("input", { type: "text", value: v ?? "", placeholder: ph || "", class: "mono" });
@@ -1034,8 +1055,8 @@ async function loadSettings() {
         h("div", { class: "act" }, btn("Save", "quiet", () => save({ daily_usd: Number(daily.value), per_task_usd: Number(per.value) }))),
       h("dt", {}, "Proactive ideas"), h("dd", {}, s.proactive ? "On: suggests tasks when idle (never runs them)" : "Off"),
         h("div", { class: "act" }, btn(s.proactive ? "Turn off" : "Turn on", "quiet", () => save({ proactive: !s.proactive }))),
-      h("dt", {}, "Folders"), h("dd", {}, s.autonomy.length ? s.autonomy.map((a) => h("div", {}, `${a.path} (${a.level})`)) : "None granted"),
-        h("div", { class: "act" }, btn("Run setup again", "quiet", () => { location.href = "/onboarding"; })),
+      h("dt", {}, "Folders"), h("dd", {}, s.autonomy.length ? `${s.autonomy.length} shared` : "None shared: tasks work in an empty scratch folder"),
+        h("div", { class: "act" }, btn("Edit", "quiet", () => $("#folders-card")?.scrollIntoView({ behavior: reduceMotion.matches ? "auto" : "smooth" }))),
       h("dt", {}, "Config file"), h("dd", { class: "mono" }, s.config_path), h("div", {})),
     out, err);
   const done = (msg, problem) => {
@@ -1043,6 +1064,7 @@ async function loadSettings() {
     err.textContent = ""; if (msg) { out.textContent = msg; say(msg); }
     const y = $("#v-settings").scrollTop; loadSettings().then(() => { $("#v-settings").scrollTop = y; });
   };
+  box.append(foldersCard(s, done));
   const alerts = alertsCard(s, done);
   alerts.id = "alerts-card";
   box.append(alerts, accountsCard(s, done));

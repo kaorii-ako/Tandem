@@ -84,3 +84,17 @@ def test_secret_cli(tmp_path, monkeypatch, capsys):
     assert cli.main(["secret", "delete", "TANDEM_NTFY_TOPIC"]) == 0
     monkeypatch.setattr("sys.stdin", io.StringIO("x\n"))
     assert cli.main(["secret", "set", "lowercase", "--stdin"]) == 1
+
+
+def test_folder_access_settings(c, tmp_path):
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    r = c.post("/api/settings/folders", json={"path": str(proj), "level": "L0"})
+    assert r.status_code == 200
+    assert [(a.path, a.level) for a in config.load().autonomy if a.path == str(proj.resolve())] == [(str(proj.resolve()), "L0")]
+    c.post("/api/settings/folders", json={"path": str(proj), "level": "L1"})  # change in place, no duplicate
+    assert [a.level for a in config.load().autonomy if a.path == str(proj.resolve())] == ["L1"]
+    for bad in [{"path": str(proj), "level": "L2"}, {"path": str(tmp_path / "nope")}, {"path": "/"}]:
+        assert c.post("/api/settings/folders", json=bad).status_code == 400, bad
+    c.post("/api/settings/folders", json={"path": str(proj), "remove": True})
+    assert all(a.path != str(proj.resolve()) for a in config.load().autonomy)

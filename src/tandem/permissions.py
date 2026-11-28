@@ -49,6 +49,8 @@ def decide(cfg, task, tool) -> Decision:
     if tool.name == "finish":
         return Decision("allow", "always")
     r = rule_for(cfg, task.get("scope_dir"))
+    if task.get("scope_dir") and not r:
+        return Decision("deny", "this folder is not shared with Tandem (Settings > Folders)")
     if r and r.tools and tool.name not in r.tools:
         return Decision("deny", f"{tool.name} is not in the allowed tools for {r.path}")
     if task.get("tools") is not None and tool.name not in task["tools"]:
