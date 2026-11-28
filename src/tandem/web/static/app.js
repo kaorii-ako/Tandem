@@ -206,7 +206,7 @@ function emptyChat() {
   return h("div", { class: "empty-chat" },
     (() => { const m = markSvg(); m.setAttribute("class", "mark"); return m; })(),
     h("h2", {}, "What should your agents do?"),
-    h("p", {}, "Your local model takes it first. Claude steps in only if the local attempt demonstrably fails. Changes land in a sandbox for you to review."),
+    h("p", {}, "Your local model takes it first. If it can't finish, Tandem asks you before Claude is used. Changes land in a sandbox for you to review."),
     h("div", { class: "suggest" }, ideas.map((t) => h("button", { type: "button", onclick: () => { $("#msg").value = t; grow(); $("#msg").focus(); } }, t))));
 }
 
@@ -238,7 +238,8 @@ function agentReply(t, m) {
   }
   if (t.status === "held_for_claude") {
     body.append(h("div", { class: "text muted" }, t.result || "Waiting for Claude."),
-      h("div", { class: "actions" }, btn("Set up Claude", "quiet", () => { location.hash = "#settings"; })));
+      h("div", { class: "actions" }, t.can_allow_claude ? allowClaudeBtn(t.id)
+        : btn("Set up Claude", "quiet", () => { location.hash = "#settings"; })));
   }
   if (t.status === "failed" || t.status === "cancelled") {
     body.append(h("div", { class: "text muted" }, t.result || "Stopped."),
@@ -269,6 +270,15 @@ function md(text) {
     out.append(el);
   }
   return out;
+}
+
+// Claude only runs after a person says yes for that task; this is that yes.
+function allowClaudeBtn(id) {
+  return btn("Use Claude for this", "on-ground", async (e) => {
+    e.currentTarget.disabled = true;
+    try { await api(`/api/tasks/${id}/allow-claude`, {}); say("Claude allowed for this task"); chatSig = ""; tasksSig = ""; refresh(); }
+    catch (x) { say(x.message); e.currentTarget.disabled = false; }
+  });
 }
 
 function markSvg() {
@@ -412,6 +422,7 @@ async function detail(id) {
       h("div", { class: "row", style: "grid-template-columns:28px 1fr auto;min-height:44px" },
         h("span", { class: "fit" }, String(i + 1)), h("span", {}, c.title), statusChip(LABEL[c.status], KIND[c.status])))) : null,
     t.result ? (() => { const r = md(t.result); r.classList.add("result"); return r; })() : null,
+    d.can_allow_claude ? h("div", { class: "actions" }, allowClaudeBtn(id)) : null,
     withDiff ? diffView(withDiff.diff) : null,
     withDiff && t.status === "done" ? h("div", { class: "actions" },
       btn("Apply to folder", "on-ground", async (e) => { e.currentTarget.disabled = true; await api(`/api/tasks/${id}/apply`, {}).catch((x) => say(x.message)); say("Applied"); }),
@@ -549,6 +560,8 @@ async function loadSettings() {
       h("dt", {}, "Agent harness"), h("dd", {}, harness), h("div", { class: "act" }, h("span", { class: "note" }, s.harnesses[s.harness.local]?.note || "")),
       h("dt", {}, "Use Claude"), h("dd", {}, s.claude.enabled ? `Yes, ${s.claude.worker}` : "No, local-only"),
         h("div", { class: "act" }, btn(s.claude.enabled ? "Turn off" : "Turn on", "quiet", () => save({ claude_enabled: !s.claude.enabled }))),
+      h("dt", {}, "Ask before Claude"), h("dd", {}, s.claude.ask_first ? "Yes: Claude runs only on tasks you allow" : "No: Claude steps in when local attempts fail"),
+        h("div", { class: "act" }, btn(s.claude.ask_first ? "Turn off" : "Turn on", "quiet", () => save({ claude_ask_first: !s.claude.ask_first }))),
       h("dt", {}, "Claude sign-in"), h("dd", {}, method, " ", statusChip(signed ? "Signed in" : "Not signed in", signed ? "go" : "warn")),
         h("div", { class: "act" },
           s.claude.auth === "account" ? btn("Sign in with browser", "on-ground", () => signin("account")) :

@@ -7,6 +7,8 @@ from pathlib import Path
 from . import audit
 from .db import new_id, now, row, rows
 
+CLAUDE_OK = "claude_ok"  # same value as models.gateway.CLAUDE_OK
+
 
 def create(conn, spec: str, *, title: str | None = None, source: str = "cli",
            scope_dir: str | None = None, tags: list[str] | None = None,
@@ -16,6 +18,9 @@ def create(conn, spec: str, *, title: str | None = None, source: str = "cli",
            budget_usd: float | None = None, max_steps: int | None = None,
            actor: str = "human:cli") -> str:
     tid = new_id()
+    tags = list(tags or [])
+    if CLAUDE_OK in tags and not (actor.startswith("human:") or actor == "planner"):
+        tags.remove(CLAUDE_OK)  # only a person grants Claude; team steps inherit it from their root
     scope = str(Path(scope_dir).expanduser().resolve()) if scope_dir else None
     ts = now()
     conn.execute(
@@ -70,3 +75,28 @@ def resolve_id(conn, table: str, ref: str) -> str:
     if len(found) != 1:
         raise SystemExit(f"{'no' if not found else 'ambiguous'} {table[:-1]} id: {ref}")
     return found[0]["id"]
+
+
+def allow_claude(conn, task_id: str, actor: str) -> str:
+    """A human says yes to Claude for one task (and its team steps). Held work goes back to the queue.
+    Returns the id of the task that was requeued (the team root for a step), or "" if nothing was held."""
+    if not actor.startswith("human:"):
+        raise PermissionError("only a human can allow Claude")
+    t = get(conn, task_id)
+    if not t:
+        raise ValueError(f"no task {task_id}")
+    if t["pin_local"]:
+        raise ValueError("this task is pinned local: Claude never sees it")
+    targets = [t] + [get(conn, r["id"]) for r in rows(conn, "SELECT id FROM tasks WHERE parent_id=?", task_id)]
+    for x in targets:
+        if CLAUDE_OK not in x["tags"] and not x["pin_local"]:
+            conn.execute("UPDATE tasks SET tags=?, updated_at=? WHERE id=?",
+                         (json.dumps(x["tags"] + [CLAUDE_OK]), now(), x["id"]))
+    audit.log(conn, actor, "claude_allowed", {"steps": len(targets) - 1}, task_id=task_id)
+    root = get(conn, t["parent_id"]) if t["parent_id"] else t
+    if root["status"] == "held_for_claude" or t["status"] == "held_for_claude":
+        if t["parent_id"] and t["status"] == "held_for_claude":
+            set_status(conn, t["id"], "queued", "Claude allowed", actor=actor)
+        set_status(conn, root["id"], "queued", "Claude allowed; resuming", actor=actor)
+        return root["id"]
+    return ""

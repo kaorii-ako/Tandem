@@ -237,7 +237,7 @@ async def run_task(ctx: Ctx, task_id: str) -> str:
             if router.pin_reason(ctx.cfg, task) and not task["pin_local"]:
                 tasks.pin(ctx.conn, task_id, router.pin_reason(ctx.cfg, task))
                 task = tasks.get(ctx.conn, task_id)
-            route = router.decide(ctx.cfg, task, rung, claude_unavailable=ctx.gw.claude_unavailable(),
+            route = router.decide(ctx.cfg, task, rung, claude_unavailable=ctx.gw.claude_unavailable(task=task),
                                   local_capable=_local_capable(ctx), prior_signal=prior.signal if prior else None)
             if route.action != "run":
                 audit.log(ctx.conn, "router", "route", {"action": route.action, "rung": route.rung,
@@ -268,7 +268,7 @@ async def run_task(ctx: Ctx, task_id: str) -> str:
                 return "held_for_claude"
             if outcome.ok and route.provider == "local" and router.needs_review(ctx.cfg, task):
                 pinned = router.pin_reason(ctx.cfg, task)
-                why_not = pinned or ctx.gw.claude_unavailable(ctx.cfg.claude.reviewer)
+                why_not = pinned or ctx.gw.claude_unavailable(ctx.cfg.claude.reviewer, task=task)
                 if pinned:
                     audit.log(ctx.conn, "router", "review_skipped", {"reason": pinned}, task_id=task_id)
                 elif why_not:

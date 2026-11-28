@@ -80,7 +80,7 @@ async def plan(ctx, task: dict) -> tuple[list[dict] | None, str]:
     for i, item in enumerate(task.get("inputs") or []):
         msgs[1]["content"] += "\n\n" + data_block(f"input:{i}", item if isinstance(item, str) else json.dumps(item))
     pinned = router.pin_reason(ctx.cfg, task)
-    unavailable = ctx.gw.claude_unavailable(ctx.cfg.claude.planner)
+    unavailable = ctx.gw.claude_unavailable(ctx.cfg.claude.planner, task=task)
     attempts = []
     if not pinned and not unavailable:
         attempts.append(("claude", ctx.cfg.claude.planner, "Claude plans once, local executes steps"))

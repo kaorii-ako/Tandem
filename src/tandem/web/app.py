@@ -129,6 +129,7 @@ class SettingsIn(BaseModel):
     harness: str | None = None
     claude_enabled: bool | None = None
     claude_auth: str | None = None
+    claude_ask_first: bool | None = None
     proactive: bool | None = None
 
 
@@ -468,7 +469,11 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         applied = conn.execute("SELECT 1 FROM audit_log WHERE task_id=? AND event='diff_applied' LIMIT 1", (tid,)).fetchone()
         apps = [dict(a) for a in conn.execute("SELECT id, tool, args, tainted, rationale FROM approvals a WHERE status='pending'"
                                               " AND run_id IN (SELECT id FROM runs WHERE task_id=?)", (tid,))]
+        cfg = app.state.daemon.cfg if app.state.daemon else config_mod.load()
+        asks = (t["status"] == "held_for_claude" and cfg.claude.ask_first and not t["pin_local"]
+                and "claude_ok" not in t["tags"])
         return {"id": tid, "status": t["status"], "title": t["title"], "result": (t["result"] or "")[:6000],
+                "can_allow_claude": asks,
                 "scope_dir": t["scope_dir"], "pin_local": bool(t["pin_local"]),
                 "run": dict(run) | {"diff": None} if run else None, "signals": [r[0] for r in prior],
                 "files": files, "applied": bool(applied), "approvals": apps,
@@ -631,6 +636,8 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
                     cfg.claude.prices.setdefault(name, Price(**p))
             else:
                 cfg.claude.planner = cfg.claude.reviewer = cfg.claude.worker = ""
+        if b.claude_ask_first is not None:
+            cfg.claude.ask_first = b.claude_ask_first
         if b.proactive is not None:
             cfg.proactive.enabled = b.proactive
         config_mod.save(cfg)
@@ -667,7 +674,11 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
             " ORDER BY started_at", (task_id,))]
         kids = [dict(r) for r in conn.execute("SELECT id, title, status FROM tasks WHERE parent_id=? ORDER BY created_at",
                                               (task_id,))]
-        return {"task": t, "runs": runs, "children": kids}
+        cfg = app.state.daemon.cfg if app.state.daemon else config_mod.load()
+        held = [t] + [tasks.get(conn, k["id"]) for k in kids if k["status"] == "held_for_claude"]
+        asks = (cfg.claude.ask_first and not t["pin_local"] and t["status"] == "held_for_claude"
+                and any("claude_ok" not in x["tags"] for x in held))
+        return {"task": t, "runs": runs, "children": kids, "can_allow_claude": asks}
 
     @app.post("/api/tasks")
     def new_task(b: TaskIn):
@@ -704,6 +715,18 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         sandbox_mod.Sandbox.from_ref(r["sandbox_ref"]).remove()
         audit.log(conn, "human:ui", "sandbox_discarded", {}, task_id=task_id)
         return {"discarded": True}
+
+    @app.post("/api/tasks/{task_id}/allow-claude")
+    def allow_claude(task_id: str):
+        if not tasks.get(conn, task_id):
+            raise HTTPException(404, "no such task")
+        try:
+            requeued = tasks.allow_claude(conn, task_id, "human:ui")
+        except ValueError as e:
+            raise HTTPException(409, str(e))
+        if app.state.daemon:
+            app.state.daemon.poke()
+        return {"allowed": True, "requeued": requeued}
 
     @app.get("/api/approvals")
     def list_approvals():

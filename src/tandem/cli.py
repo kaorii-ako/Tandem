@@ -88,7 +88,8 @@ def cmd_status(a) -> int:
     print(f"daemon      {'running (pid %d)' % pid if pid else 'not running'}")
     print(f"kill switch {'ENGAGED' if killswitch.engaged() else 'off'}")
     print(f"local model {cfg.local.model or '(not configured)'}")
-    print(f"claude      {cfg.claude.worker or 'off (local-only)'}")
+    ask = " (asks you first: tandem allow-claude <task>)" if cfg.claude.worker and cfg.claude.ask_first else ""
+    print(f"claude      {cfg.claude.worker or 'off (local-only)'}{ask}")
     print(f"spend today ${cost.spent_today(conn):.4f} of ${cfg.budget.daily_usd:.2f}")
     counts = dict(conn.execute("SELECT status, COUNT(*) FROM tasks GROUP BY status").fetchall())
     print("tasks       " + (", ".join(f"{k} {v}" for k, v in counts.items()) or "none"))
@@ -318,6 +319,18 @@ def cmd_decide(a) -> int:
     conn = _conn()
     aid = tasks.resolve_id(conn, "approvals", a.id)
     print(approvals.decide(conn, aid, a.cmd == "approve", "human:cli", a.note or ""))
+    return 0
+
+
+def cmd_allow_claude(a) -> int:
+    conn = _conn()
+    tid = tasks.resolve_id(conn, "tasks", a.task)
+    try:
+        requeued = tasks.allow_claude(conn, tid, "human:cli")
+    except ValueError as e:
+        print(e)
+        return 1
+    print(f"Claude allowed for task {short(tid)}" + (f"; task {short(requeued)} is queued again" if requeued else ""))
     return 0
 
 
@@ -629,6 +642,10 @@ def build_parser() -> argparse.ArgumentParser:
         s.add_argument("id")
         s.add_argument("--note")
         s.set_defaults(fn=cmd_decide)
+
+    s = sub.add_parser("allow-claude", help="say yes to Claude for one task (Claude is never used without it)")
+    s.add_argument("task")
+    s.set_defaults(fn=cmd_allow_claude)
 
     for name, fn, h in (("diff", cmd_diff, "show a task's sandbox diff"),
                         ("apply", cmd_apply, "apply a task's reviewed diff to the real folder"),

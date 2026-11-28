@@ -116,7 +116,6 @@ class Daemon:
         held = tasks.by_status(self.conn, "held_for_claude")
         if not held:
             return 0
-        claude_ok = self.gw.claude_unavailable() is None
         local_ok = None
         n = 0
         for t in held:
@@ -126,8 +125,8 @@ class Daemon:
             if t["pin_local"]:
                 local_ok = await self._local_up() if local_ok is None else local_ok
                 ok = local_ok
-            else:
-                ok = claude_ok
+            else:  # per task: one waiting for a human OK stays held until it gets one
+                ok = self.gw.claude_unavailable(task=t) is None
             if ok:
                 tasks.set_status(self.conn, t["id"], "queued", "resuming: " + reason[:200])
                 n += 1

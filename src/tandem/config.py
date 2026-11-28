@@ -64,6 +64,8 @@ class ClaudeCfg(Strict):
     max_tokens: int = 8000
     prices: dict[str, Price] = {}
     timeout_s: float = 600
+    # True: Claude is used only for a task a human allowed (`tandem allow-claude <id>`, the app, or a DM reply).
+    ask_first: bool = True
 
 
 class Budget(Strict):
