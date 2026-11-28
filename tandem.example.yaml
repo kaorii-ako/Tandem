@@ -118,6 +118,14 @@ notify:                                  # alerts by DM; secrets come from env v
   events: [failed, held, claude, approval, watchdog, notify]
   dedupe_minutes: 30
 
+watchdog:                                # DMs you when something breaks quietly
+  interval_s: 300
+  min_free_disk_gb: 5
+  min_free_mem_pct: 5
+  stuck_minutes: 45
+  restart_model: true                    # restart Tandem-managed llama.cpp if it stops answering
+  systemd_units: true                    # report failed systemctl --user units
+
 daemon:
   concurrency: 2
   port: 7777

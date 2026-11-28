@@ -186,6 +186,17 @@ class NotifyCfg(Strict):
     dedupe_minutes: float = 30
 
 
+class WatchdogCfg(Strict):
+    enabled: bool = True
+    interval_s: float = 300
+    min_free_disk_gb: float = 5
+    min_free_mem_pct: float = 5
+    stuck_minutes: float = 45  # a running task with no model or tool message for this long
+    check_model: bool = True
+    restart_model: bool = True  # managed llama.cpp only
+    systemd_units: bool = True  # failed `systemctl --user` units
+
+
 class DaemonCfg(Strict):
     concurrency: int = 2
     port: int = 7777
@@ -209,6 +220,7 @@ class Config(Strict):
     mcp_servers: list[McpServer] = []
     harness: HarnessCfg = HarnessCfg()
     notify: NotifyCfg = NotifyCfg()
+    watchdog: WatchdogCfg = WatchdogCfg()
     daemon: DaemonCfg = DaemonCfg()
 
     @property

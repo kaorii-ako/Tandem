@@ -267,7 +267,8 @@ def cmd_up(a) -> int:
     from .proposals import Proposer
     from .scheduler import Scheduler
     daemon = Daemon(cfg, conn)
-    daemon.extras = [Scheduler(daemon).run(), Proposer(daemon).run(), Notifier(daemon).run()]
+    from .watchdog import Watchdog
+    daemon.extras = [Scheduler(daemon).run(), Proposer(daemon).run(), Notifier(daemon).run(), Watchdog(daemon).run()]
     app = create_app(conn, daemon=daemon, port=port)
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
     where = "" if cfg.configured else "/onboarding"
