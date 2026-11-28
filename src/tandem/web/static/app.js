@@ -500,7 +500,8 @@ async function loadModels() {
     h("div", {}, h("h2", {}, L.model || "No model"),
       h("p", { class: "note" }, `${L.managed ? "Tandem's llama.cpp" : L.provider} · ${L.base_url}` +
         (p && !p.error ? ` · last test ${p.tok_s} tok/s, ${p.ok ? "ready" : p.chat_only ? "chat only" : "partly ready"}` : "")),
-      h("p", { class: "note" }, statusChip(d.running ? "Running" : "Stopped", d.running ? "go" : "warn"))),
+      h("p", { class: "note" }, statusChip(d.running ? "Running" : "Stopped", d.running ? "go" : "warn")),
+      h("p", { class: "note", id: "hw-use" }, usage(d.hardware))),
     L.managed ? h("div", { class: "actions" },
       d.running ? btn("Stop", "quiet", async () => { await api("/api/models/stop", {}); loadModels(); })
         : btn("Start", "on-ground", async (e) => {
@@ -525,6 +526,14 @@ async function loadModels() {
     h("h2", {}, "Quantized models for this machine"),
     h("p", { class: "note", style: "margin-bottom:14px" }, `Sized against ${rec.budget.where}. Mixture-of-experts models keep their experts in system RAM and still run quickly. Switching downloads the file (verified), restarts llama.cpp and tests the model before Tandem uses it.`),
     list);
+}
+
+function usage(hw) {
+  if (!hw) return "";
+  const m = hw.memory, parts = (hw.gpus || []).map((g) => g.used_gb != null
+    ? `${g.name.replace(/\s*\[.*\]/, "")}: ${g.used_gb} of ${g.vram_gb} GB video memory in use` : `${g.name}: ${g.vram_gb} GB`);
+  if (m.total_gb) parts.push(`RAM: ${(m.total_gb - m.available_gb).toFixed(1)} of ${m.total_gb} GB in use`);
+  return parts.join(" · ");
 }
 
 async function useModel(m, b, out, err) {

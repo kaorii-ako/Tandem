@@ -895,14 +895,17 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         if not info or "memory" not in info:
             info = await detect_mod.detect(cfg.claude.api_key_env)
             save_profile(conn, detected=info)
-        else:
-            info["runtimes"] = await detect_mod.runtimes()
+        else:  # hardware is cheap to re-read and gives live GPU/RAM use; a cached profile can predate a GPU fix
+            hw, info["runtimes"] = await asyncio.gather(asyncio.to_thread(detect_mod.hardware, cfg.claude.api_key_env),
+                                                        detect_mod.runtimes())
+            info.update(hw)
             info["recommendations"] = detect_mod.recommend(info)
         probes = json.loads(r[1]) if r else {}
         return {"local": cfg.local.model_dump(), "running": bool(llamacpp.running_pid(cfg.local.port)) if cfg.local.managed
                 else any(rt["running"] for rt in info["runtimes"] if rt["base_url"] == cfg.local.base_url),
                 "probe": probes.get(cfg.local.model), "recommendations": info["recommendations"],
-                "runtimes": info["runtimes"], "llama": llama_status()}
+                "runtimes": info["runtimes"], "llama": llama_status(),
+                "hardware": {"memory": info["memory"], "gpus": info["gpus"]}}
 
     @app.post("/api/models/start")
     def models_start():

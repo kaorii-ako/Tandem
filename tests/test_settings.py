@@ -104,3 +104,19 @@ def test_keep_awake_toggle(c):
     assert c.get("/api/settings").json()["keep_awake"] is True
     c.post("/api/settings", json={"keep_awake": False})
     assert config.load().daemon.keep_awake is False
+
+
+def test_models_view_rereads_hardware(c, monkeypatch):
+    """A profile saved before a GPU was detectable must not hide it; the view shows live GPU and RAM use."""
+    from tandem.system import detect
+    mem = {"total_gb": 30.5, "available_gb": 22.0}
+    monkeypatch.setattr(detect, "hardware", lambda *a: {"memory": mem, "gpus": []})
+    async def no_rt():
+        return []
+    monkeypatch.setattr(detect, "runtimes", no_rt)
+    assert "CPU" in c.get("/api/models").json()["recommendations"]["budget"]["where"]  # saves a GPU-less profile
+    gpu = {"vendor": "amd", "name": "RX 6800", "vram_gb": 16.0, "used_gb": 3.2, "driver": "", "unified": False}
+    monkeypatch.setattr(detect, "hardware", lambda *a: {"memory": mem, "gpus": [gpu]})
+    d = c.get("/api/models").json()
+    assert d["hardware"]["gpus"][0]["used_gb"] == 3.2
+    assert "RX 6800" in d["recommendations"]["budget"]["where"]
