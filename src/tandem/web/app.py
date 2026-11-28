@@ -339,6 +339,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
     # ---------- jobs, managed llama.cpp, Claude sign-in, harnesses ----------
 
     from ..system import jobs as jobs_mod, llamacpp, claude_auth
+    from .. import notify as notify_mod
     from ..agent import harness as harness_mod
 
     def _job(kind, title, fn):
@@ -607,6 +608,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
                 "budget": cfg.budget.model_dump(), "harness": cfg.harness.model_dump(),
                 "autonomy": [a.model_dump() for a in cfg.autonomy], "proactive": cfg.proactive.enabled,
                 "claude_status": claude_auth.status(cfg), "harnesses": harness_mod.available(cfg),
+                "notify": {"channels": notify_mod.channels(cfg), "events": cfg.notify.events},
                 "config_path": str(config_mod.config_path())}
 
     @app.post("/api/settings")
@@ -645,6 +647,18 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         if app.state.daemon:
             app.state.daemon.reload()
         return settings_get()
+
+    @app.post("/api/notify/test")
+    async def notify_test():
+        from types import SimpleNamespace
+        cfg = config_mod.load()
+        if not notify_mod.channels(cfg):
+            raise HTTPException(400, "no alert channel is set up (notify: in tandem.yaml, secrets in env vars)")
+        nt = notify_mod.Notifier(SimpleNamespace(cfg=cfg, conn=conn, poke=lambda: None))
+        try:
+            return await nt.send("Tandem test", "If you can read this, alerts work.", "notify")
+        finally:
+            await nt.http.aclose()
 
     @app.get("/api/status")
     def status():

@@ -31,6 +31,7 @@ claude:                                  # optional; leave models empty to stay 
   worker: claude-opus-5-5
   effort: medium                         # low | medium | high | xhigh | max
   max_tokens: 8000
+  ask_first: true                        # Claude runs only on tasks you allow (tandem allow-claude <id>, the app, /claude in Telegram)
   prices:                                # USD per million tokens; caps can't be enforced without these
     claude-opus-5-5: {in_per_mtok: 4.0, out_per_mtok: 20.0}
     claude-sonnet-5-5: {in_per_mtok: 2.0, out_per_mtok: 10.0}
@@ -106,6 +107,16 @@ harness:
   local: builtin                         # builtin | pi | opencode (drives the local model on rungs 1-2)
   isolation: podman                      # pi in a container that sees only the sandbox (tandem harness setup pi)
   shell: false                           # a shell tool always makes the harness need approval
+
+notify:                                  # alerts by DM; secrets come from env vars, never this file
+  discord_token_env: TANDEM_DISCORD_BOT_TOKEN
+  discord_user_id: "123456789012345678"  # your Discord user id (Developer Mode > Copy User ID)
+  telegram_token_env: TANDEM_TELEGRAM_BOT_TOKEN
+  telegram_chat_id: "123456789"          # your chat with the bot; only replies from here count
+  ntfy_server: https://ntfy.sh
+  ntfy_topic_env: TANDEM_NTFY_TOPIC      # pick a long random topic: anyone who knows it can read it
+  events: [failed, held, claude, approval, watchdog, notify]
+  dedupe_minutes: 30
 
 daemon:
   concurrency: 2

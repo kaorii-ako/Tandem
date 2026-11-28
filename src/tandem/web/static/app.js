@@ -567,6 +567,11 @@ async function loadSettings() {
           s.claude.auth === "account" ? btn("Sign in with browser", "on-ground", () => signin("account")) :
           s.claude.auth === "api_key" ? h("span", {}) : btn("Sign in with Google", "on-ground", () => signin("google")),
           " ", btn("Check", "quiet", verify)),
+      h("dt", {}, "Alerts"), h("dd", {}, s.notify.channels.length ? `By ${s.notify.channels.join(", ")}` : "Not set up: add notify: to the config file"),
+        h("div", { class: "act" }, s.notify.channels.length ? btn("Send test", "quiet", async () => {
+          try { const r = await api("/api/notify/test", {}); out.textContent = Object.entries(r).map(([k, v]) => `${k}: ${v}`).join(" · "); }
+          catch (x) { err.textContent = x.message; }
+        }) : h("span", {})),
       h("dt", {}, "Spending caps"), h("dd", {}, "$ ", daily, " per day   $ ", per, " per task"),
         h("div", { class: "act" }, btn("Save", "quiet", () => save({ daily_usd: Number(daily.value), per_task_usd: Number(per.value) }))),
       h("dt", {}, "Proactive ideas"), h("dd", {}, s.proactive ? "On: suggests tasks when idle (never runs them)" : "Off"),

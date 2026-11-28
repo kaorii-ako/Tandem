@@ -263,10 +263,11 @@ def cmd_up(a) -> int:
     if killswitch.daemon_pid():
         print(f"a Tandem daemon is already running (pid {killswitch.daemon_pid()})")
         return 1
+    from .notify import Notifier
     from .proposals import Proposer
     from .scheduler import Scheduler
     daemon = Daemon(cfg, conn)
-    daemon.extras = [Scheduler(daemon).run(), Proposer(daemon).run()]
+    daemon.extras = [Scheduler(daemon).run(), Proposer(daemon).run(), Notifier(daemon).run()]
     app = create_app(conn, daemon=daemon, port=port)
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
     where = "" if cfg.configured else "/onboarding"
@@ -332,6 +333,38 @@ def cmd_allow_claude(a) -> int:
         return 1
     print(f"Claude allowed for task {short(tid)}" + (f"; task {short(requeued)} is queued again" if requeued else ""))
     return 0
+
+
+def cmd_notify(a) -> int:
+    import asyncio
+    from types import SimpleNamespace
+    from .notify import Notifier, channels
+    cfg = config.load()
+    chans = channels(cfg)
+    if a.action == "status" or not chans:
+        n = cfg.notify
+        print("alerts go to: " + (", ".join(chans) or "nowhere yet"))
+        for name, env, extra in (("discord", n.discord_token_env, n.discord_user_id),
+                                 ("telegram", n.telegram_token_env, n.telegram_chat_id), ("ntfy", n.ntfy_topic_env, "-")):
+            if name not in chans:
+                why = "not configured" if not env or not extra else f"${env} is not set"
+                print(f"  {name:<9} {why}")
+        if not chans:
+            print("set notify: in tandem.yaml (see tandem.example.yaml), then: tandem notify test")
+        return 0 if a.action == "status" else 1
+    conn = _conn(cfg)
+    stub = SimpleNamespace(cfg=cfg, conn=conn, poke=lambda: None)
+
+    async def go():
+        nt = Notifier(stub)
+        try:
+            return await nt.send("Tandem test", "If you can read this, alerts work.", "notify")
+        finally:
+            await nt.http.aclose()
+    res = asyncio.run(go())
+    for ch, r in res.items():
+        print(f"  {ch:<9} {r}")
+    return 0 if all(r == "ok" for r in res.values()) else 1
 
 
 def _last_diff(conn, task_ref):
@@ -642,6 +675,10 @@ def build_parser() -> argparse.ArgumentParser:
         s.add_argument("id")
         s.add_argument("--note")
         s.set_defaults(fn=cmd_decide)
+
+    s = sub.add_parser("notify", help="alerts by Discord, Telegram or ntfy: check or send a test")
+    s.add_argument("action", choices=["status", "test"])
+    s.set_defaults(fn=cmd_notify)
 
     s = sub.add_parser("allow-claude", help="say yes to Claude for one task (Claude is never used without it)")
     s.add_argument("task")

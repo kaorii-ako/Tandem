@@ -12,7 +12,7 @@ from pathlib import Path
 from .config import home
 
 SCHEMA = (Path(__file__).parent / "schema.sql").read_text()
-VERSION = 2
+VERSION = 3
 
 # Additive migrations, applied in order to databases created at an older version.
 MIGRATIONS = {
@@ -24,6 +24,9 @@ MIGRATIONS = {
              task_id    TEXT REFERENCES tasks(id),
              created_at TEXT NOT NULL)""",
         "CREATE INDEX chat_task ON chat(task_id)",
+    ],
+    3: [  # small durable state: notifier cursors, watchdog marks
+        "CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL)",
     ],
 }
 
@@ -113,6 +116,16 @@ def row(conn, sql: str, *args) -> sqlite3.Row | None:
 
 def rows(conn, sql: str, *args) -> list[sqlite3.Row]:
     return conn.execute(sql, args).fetchall()
+
+
+def kv_get(conn, key: str, default: str | None = None) -> str | None:
+    r = conn.execute("SELECT value FROM kv WHERE key=?", (key,)).fetchone()
+    return r[0] if r else default
+
+
+def kv_set(conn, key: str, value: str) -> None:
+    conn.execute("INSERT INTO kv (key, value, updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET"
+                 " value=excluded.value, updated_at=excluded.updated_at", (key, value, now()))
 
 
 def dumps(obj) -> str:

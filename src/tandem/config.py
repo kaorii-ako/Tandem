@@ -173,6 +173,19 @@ class HarnessCfg(Strict):
     pi_image: str = "localhost/tandem-pi:latest"
 
 
+class NotifyCfg(Strict):
+    """Alerts by DM. Tokens and the ntfy topic (anyone who knows it can read it) come from env vars."""
+    discord_token_env: str = ""  # bot token; the bot must share a server with you to DM you
+    discord_user_id: str = ""
+    telegram_token_env: str = ""
+    telegram_chat_id: str = ""  # where alerts go, and the only chat whose replies (/yes, /claude...) count
+    ntfy_server: str = "https://ntfy.sh"
+    ntfy_topic_env: str = ""
+    events: list[Literal["failed", "held", "claude", "approval", "watchdog", "notify"]] = [
+        "failed", "held", "claude", "approval", "watchdog", "notify"]
+    dedupe_minutes: float = 30
+
+
 class DaemonCfg(Strict):
     concurrency: int = 2
     port: int = 7777
@@ -195,6 +208,7 @@ class Config(Strict):
     memory: MemoryCfg = MemoryCfg()
     mcp_servers: list[McpServer] = []
     harness: HarnessCfg = HarnessCfg()
+    notify: NotifyCfg = NotifyCfg()
     daemon: DaemonCfg = DaemonCfg()
 
     @property
