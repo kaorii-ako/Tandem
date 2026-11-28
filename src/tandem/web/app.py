@@ -212,6 +212,7 @@ class SettingsIn(BaseModel):
     claude_ask_first: bool | None = None
     proactive: bool | None = None
     keep_awake: bool | None = None
+    desktop: bool | None = None
 
 
 def build_config(cur: config_mod.Config, s: SetupIn) -> config_mod.Config:
@@ -958,7 +959,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         return {"local": cfg.local.model_dump(), "claude": {**cfg.claude.model_dump(exclude={"prices"}),
                                                            "enabled": bool(cfg.claude.worker)},
                 "budget": cfg.budget.model_dump(), "harness": cfg.harness.model_dump(),
-                "autonomy": [a.model_dump() for a in cfg.autonomy], "proactive": cfg.proactive.enabled, "keep_awake": cfg.daemon.keep_awake,
+                "autonomy": [a.model_dump() for a in cfg.autonomy], "proactive": cfg.proactive.enabled, "keep_awake": cfg.daemon.keep_awake, "desktop": cfg.desktop.enabled,
                 "claude_status": claude_auth.status(cfg), "harnesses": harness_mod.available(cfg),
                 "notify": {"channels": notify_mod.channels(cfg), "events": cfg.notify.events, **cfg.notify.model_dump()},
                 "connectors_cfg": cfg.connectors.model_dump(), "env": _env_status(cfg),
@@ -998,6 +999,8 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
             cfg.proactive.enabled = b.proactive
         if b.keep_awake is not None:
             cfg.daemon.keep_awake = b.keep_awake
+        if b.desktop is not None:
+            cfg.desktop.enabled = b.desktop
         config_mod.save(cfg)
         audit.log(conn, "human:ui", "settings_changed", b.model_dump(exclude_none=True))
         if app.state.daemon:

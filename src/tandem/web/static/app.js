@@ -1055,6 +1055,9 @@ async function loadSettings() {
         h("div", { class: "act" }, btn("Save", "quiet", () => save({ daily_usd: Number(daily.value), per_task_usd: Number(per.value) }))),
       h("dt", {}, "Keep awake"), h("dd", {}, s.keep_awake ? "On: the computer won't sleep while a task runs" : "Off: the computer may sleep mid-task"),
         h("div", { class: "act" }, btn(s.keep_awake ? "Turn off" : "Turn on", "quiet", () => save({ keep_awake: !s.keep_awake }))),
+      h("dt", {}, "Desktop control"), h("dd", {}, s.desktop ? "On: agents may ask to take screenshots and use the mouse and keyboard; you approve every action" : "Off: agents can't see or touch your screen"),
+        h("div", { class: "act" }, btn(s.desktop ? "Turn off" : "Turn on", "quiet", () =>
+          (s.desktop || confirm("Let agents ask to see your screen and use the mouse and keyboard? Each action still waits for your yes.")) && save({ desktop: !s.desktop }))),
       h("dt", {}, "Proactive ideas"), h("dd", {}, s.proactive ? "On: suggests tasks when idle (never runs them)" : "Off"),
         h("div", { class: "act" }, btn(s.proactive ? "Turn off" : "Turn on", "quiet", () => save({ proactive: !s.proactive }))),
       h("dt", {}, "Folders"), h("dd", {}, s.autonomy.length ? `${s.autonomy.length} shared` : "None shared: tasks work in an empty scratch folder"),

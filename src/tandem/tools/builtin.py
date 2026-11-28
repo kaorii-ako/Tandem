@@ -232,6 +232,10 @@ def default_registry(cfg) -> Registry:
                  obj({}, []), "read", stocks_snapshot, untrusted_output=True))
     for t in connector_tools(cfg):
         reg.add(t)
+    if cfg.desktop.enabled:
+        from .desktop import desktop_tools
+        for t in desktop_tools():
+            reg.add(t)
     return reg
 
 

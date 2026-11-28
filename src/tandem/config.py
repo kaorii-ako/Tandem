@@ -245,6 +245,10 @@ class PublicCfg(Strict):
     secure_cookies: bool = True  # serve it over HTTPS (a reverse proxy such as Caddy) when public
 
 
+class DesktopCfg(Strict):
+    enabled: bool = False  # screenshots, mouse and keyboard; each action still needs a human yes
+
+
 class DaemonCfg(Strict):
     concurrency: int = 2
     port: int = 7777
@@ -274,6 +278,7 @@ class Config(Strict):
     connectors: ConnectorsCfg = ConnectorsCfg()
     public: PublicCfg = PublicCfg()
     daemon: DaemonCfg = DaemonCfg()
+    desktop: DesktopCfg = DesktopCfg()
 
     @property
     def configured(self) -> bool:
