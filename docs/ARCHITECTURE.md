@@ -414,3 +414,11 @@ Onboarding moves into M2 because the local model is the foundation everything el
 - `stocks/`: `data` (Yahoo chart/search, cached bars), `indicators`, `screener` (rules and market regime),
   `paper` (broker), `desk` (daily run, alerts, snapshot).
 - `auth.py` and public mode: see THREAT_MODEL.md. `auth.visible()` is the one ownership rule every listing uses.
+- Migrations 7-8: `user_models` (each person's own model account, key sealed by `vault.py`), `users.totp_enc` /
+  `totp_on`, and `paper_positions.side` for optional paper shorts.
+- `vault.py`: Fernet sealing with a machine key; an encrypted store for the secrets the config names, loaded
+  into the environment by `cli.main`; `scrubbed_env()` for every host subprocess (`sandbox.run_cmd`, harnesses).
+- `models/accounts.py` + `Gateway.guest()`: another person's rung-3 calls go to their own account with their
+  own caps; `cost.spent_today` counts only the machine owner's spend.
+- The app edits config sections through `/api/settings/notify`, `/api/settings/connectors` and
+  `/api/stocks/rules`, each validated by the same pydantic models as the YAML.

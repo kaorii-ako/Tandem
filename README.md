@@ -159,11 +159,14 @@ approval, or the watchdog found a problem (low disk or memory, the model server 
 
 | Channel | Setup |
 |---|---|
-| Discord | a bot token in an env var and your user id; the bot DMs you |
+| Discord | a bot token and your user id; the bot DMs you |
 | Telegram | a bot token and your chat id; reply `/yes <id>`, `/no <id>`, `/claude <id>`, `/kill` or `/status` |
 | ntfy | a topic (keep it long and random) on ntfy.sh or your own server, for phone push |
 
-`tandem notify status` shows what is set up and `tandem notify test` sends a test message. Each space can
+Set them up in **Settings → Alerts**: paste the token, fill in the id, save, and send a test. Tokens are
+stored encrypted on your machine (`~/.tandem/secrets.json`, mode 0600) and loaded when Tandem starts, so a
+Tandem started at login or from the app menu has them too. From the terminal: `tandem secret set NAME`,
+`tandem notify status`, `tandem notify test`. Each space can
 choose its own alert events. The watchdog restarts Tandem's own llama.cpp if it stops answering.
 
 ## Spaces and agents
@@ -196,10 +199,11 @@ its own space's, never another space's.
 | Google | Gmail search, Calendar, Drive search, Classroom coursework; Gmail send (asks first) | `tandem connect google` (your own OAuth client) |
 | Linear | open issues (yours, by team or project); create issue (asks first) | `LINEAR_API_KEY` |
 | Notion | search; create page (asks first) | `NOTION_TOKEN` |
-| Composio | any Composio tool by name (always asks first) | `COMPOSIO_API_KEY` |
+| Composio | search Composio's tools; run any of them by name (always asks first) | `COMPOSIO_API_KEY` |
 
 Reading runs on its own; sending or changing anything waits for your approval. Everything a connector returns
-is treated as untrusted data. `tandem connect` shows what is connected.
+is treated as untrusted data. Paste tokens in **Settings → Connected accounts** (encrypted, like alert tokens)
+or set the environment variables. `tandem connect` shows what is connected.
 
 ## Stocks (paper trading)
 
@@ -215,6 +219,10 @@ money. After each US close the desk:
 4. paper-trades the signals at 0.75% risk (configurable, at most 2%), with the stop at the day's low or 3%,
    sells a third at 3R and the rest on a close below the 10 EMA;
 5. sends you a summary.
+
+Optionally (**Stocks → Rules → Paper-short**, off by default) the desk also shorts very extended stocks that
+close back under their 10 EMA, at half size, with the stop at the day's high or 3% and the same exits mirrored.
+All the rules are editable in the Rules panel.
 
 The rules are a fixed reading of third-party summaries of Martin Luk's and Ariel Hernandez's momentum swing
 styles. Both trade by judgment, and neither made or checked these rules. Not investment advice.
@@ -233,6 +241,12 @@ install over a network. Each person's tasks, chats, spaces, agents and memory ar
 run the machine: models, settings, connected accounts, Claude, the stock desk and the audit log. Other
 people's tasks get the built-in sandbox tools only.
 
+Everyone has an **Account** page: change your password, turn on two-factor sign-in (any authenticator app),
+and add **your own model account** (a Claude API key, or any OpenAI-compatible API such as OpenAI's Codex
+models or OpenRouter) with your own prices and daily cap. When the local model can't finish one of your
+tasks, Tandem asks you and then uses your account, never the admin's. Keys are encrypted at rest. Admins also
+manage people there: add, disable, reset a password, turn off someone's two-factor sign-in.
+
 ```sh
 tandem user add you --admin
 # tandem.yaml: public: {enabled: true, hosts: [tandem.example.com]}
@@ -248,13 +262,14 @@ Read the public-mode section of [THREAT_MODEL.md](THREAT_MODEL.md) before you ex
 `audit [--verify]` `models [pull]` `llama install|start|stop|status` `claude login|status|verify`
 `harness status|setup` `service install|uninstall|status` `notify status|test` `spaces`
 `space add|archive` `agent templates|add|run|enable|disable|remove` `connect [google]`
-`stocks [add|remove|alert|run|reset]` `user list|add|passwd|disable`
+`stocks [add|remove|alert|run|reset]` `user list|add|passwd|disable` `secret list|set|delete`
 
 ## Configuration
 
 One YAML file, `~/.tandem/tandem.yaml` (override with `TANDEM_CONFIG`; state lives in `TANDEM_HOME`). See
 [tandem.example.yaml](tandem.example.yaml). Secrets are never written to it: only the names of the
-environment variables that hold them (`ANTHROPIC_API_KEY` by default). Claude model names and prices are
+environment variables that hold them (`ANTHROPIC_API_KEY` by default). The values come from your environment
+or from Tandem's encrypted store (`tandem secret set`, or the token fields in Settings). Claude model names and prices are
 config, not code.
 
 ## Development

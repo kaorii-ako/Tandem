@@ -16,6 +16,23 @@ from .cost import _day_start_utc
 MODEL = re.compile(r"^[\w.\-:/@]{1,128}$")
 
 
+def public_https(url: str) -> None:
+    """Someone else's API address must be a public HTTPS host: never this machine or its network (SSRF)."""
+    import ipaddress
+    import socket
+    u = urlparse(url or "")
+    if u.scheme != "https" or not u.hostname:
+        raise ValueError("the API address must start with https:// (e.g. https://api.openai.com/v1)")
+    try:
+        infos = socket.getaddrinfo(u.hostname, u.port or 443)
+    except OSError:
+        raise ValueError(f"can't find {u.hostname}") from None
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0])
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified:
+            raise ValueError(f"{u.hostname} is not a public address")
+
+
 @dataclass
 class Account:
     user_id: str
@@ -51,9 +68,7 @@ def save(conn, user_id: str, *, provider: str, model: str, api_key: str = "", ba
     if not MODEL.match(model or ""):
         raise ValueError("enter a model name, e.g. claude-sonnet-5-5 or gpt-5.1-codex")
     if provider == "openai":
-        u = urlparse(base_url or "")
-        if u.scheme != "https" or not u.hostname:
-            raise ValueError("the API address must start with https:// (e.g. https://api.openai.com/v1)")
+        public_https(base_url)
     else:
         base_url = ""
     if not (0 < in_per_mtok <= 1000 and 0 < out_per_mtok <= 1000):
@@ -113,6 +128,7 @@ def client(conn, acc: Account, cfg):
     import openai
 
     from .local import LocalClient
+    public_https(acc.base_url)  # checked again at use: DNS can change after saving
     c = LocalClient.__new__(LocalClient)
     c.cfg = SimpleNamespace(max_tokens=cfg.claude.max_tokens, thinking=True, timeout_s=cfg.claude.timeout_s)
     c.client = openai.AsyncOpenAI(base_url=acc.base_url, api_key=key, timeout=cfg.claude.timeout_s, max_retries=1)
@@ -148,6 +164,7 @@ async def verify(conn, acc: Account, cfg) -> dict:
             names = [m.id async for m in c.models.list(limit=100)]
         else:
             import openai
+            public_https(acc.base_url)
             c = openai.AsyncOpenAI(base_url=acc.base_url, api_key=key, timeout=30, max_retries=0)
             names = [m.id async for m in c.models.list()]
     except Exception as e:  # auth, network, wrong URL: say which

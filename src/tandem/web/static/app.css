@@ -544,7 +544,9 @@ pre.diff .hunk { color: var(--ink-3); }
   .side-foot { margin: 0 0 0 auto; border: 0; padding: 0; display: flex; } .engine, .spend { display: none; }
   .side-foot .stop { width: auto; } .side-foot .stop span { display: none; }
   .main .band { min-height: 72px; } .main .band .gate { min-width: 64px; font-size: 2.25rem; } .main .band .next { display: none; }
-  .kv { grid-template-columns: 1fr auto; } .kv dt { grid-column: 1 / -1; padding-bottom: 0; border: 0; }
+  .kv { grid-template-columns: 1fr; } .kv dt { padding-bottom: 0; border: 0; }
+  .kv > .act { justify-content: flex-start; text-align: left; padding-top: 4px; }
+  .kv dd { border-bottom: 0; padding-bottom: 4px; }
   .lead { grid-template-columns: 1fr; }
   .btn.send span { display: none; }
 }
@@ -632,3 +634,4 @@ pre.diff .hunk { color: var(--ink-3); }
 .card.wide h2 { margin: 0 0 6px; }
 .card.wide h3 { margin: 22px 0 8px; font-size: 1rem; color: var(--ink-2); }
 .field .plainselect { width: 100%; min-height: 48px; }
+@media (max-width: 860px) { .side-foot .who { display: none; } }  /* phones: Sign out lives in Account */

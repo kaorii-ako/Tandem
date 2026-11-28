@@ -1,19 +1,23 @@
 # Handoff: Tandem → fully autonomous personal agent
 updated: 2026-11-28
-status: build plan done (steps 1-7) on branch `claude/vibrant-bohr-6g3vc0`; next is testing on the laptop
+status: build plan and polish pass done on branch `claude/vibrant-bohr-6g3vc0`; next is testing on the laptop
 
 Read this first. It holds every decision the user made, so a fresh session (local or cloud) can continue without asking again.
 
 ## Where things stand
 - All seven build-plan steps are built, tested and pushed: Claude ask-first, alerts (Discord, Telegram, ntfy),
   watchdog, stocks paper desk, spaces and agents, connectors, public multi-user mode.
-- Tests: `uv pip install -e '.[dev]' && pytest -q` gives 195 passed, 1 skipped (podman). The same run passes on
-  Python 3.12, the version CI uses. No GitHub Actions run has appeared for this branch yet.
+- Tests: `uv pip install -e '.[dev]' && pytest -q` gives 216 passed, 1 skipped (podman), on Python 3.13 and on
+  3.12 (the CI version). GitHub Actions has never run for this repository, not even on main: the workflow is
+  active, so Actions is probably disabled or out of minutes on the account. Check repository Settings > Actions.
+- The stock desk ran against **live Yahoo data** (a personal cloud environment `tandem` was created that allows
+  query1/query2.finance.yahoo.com): 251 daily bars, no weekend dates, last close equal to Yahoo's quote, news and
+  intraday quotes parse, unknown symbols are reported.
 - Leftovers from before are done: the Tasks detail Markdown fix (inline code was invisible on the result box,
   and fenced code blocks rendered their `#` comments as headings) and the README (new sections for alerts,
   spaces, connectors, stocks and public mode). Real Claude sign-in is still untested (needs the user's account).
-- Every external service is tested against mocks only. The cloud session could not reach Yahoo, Discord,
-  Telegram, ntfy, Google, Linear, Notion or Composio. See "Test on the laptop".
+- Every other external service is tested against mocks only (Discord, Telegram, ntfy, Google, Linear, Notion,
+  Composio, OpenAI/Anthropic for per-user accounts): they need the user's tokens. See "Test on the laptop".
 
 ## Decisions (from the user, 2026-11-28)
 - **Reference:** Linger (github.com/simplexai-labs/linger, installed at ~/Linger). Use it for ideas only. Its frontend license is restrictive: do not copy its code, branding or look.
@@ -50,21 +54,31 @@ Read this first. It holds every decision the user made, so a fresh session (loca
    admin-only machine features, guest tasks limited to sandbox tools. A self-review found and fixed four
    ways a non-admin could have acted as the machine owner (harness launch, MCP tools, a plan's `verify`
    command, the proposer reading their memories). See THREAT_MODEL.md "Public (multi-user) mode".
-   "Each user signs in with their own Claude/Codex" is **not** built: in a shared install Claude and the
-   connected accounts belong to the admin. Per-user model credentials would be the next step if wanted.
+   Each user's own Claude/Codex account was added in the polish pass (below).
+
+## Polish pass (after the build plan)
+- Public mode: each person's own model account (Claude API key or OpenAI-compatible, encrypted, own yes and
+  daily cap; API address must be public HTTPS), an Account view, two-factor sign-in (TOTP), password change,
+  user management in the app. This closes the "each user signs in with their own Claude/Codex" decision.
+- Settings: alerts and connected accounts are edited in the app. Tokens go to an encrypted store
+  (`~/.tandem/secrets.json` + `vault.key`) that `tandem` loads at start. This fixed a real bug: the systemd
+  service started `tandem up` with no environment, so env-var tokens never reached it. `tandem secret set`.
+- Host commands (verify, approved shell, harnesses) now run without Tandem's tokens in their environment.
+- Composio tool search; optional paper shorts (Stocks > Rules); a rules editor for the stock desk.
+- Fixes found while checking in a browser: buttons that never re-enabled after an error, Settings unreadable on
+  phones, the signed-in line crowding the phone top bar.
 
 ## Test on the laptop (in this order)
 1. `git checkout claude/vibrant-bohr-6g3vc0 && uv pip install -e '.[dev]' && pytest -q`.
-2. `tandem stocks add NVDA PLTR && tandem stocks run`: first real Yahoo fetch. If it fails, the response
-   shape in `stocks/data.py::parse_chart` is the place to look.
-3. Alerts: set the env vars named in `notify:`, then `tandem notify test`. With `tandem up` running, send
-   `/status` to the Telegram bot.
+2. `tandem stocks add NVDA PLTR && tandem stocks run` (already verified against live Yahoo from the cloud).
+3. Alerts: Settings > Alerts, paste the Telegram bot token and chat id, Send test. With `tandem up` running,
+   send `/status` to the bot.
 4. Accounts: `GITHUB_TOKEN`, then `tandem space add Dev && tandem agent add Dev --template dev_watcher &&
-   tandem agent run <id>`. Google needs a Google Cloud OAuth client of type Desktop app
-   (`connectors.google_client_id`), then `tandem connect google`. Composio's tool-listing endpoint was not
-   used; only execute (confirmed against Composio's v3 docs).
+   tandem agent run <id>`. Google needs a Google Cloud OAuth client of type Desktop app (paste its id and
+   secret in Settings > Connected accounts), then Connect Google. Composio search and execute follow the v3 docs.
 5. Claude ask-first end to end with the real local model: a task that fails locally should DM "Claude needed".
-6. Public mode only after the steps above, behind HTTPS.
+6. Public mode only after the steps above, behind HTTPS. Add a second user, give them their own model key on
+   the Account page, and check one of their failing tasks asks them (not you) before using it.
 
 ## Gotchas
 - Cloud sessions can't reach the user's local model, llama.cpp or files; write code + tests there, test against the real setup on the laptop.
@@ -74,10 +88,12 @@ Read this first. It holds every decision the user made, so a fresh session (loca
 - `owner_id` NULL means the local user or the system. Single-user installs never set it.
 - Long shell heredocs with JS template strings trip the session's safety check; write edit scripts to the
   scratchpad and run them.
+- In the app's JS, capture `e.currentTarget` before any `await` (it is null afterwards).
 
 ## Files that matter
 - `src/tandem/router.py`, `models/gateway.py`, `agent/loop.py`: routing and Claude calls (ask-first gate)
 - `src/tandem/daemon.py`, `scheduler.py`, `notify.py`, `watchdog.py`, `stocks/desk.py`: background work
 - `src/tandem/spaces.py`, `connectors.py`, `auth.py`, `permissions.py`: agents, accounts, ownership, tool rules
-- `src/tandem/config.py`, `db.py` (migrations 2-6), `schema.sql`: config and storage
+- `src/tandem/vault.py`, `models/accounts.py`: encryption at rest, secrets, per-user model accounts
+- `src/tandem/config.py`, `db.py` (migrations 2-8), `schema.sql`: config and storage
 - `src/tandem/web/app.py`, `web/static/app.js`, `login.html`: API and desktop app UI

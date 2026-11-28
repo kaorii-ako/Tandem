@@ -242,7 +242,7 @@ function emptyChat() {
   return h("div", { class: "empty-chat" },
     (() => { const m = markSvg(); m.setAttribute("class", "mark"); return m; })(),
     h("h2", {}, "What should your agents do?"),
-    h("p", {}, "Your local model takes it first. If it can't finish, Tandem asks you before Claude is used. Changes land in a sandbox for you to review."),
+    h("p", {}, "Your local model takes it first. If it can't finish, Tandem asks you before a cloud model is used. Changes land in a sandbox for you to review."),
     h("div", { class: "suggest" }, ideas.map((t) => h("button", { type: "button", onclick: () => { $("#msg").value = t; grow(); $("#msg").focus(); } }, t))));
 }
 
@@ -747,7 +747,8 @@ async function loadAccount() {
 
   const adminNote = h("section", { class: "card wide" }, h("h2", {}, "Models"),
     h("p", { class: "note" }, "As an admin, your tasks use this machine's local model and Claude (see Settings). Other people can add their own Claude or OpenAI-compatible account here, so their tasks never use yours."));
-  const parts = [h("p", { class: "note", style: "margin:0 0 18px" }, `Signed in as ${d.name}${d.admin ? " (admin)" : ""}.`), out, err,
+  const signOut = btn("Sign out", "quiet", async () => { await api("/api/auth/logout", {}).catch(() => {}); location.href = "/login"; });
+  const parts = [h("div", { class: "actions", style: "margin:0 0 18px" }, h("span", { class: "note", style: "margin:0" }, `Signed in as ${d.name}${d.admin ? " (admin)" : ""}.`), signOut), out, err,
     d.admin ? adminNote : modelCard, tfa, pwCard];
   if (d.admin) parts.push(await usersCard(act));
   box.replaceChildren(...parts);

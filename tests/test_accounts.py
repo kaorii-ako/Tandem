@@ -16,6 +16,19 @@ PW = "correct horse battery"
 KEY = "sk-test-0123456789abcdef"
 
 
+@pytest.fixture(autouse=True)
+def public_dns(monkeypatch):
+    """Tests never need the network: api.openai.com resolves to a public address."""
+    import socket
+    real = socket.getaddrinfo
+
+    def fake(host, port, *a, **k):
+        if host == "api.openai.com":
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("104.18.7.192", port))]
+        return real(host, port, *a, **k)
+    monkeypatch.setattr(socket, "getaddrinfo", fake)
+
+
 @pytest.fixture
 def setup(tmp_path):
     cfg = make_cfg(tmp_path, {})
@@ -212,3 +225,27 @@ def test_accounts_are_public_mode_only(tmp_path):
     c = TestClient(create_app(db.connect(embed_dim=4)))
     c.headers["X-Tandem-Token"] = token()
     assert c.get("/api/account").status_code == 404 and c.get("/api/users").status_code == 404
+
+
+def test_guest_api_address_cannot_reach_this_network(setup, monkeypatch):
+    import socket
+    conn, _ = setup
+    uid = alice(conn).id
+    real = socket.getaddrinfo
+
+    def fake_dns(host, port, *a, **k):
+        table = {"api.openai.com": "104.18.7.192", "intranet.example": "10.0.0.5", "rebind.example": "127.0.0.1"}
+        if host in table:
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (table[host], port))]
+        return real(host, port, *a, **k)
+    monkeypatch.setattr(socket, "getaddrinfo", fake_dns)
+    for url in ("https://intranet.example/v1", "https://127.0.0.1:8080/v1", "https://[::1]/v1", "https://rebind.example/v1",
+                "https://169.254.169.254/latest"):
+        with pytest.raises(ValueError):
+            save_acc(conn, uid, base_url=url)
+    acc = save_acc(conn, uid, base_url="https://api.openai.com/v1")
+    table_now = {"api.openai.com": "127.0.0.1"}  # DNS changed after saving
+    monkeypatch.setattr(socket, "getaddrinfo", lambda h, p, *a, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "",
+                                                                     (table_now.get(h, "8.8.8.8"), p))])
+    with pytest.raises(ValueError):
+        accounts.client(conn, acc, make_cfg(__import__("pathlib").Path("."), {}))

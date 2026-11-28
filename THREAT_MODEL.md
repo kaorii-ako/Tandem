@@ -118,8 +118,13 @@ does is either confined to a sandbox you review, or waits for your approval.
   page, every Composio call) waits for your approval.
 - Everything a connector returns is untrusted data and taints the run. An email can't grant itself a tool.
 - A space lists which accounts its agents may use; a tool for any other account is not even offered.
-- Tokens come from environment variables. Google's OAuth tokens are kept in `~/.tandem/connectors/google.json`
-  (mode 0600); sign-in uses PKCE and a loopback redirect, and checks `state`.
+- Tokens come from environment variables or Tandem's encrypted store (`~/.tandem/secrets.json`, Fernet with
+  a random key in `~/.tandem/vault.key`, both 0600). The app and the audit log never show a stored value,
+  only whether it is set. Google's OAuth tokens are kept in `~/.tandem/connectors/google.json` (mode 0600);
+  sign-in uses PKCE and a loopback redirect, and checks `state`.
+- Commands Tandem runs on the host (a `verify` command, an approved shell command, an external harness) get
+  an environment without Tandem's tokens: stored secrets, provider credentials and anything named like a
+  token, key, secret or password are removed.
 - Pin-local tasks may still read your own accounts. Pinning keeps data away from Claude, not from the
   services the data came from.
 
@@ -141,8 +146,15 @@ Off by default. With it off, nothing above changes. With it on:
 - Another user's task is limited to built-in sandbox tools (an allowlist): no connected accounts, no MCP
   tools, no email or HTTP POST, no external harness (it would run as the machine's owner), no folders on
   the machine, no `verify` command, and a team plan's `verify` (model output that runs on the host) is
-  dropped. Their tasks never reach Claude. Alerts and the idle proposer never include their tasks or
-  memories.
+  dropped. Their tasks never reach the admin's Claude. Alerts and the idle proposer never include their
+  tasks or memories.
+- A person may add their own model account (Claude API key or an OpenAI-compatible API). Their tasks
+  escalate only to it, only after they say yes, within their own per-task and daily caps; their spend does
+  not count against the admin's cap. The key is encrypted at rest and never sent back to the browser. The
+  API address must be public HTTPS: it is resolved when saved and again before every use, and private,
+  loopback and link-local addresses are refused, so it can't be pointed at this machine or its network.
+- Optional two-factor sign-in (TOTP, RFC 6238): the seed is encrypted at rest, codes are accepted for one
+  30-second step either side, a code is never accepted twice, and wrong codes count toward the sign-in limit.
 - Before exposing it to the internet: run it behind HTTPS, keep sign-ups off unless you need them, and
   give accounts only to people you would let run code in a container on your machine.
 
@@ -154,8 +166,9 @@ Off by default. With it off, nothing above changes. With it on:
 - Models can still waste local compute within the step and loop limits.
 - A team plan's `verify` command is model output and runs on the host, without approval, for the owner's
   own team tasks (it is dropped for other users' tasks). An injection in a team task's inputs could reach it.
-- Public mode has no two-factor sign-in, no password reset by email, and the sign-in limiter lives in
-  memory (a restart resets it). Sessions and users are managed from the CLI.
+- Public mode has no password reset by email (an admin resets it), two-factor sign-in is optional, and the
+  sign-in limiter lives in memory (a restart resets it).
+- Whoever can read both the database and `vault.key` can decrypt stored keys. Back them up separately.
 - In public mode everyone shares one local model and its queue: one user can keep the agents busy.
   Anyone signed in can stop all agents; only an admin can resume them.
 - Price data for the paper desk comes from an unofficial Yahoo endpoint with no guarantee of accuracy.
