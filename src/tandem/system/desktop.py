@@ -55,6 +55,7 @@ def ensure_daemon(port: int) -> bool:
     """Start `tandem up` in the background if nothing is listening yet."""
     if up(port):
         return True
+    home().mkdir(mode=0o700, parents=True, exist_ok=True)  # a fresh install has no ~/.tandem yet
     log = open(home() / "tandem.log", "a")  # noqa: SIM115 (the child owns it)
     subprocess.Popen([sys.executable, "-m", "tandem.cli", "up", "--port", str(port)], stdout=log, stderr=log,
                      stdin=subprocess.DEVNULL, start_new_session=True)
@@ -80,7 +81,8 @@ def open_window(url: str) -> str:
 
 
 def tandem_cmd() -> str:
-    return shutil.which("tandem") or f"{sys.executable} -m tandem.cli"
+    from .service import _exe
+    return _exe()
 
 
 def install_launcher() -> str:
