@@ -266,13 +266,26 @@ def cmd_up(a) -> int:
     from .notify import Notifier
     from .proposals import Proposer
     from .scheduler import Scheduler
+    host = "127.0.0.1"
+    if cfg.public.enabled:
+        from . import auth
+        if not auth.any_admin(conn):
+            print("public mode is on but there is no admin account. Add one first: tandem user add NAME --admin")
+            return 1
+        if not cfg.public.hosts:
+            print("public mode needs public.hosts: the names people use to reach Tandem (blocks DNS rebinding)")
+            return 1
+        host = cfg.public.bind
+        print(f"public mode: listening on {host}:{port} for {', '.join(cfg.public.hosts)}; sign-in required."
+              + ("" if cfg.public.secure_cookies else "  WARNING: secure_cookies is off; use HTTPS in front."))
     daemon = Daemon(cfg, conn)
     from .stocks.desk import Desk
     from .watchdog import Watchdog
     daemon.extras = [Scheduler(daemon).run(), Proposer(daemon).run(), Notifier(daemon).run(), Watchdog(daemon).run(),
                      Desk(daemon).run()]
     app = create_app(conn, daemon=daemon, port=port)
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning",
+                                           proxy_headers=cfg.public.enabled, forwarded_allow_ips="127.0.0.1"))
     where = "" if cfg.configured else "/onboarding"
     print(f"Tandem at http://127.0.0.1:{port}{where}   (Ctrl+C stops; `tandem kill` halts agents)")
 
@@ -518,6 +531,42 @@ def cmd_connect(a) -> int:
         return 0
     for name, st in connectors.status(cfg).items():
         print(f"{name:<9} {'connected' if st['connected'] else 'not connected: ' + st['how']}")
+    return 0
+
+
+def cmd_user(a) -> int:
+    import getpass
+    from . import auth
+    conn = _conn()
+    try:
+        if a.action == "list":
+            for u in auth.list_users(conn):
+                flags = ", ".join(x for x in ("admin" if u["is_admin"] else "", "disabled" if u["disabled"] else "") if x)
+                print(f"{u['username']:<20} {flags}")
+            return 0
+        if not a.name:
+            print("which user?")
+            return 1
+        if a.action == "disable":
+            auth.disable_user(conn, a.name, "human:cli")
+            print(f"{a.name} disabled and signed out")
+            return 0
+        if a.password_stdin:
+            pw = sys.stdin.readline().rstrip("\n")
+        else:
+            pw = getpass.getpass(f"password for {a.name}: ")
+        if not a.password_stdin and getpass.getpass("again: ") != pw:
+            print("passwords don't match")
+            return 1
+        if a.action == "add":
+            auth.create_user(conn, a.name, pw, admin=a.admin)
+            print(f"user {a.name} added" + (" (admin)" if a.admin else ""))
+        else:
+            auth.set_password(conn, a.name, pw, "human:cli")
+            print(f"password changed; {a.name} is signed out everywhere")
+    except ValueError as e:
+        print(e)
+        return 1
     return 0
 
 
@@ -866,6 +915,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("action", nargs="?", default="status", choices=["status", "google"])
     s.add_argument("--no-browser", action="store_true", help="print the sign-in link instead of opening it")
     s.set_defaults(fn=cmd_connect)
+
+    s = sub.add_parser("user", help="accounts for public mode: list, add, passwd, disable")
+    s.add_argument("action", choices=["list", "add", "passwd", "disable"])
+    s.add_argument("name", nargs="?")
+    s.add_argument("--admin", action="store_true", help="with add: can run models, settings, accounts and Claude")
+    s.add_argument("--password-stdin", action="store_true", help="read the password from stdin (scripts)")
+    s.set_defaults(fn=cmd_user)
 
     s = sub.add_parser("allow-claude", help="say yes to Claude for one task (Claude is never used without it)")
     s.add_argument("task")

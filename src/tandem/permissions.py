@@ -9,6 +9,10 @@ import shutil
 from dataclasses import dataclass
 
 
+GUEST_TOOLS = {"finish", "fs_list", "fs_read", "grep", "fs_write", "fs_delete", "shell", "web_fetch", "memory_search",
+               "memory_note"}
+
+
 @dataclass
 class Decision:
     verdict: str  # allow | approve | deny
@@ -49,6 +53,11 @@ def decide(cfg, task, tool) -> Decision:
         return Decision("deny", f"{tool.name} is not in the allowed tools for {r.path}")
     if task.get("tools") is not None and tool.name not in task["tools"]:
         return Decision("deny", f"{tool.name} is not one of this agent's tools")
+    if not task.get("owner_admin", True):
+        # another person's task on this machine: built-in sandbox tools only. Allowlist, so MCP servers, connected
+        # accounts, email, HTTP POST and anything added later stay with the machine's owner.
+        if tool.name not in GUEST_TOOLS or tool.tier == "external":
+            return Decision("deny", "in a shared install only admins' tasks can use accounts, MCP tools or act outside")
     account = getattr(tool, "account", "")
     if account:
         from .connectors import connected

@@ -82,7 +82,7 @@ class Scheduler:
                 audit.log(self.d.conn, "trigger:cron", "schedule_fired", {"name": s.name}, task_id=created[-1])
         from .spaces import due_agents, run_agent
         for a in due_agents(self.d.conn, now):
-            created.append(run_agent(self.d.conn, a["id"], "trigger:agent"))
+            created.append(run_agent(self.d.conn, a["id"], "trigger:agent", user=None))
             audit.log(self.d.conn, "trigger:agent", "agent_fired", {"agent": a["id"], "name": a["name"]},
                       task_id=created[-1])
         return created

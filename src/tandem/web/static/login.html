@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="tandem-signup" content="{{SIGNUP}}">
+<title>Sign in · Tandem</title>
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="preload" href="/static/fonts/atkinson-next-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body class="appbody">
+<main class="signin">
+  <a class="brand" href="/login"><img class="mark" src="/static/icon.svg" alt=""><span>Tandem</span></a>
+  <h1 id="heading">Sign in</h1>
+  <form id="form" novalidate>
+    <div class="field"><label for="username">Username</label>
+      <input type="text" id="username" autocomplete="username" required minlength="3" maxlength="32" autocapitalize="none" spellcheck="false"></div>
+    <div class="field"><label for="password">Password</label>
+      <input type="password" id="password" autocomplete="current-password" required minlength="10"></div>
+    <p class="error" id="error" role="alert"></p>
+    <button class="btn on-ground" type="submit" id="submit">Sign in</button>
+  </form>
+  <p class="note" id="switch" hidden><button type="button" class="linkish" id="toggle">New here? Create an account</button></p>
+  <p class="note">Your tasks, spaces and memory are private to your account. Admins run this machine's models and accounts.</p>
+</main>
+<script type="module" src="/static/login.js"></script>
+</body>
+</html>

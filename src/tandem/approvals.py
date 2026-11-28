@@ -48,6 +48,10 @@ async def wait(conn, approval_id: str, timeout_s: float, poll_s: float = 0.25) -
         await asyncio.sleep(poll_s)
 
 
-def pending(conn) -> list[dict]:
+def pending(conn, user=None) -> list[dict]:
+    """Pending approvals; with a user, only those on tasks that user may see."""
+    from .auth import visible
+    where, args = ("1=1", []) if user is None else visible(user, "t.owner_id")
     return [dict(r) for r in rows(conn, "SELECT a.*, r.task_id, t.title FROM approvals a JOIN runs r ON a.run_id=r.id"
-                                        " JOIN tasks t ON r.task_id=t.id WHERE a.status='pending' ORDER BY a.created_at")]
+                                        f" JOIN tasks t ON r.task_id=t.id WHERE a.status='pending' AND {where}"
+                                        " ORDER BY a.created_at", *args)]

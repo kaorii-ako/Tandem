@@ -12,7 +12,7 @@ from pathlib import Path
 from .config import home
 
 SCHEMA = (Path(__file__).parent / "schema.sql").read_text()
-VERSION = 5
+VERSION = 6
 
 # Additive migrations, applied in order to databases created at an older version.
 MIGRATIONS = {
@@ -52,9 +52,10 @@ MIGRATIONS = {
     ],
     5: [  # spaces (School, Dev, Life, Stocks...) with their own agents, memory, accounts and alert rules
         """CREATE TABLE spaces (
-             id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, description TEXT NOT NULL DEFAULT '', scope_dir TEXT,
+             id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', scope_dir TEXT,
              alert_events TEXT NOT NULL DEFAULT '[]', accounts TEXT NOT NULL DEFAULT '[]',
-             archived INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)""",
+             archived INTEGER NOT NULL DEFAULT 0, owner_id TEXT, created_at TEXT NOT NULL,
+             UNIQUE (owner_id, name))""",
         """CREATE TABLE agents (
              id TEXT PRIMARY KEY, space_id TEXT NOT NULL REFERENCES spaces(id), name TEXT NOT NULL,
              instructions TEXT NOT NULL, tools TEXT NOT NULL DEFAULT '[]', schedule TEXT NOT NULL DEFAULT '',
@@ -66,6 +67,18 @@ MIGRATIONS = {
         "ALTER TABLE tasks ADD COLUMN tools TEXT",  # JSON allowlist of tool names; NULL = no extra limit
         "CREATE INDEX tasks_space ON tasks(space_id, created_at)",
         "ALTER TABLE memories ADD COLUMN space_id TEXT",  # NULL = shared by every space
+    ],
+    6: [  # accounts for public mode; owner_id NULL = the local user / system (single-user installs)
+        """CREATE TABLE users (
+             id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE, pw_hash TEXT NOT NULL,
+             is_admin INTEGER NOT NULL DEFAULT 0, disabled INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)""",
+        """CREATE TABLE sessions (
+             token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), csrf TEXT NOT NULL,
+             created_at TEXT NOT NULL, expires_at TEXT NOT NULL)""",
+        "ALTER TABLE tasks ADD COLUMN owner_id TEXT",
+        "CREATE INDEX tasks_owner ON tasks(owner_id, created_at)",
+        "ALTER TABLE chat ADD COLUMN owner_id TEXT",
+        "ALTER TABLE memories ADD COLUMN owner_id TEXT",
     ],
 }
 

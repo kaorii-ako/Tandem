@@ -234,6 +234,16 @@ class ConnectorsCfg(Strict):
     composio_user_id: str = "default"
 
 
+class PublicCfg(Strict):
+    """Multi-user mode over a network. Off: localhost only, one user, the per-install token."""
+    enabled: bool = False
+    bind: str = "0.0.0.0"
+    hosts: list[str] = []  # names people use to reach it (Host header check), e.g. tandem.example.com
+    allow_signup: bool = False  # off: admins add people with `tandem user add`
+    session_days: float = 14
+    secure_cookies: bool = True  # serve it over HTTPS (a reverse proxy such as Caddy) when public
+
+
 class DaemonCfg(Strict):
     concurrency: int = 2
     port: int = 7777
@@ -260,6 +270,7 @@ class Config(Strict):
     watchdog: WatchdogCfg = WatchdogCfg()
     stocks: StocksCfg = StocksCfg()
     connectors: ConnectorsCfg = ConnectorsCfg()
+    public: PublicCfg = PublicCfg()
     daemon: DaemonCfg = DaemonCfg()
 
     @property

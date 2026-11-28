@@ -152,6 +152,14 @@ connectors:                              # accounts agents can use; reads run on
   composio_api_key_env: COMPOSIO_API_KEY # everything else, through composio_execute (always asks first)
   composio_user_id: default
 
+public:                                  # multi-user over a network; off = localhost only, one user
+  enabled: false                         # first: tandem user add NAME --admin
+  bind: 0.0.0.0
+  hosts: [tandem.example.com]            # names people use to reach it (Host check against DNS rebinding)
+  allow_signup: false                    # off: admins add people with tandem user add
+  session_days: 14
+  secure_cookies: true                   # put HTTPS in front (e.g. Caddy reverse proxy on the same machine)
+
 daemon:
   concurrency: 2
   port: 7777

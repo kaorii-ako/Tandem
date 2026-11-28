@@ -51,6 +51,8 @@ def describe(conn, r) -> tuple[str, str, str, str] | None:
     data = json.loads(r["data"])
     tid, ev = r["task_id"], r["event"]
     t = tasks.get(conn, tid) if tid else None
+    if t and not t["owner_admin"]:
+        return None  # alerts go to this machine's owner; another user's tasks are theirs alone
     name = f"“{_clip(t['title'], 80)}” ({tid[-8:]})" if t else ""
     if ev == "task_status" and t:
         st, why = data.get("status"), data.get("result") or ""

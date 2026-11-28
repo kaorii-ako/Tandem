@@ -111,14 +111,17 @@ async def run_team(ctx, task_id: str) -> str:
         sb = sandbox_mod.create(task_id, root["scope_dir"])
         ctx.conn.execute("UPDATE runs SET sandbox_ref=? WHERE id=?", (sb.ref(), rid))
         tags = [t for t in root["tags"] if t not in PLAN_ONLY_TAGS]
+        trusted_verify = root.get("owner_admin", True)  # a plan's verify runs on the host: owners only
         for i, st in enumerate(steps):
             last = i == len(steps) - 1
             children.append(tasks.get(ctx.conn, tasks.create(
                 ctx.conn, f"{st['spec']}\n\n(Step {i + 1} of {len(steps)} of: {root['title']})",
                 title=st["title"], source="team", scope_dir=root["scope_dir"], tags=tags,
-                verify=st.get("verify") or (root["verify"] if last else None), pin_local=bool(root["pin_local"]),
+                verify=(st.get("verify") if trusted_verify else None) or (root["verify"] if last else None),
+                pin_local=bool(root["pin_local"]),
                 max_level=root["max_level"], parent_id=task_id, space_id=root.get("space_id"),
-                agent_id=root.get("agent_id"), tools=root.get("tools"), actor="planner")))
+                agent_id=root.get("agent_id"), tools=root.get("tools"), owner_id=root.get("owner_id"),
+                actor="planner")))
     for child in children:
         if child["status"] == "done":
             continue
@@ -137,11 +140,13 @@ async def run_team(ctx, task_id: str) -> str:
     return "done"
 
 
-def board(conn) -> dict[str, list[dict]]:
+def board(conn, user=None) -> dict[str, list[dict]]:
+    from .auth import visible
     cols = {"queued": [], "running": [], "waiting_approval": [], "held_for_claude": [], "done": [], "failed": [],
             "cancelled": []}
-    for r in conn.execute("SELECT id, title, status, source, parent_id, tags, updated_at FROM tasks"
-                          " ORDER BY updated_at DESC LIMIT 300"):
+    where, args = ("1=1", []) if user is None else visible(user)
+    for r in conn.execute(f"SELECT id, title, status, source, parent_id, tags, updated_at FROM tasks WHERE {where}"
+                          " ORDER BY updated_at DESC LIMIT 300", args):
         cols[r["status"]].append(dict(r))
     for k in ("done", "failed", "cancelled"):
         cols[k] = cols[k][:30]

@@ -17,7 +17,7 @@ def create(conn, spec: str, *, title: str | None = None, source: str = "cli",
            max_level: str = "L2", parent_id: str | None = None,
            budget_usd: float | None = None, max_steps: int | None = None,
            space_id: str | None = None, agent_id: str | None = None, tools: list[str] | None = None,
-           actor: str = "human:cli") -> str:
+           owner_id: str | None = None, actor: str = "human:cli") -> str:
     tid = new_id()
     tags = list(tags or [])
     if CLAUDE_OK in tags and not (actor.startswith("human:") or actor == "planner"):
@@ -26,15 +26,15 @@ def create(conn, spec: str, *, title: str | None = None, source: str = "cli",
     ts = now()
     conn.execute(
         "INSERT INTO tasks (id,title,spec,inputs,source,scope_dir,tags,verify,output_schema,"
-        "pin_local,max_level,parent_id,budget_usd,max_steps,space_id,agent_id,tools,created_at,updated_at)"
-        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "pin_local,max_level,parent_id,budget_usd,max_steps,space_id,agent_id,tools,owner_id,created_at,updated_at)"
+        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (tid, title or spec.strip().splitlines()[0][:80], spec, json.dumps(inputs or []), source,
          scope, json.dumps(tags or []), verify, json.dumps(output_schema) if output_schema else None,
          int(pin_local), max_level, parent_id, budget_usd, max_steps, space_id, agent_id,
-         json.dumps(tools) if tools is not None else None, ts, ts))
+         json.dumps(tools) if tools is not None else None, owner_id, ts, ts))
     audit.log(conn, actor, "task_created", {"title": title, "source": source, "scope_dir": scope,
                                             "tags": tags or [], "pin_local": pin_local, "space": space_id,
-                                            "agent": agent_id}, task_id=tid)
+                                            "agent": agent_id, "owner": owner_id}, task_id=tid)
     return tid
 
 
@@ -47,6 +47,10 @@ def get(conn, task_id: str) -> dict | None:
     t["inputs"] = json.loads(t["inputs"])
     t["output_schema"] = json.loads(t["output_schema"]) if t["output_schema"] else None
     t["tools"] = json.loads(t["tools"]) if t.get("tools") else None
+    t["owner_admin"] = True  # the local user / system
+    if t.get("owner_id"):
+        u = row(conn, "SELECT is_admin FROM users WHERE id=?", t["owner_id"])
+        t["owner_admin"] = bool(u and u["is_admin"])
     t["space_accounts"] = None  # no space: every connected account
     if t.get("space_id"):
         s = row(conn, "SELECT accounts FROM spaces WHERE id=?", t["space_id"])

@@ -26,6 +26,15 @@ def _space_sql(space_id) -> tuple[str, list]:
 KINDS = {"episodic", "semantic", "procedural"}
 
 
+def _owner_sql(owner, where: str, args: list) -> tuple[str, list]:
+    """owner: an auth.User (whose memories to show) or None for no owner filter (single-user installs)."""
+    if owner is None:
+        return where, args
+    from ..auth import visible
+    sql, more = visible(owner)
+    return f"{where} AND {sql}", [*args, *more]
+
+
 class Memory:
     def __init__(self, conn, gw=None):
         self.conn, self.gw = conn, gw
@@ -38,7 +47,7 @@ class Memory:
 
     async def add(self, kind: str, content: str, source_type: str, source_ref: str, *, untrusted: bool,
                   private: bool = False, derived_from: list[str] = (), actor: str = "daemon",
-                  space_id: str | None = None) -> str:
+                  space_id: str | None = None, owner_id: str | None = None) -> str:
         if kind not in KINDS:
             raise ValueError(f"unknown memory kind {kind}")
         if not source_ref:
@@ -51,9 +60,9 @@ class Memory:
         with tx(self.conn):
             self.conn.execute(
                 "INSERT INTO memories (id,kind,content,source_type,source_ref,derived_from,untrusted,private,"
-                "space_id,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                "space_id,owner_id,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                 (mid, kind, content, source_type, source_ref, json.dumps(list(derived_from)), int(untrusted),
-                 int(private), space_id, now()))
+                 int(private), space_id, owner_id, now()))
             if emb is not None:
                 self._put_vec(mid, emb)
         audit.log(self.conn, actor, "memory_added", {"memory": mid, "kind": kind, "source": source_type,
@@ -70,7 +79,8 @@ class Memory:
         except Exception:  # dimension mismatch after an embed-model change: keyword search still works
             pass
 
-    async def search(self, query: str, k: int = 5, *, include_private: bool = True, space_id=ANY) -> list[dict]:
+    async def search(self, query: str, k: int = 5, *, include_private: bool = True, space_id=ANY,
+                     owner=None) -> list[dict]:
         """Hybrid retrieval: FTS5 (bm25) + sqlite-vec KNN, fused with reciprocal rank fusion."""
         ranks: dict[int, float] = {}
         tokens = re.findall(r"\w+", query.lower())[:12]
@@ -93,6 +103,7 @@ class Memory:
             return []
         q = ",".join("?" * len(ranks))
         where, args = _space_sql(space_id)
+        where, args = _owner_sql(owner, where, args)
         found = {r["rowid"]: dict(r) for r in self.conn.execute(
             f"SELECT rowid, * FROM memories WHERE rowid IN ({q}) AND superseded_by IS NULL AND strength >= 0.05{where}",
             [*ranks, *args])}
@@ -105,8 +116,8 @@ class Memory:
                               (now(), m["id"]))
         return out
 
-    def procedures(self, include_private: bool = True, space_id=ANY) -> list[str]:
-        where, args = _space_sql(space_id)
+    def procedures(self, include_private: bool = True, space_id=ANY, owner=None) -> list[str]:
+        where, args = _owner_sql(owner, *_space_sql(space_id))
         rows = self.conn.execute("SELECT content, private FROM memories WHERE kind='procedural' AND untrusted=0"
                                  f" AND superseded_by IS NULL{where} ORDER BY created_at", args).fetchall()
         return [r["content"] for r in rows if include_private or not r["private"]]

@@ -11,6 +11,7 @@ import json
 from datetime import datetime
 
 from . import audit, tasks
+from .auth import LOCAL, User, visible
 from .db import new_id, now, row, rows
 
 ALERT_EVENTS = ("failed", "held", "claude", "approval", "watchdog", "notify")
@@ -91,14 +92,22 @@ def _agent_view(r) -> dict:
     return a
 
 
-def get_space(conn, ref: str) -> dict | None:
-    r = row(conn, "SELECT * FROM spaces WHERE (id=? OR lower(name)=lower(?)) AND archived=0", ref, ref)
+def _vis(user: User | None) -> tuple[str, list]:
+    """None = no restriction (the scheduler acting for every owner)."""
+    return ("1=1", []) if user is None else visible(user)
+
+
+def get_space(conn, ref: str, user: User | None = LOCAL) -> dict | None:
+    w, a = _vis(user)
+    r = row(conn, f"SELECT * FROM spaces WHERE (id=? OR lower(name)=lower(?)) AND archived=0 AND {w}"
+                  " ORDER BY owner_id IS NULL LIMIT 1", ref, ref, *a)
     return _space_view(r) if r else None
 
 
-def list_spaces(conn) -> list[dict]:
+def list_spaces(conn, user: User | None = LOCAL) -> list[dict]:
     out = []
-    for r in rows(conn, "SELECT * FROM spaces WHERE archived=0 ORDER BY created_at"):
+    w, args = _vis(user)
+    for r in rows(conn, f"SELECT * FROM spaces WHERE archived=0 AND {w} ORDER BY created_at", *args):
         s = _space_view(r)
         s["agents"] = [_agent_view(a) for a in rows(conn, "SELECT * FROM agents WHERE space_id=? ORDER BY created_at",
                                                      s["id"])]
@@ -109,11 +118,12 @@ def list_spaces(conn) -> list[dict]:
 
 
 def create_space(conn, name: str, actor: str, *, description: str = "", scope_dir: str | None = None,
-                 alert_events: list[str] | None = None, accounts: list[str] | None = None) -> str:
+                 alert_events: list[str] | None = None, accounts: list[str] | None = None,
+                 user: User = LOCAL) -> str:
     name = name.strip()
     if not name or len(name) > 60:
         raise ValueError("a space needs a name of 1-60 characters")
-    if get_space(conn, name):
+    if row(conn, "SELECT 1 FROM spaces WHERE lower(name)=lower(?) AND owner_id IS ? AND archived=0", name, user.id):
         raise ValueError(f"there is already a space called {name}")
     _check(alert_events or [], ALERT_EVENTS, "alert event")
     _check(accounts or [], ACCOUNTS, "account")
@@ -124,15 +134,16 @@ def create_space(conn, name: str, actor: str, *, description: str = "", scope_di
             raise ValueError(f"not a folder: {scope_dir}")
         scope_dir = str(p.resolve())
     sid = new_id()
-    conn.execute("INSERT INTO spaces (id, name, description, scope_dir, alert_events, accounts, created_at)"
-                 " VALUES (?,?,?,?,?,?,?)", (sid, name, description[:500], scope_dir,
-                                             json.dumps(alert_events or []), json.dumps(accounts or []), now()))
+    conn.execute("INSERT INTO spaces (id, name, description, scope_dir, alert_events, accounts, owner_id, created_at)"
+                 " VALUES (?,?,?,?,?,?,?,?)", (sid, name, description[:500], scope_dir,
+                                               json.dumps(alert_events or []), json.dumps(accounts or []), user.id,
+                                               now()))
     audit.log(conn, actor, "space_created", {"space": sid, "name": name, "accounts": accounts or []})
     return sid
 
 
-def update_space(conn, space_id: str, actor: str, **fields) -> None:
-    s = get_space(conn, space_id)
+def update_space(conn, space_id: str, actor: str, user: User | None = LOCAL, **fields) -> None:
+    s = get_space(conn, space_id, user)
     if not s:
         raise ValueError("no such space")
     sets = {}
@@ -149,11 +160,14 @@ def update_space(conn, space_id: str, actor: str, **fields) -> None:
         audit.log(conn, actor, "space_updated", {"space": s["id"], **{k: fields[k] for k in sets}})
 
 
-def archive_space(conn, space_id: str, actor: str) -> None:
+def archive_space(conn, space_id: str, actor: str, user: User | None = LOCAL) -> None:
     """Archive, never delete: tasks, memories and the audit trail keep pointing at it."""
-    conn.execute("UPDATE spaces SET archived=1 WHERE id=?", (space_id,))
-    conn.execute("UPDATE agents SET enabled=0 WHERE space_id=?", (space_id,))
-    audit.log(conn, actor, "space_archived", {"space": space_id})
+    s = get_space(conn, space_id, user)
+    if not s:
+        raise ValueError("no such space")
+    conn.execute("UPDATE spaces SET archived=1 WHERE id=?", (s["id"],))
+    conn.execute("UPDATE agents SET enabled=0 WHERE space_id=?", (s["id"],))
+    audit.log(conn, actor, "space_archived", {"space": s["id"]})
 
 
 def _check(values, allowed, what) -> None:
@@ -162,16 +176,21 @@ def _check(values, allowed, what) -> None:
         raise ValueError(f"unknown {what}: {', '.join(bad)} (choose from {', '.join(allowed)})")
 
 
-def get_agent(conn, ref: str) -> dict | None:
-    r = row(conn, "SELECT * FROM agents WHERE id=? OR id LIKE ?", ref, "%" + ref) if len(ref) >= 6 else None
-    return _agent_view(r) if r else None
+def get_agent(conn, ref: str, user: User | None = LOCAL) -> dict | None:
+    if len(ref or "") < 6:
+        return None
+    w, a = _vis(user)
+    w = w.replace("owner_id", "s.owner_id")
+    found = rows(conn, f"SELECT a.* FROM agents a JOIN spaces s ON a.space_id=s.id WHERE (a.id=? OR a.id LIKE ?) AND {w}"
+                       " LIMIT 2", ref, "%" + ref, *a)
+    return _agent_view(found[0]) if len(found) == 1 else None
 
 
 def create_agent(conn, space_id: str, actor: str, *, template: str = "", name: str = "", instructions: str = "",
                  tools: list[str] | None = None, schedule: str | None = None, pin_local: bool | None = None,
-                 notify: bool = True) -> str:
+                 notify: bool = True, user: User | None = LOCAL) -> str:
     """From a template (fields you pass override it) or from scratch."""
-    s = get_space(conn, space_id)
+    s = get_space(conn, space_id, user)
     if not s:
         raise ValueError("no such space")
     t = TEMPLATES.get(template) if template else {}
@@ -196,14 +215,14 @@ def create_agent(conn, space_id: str, actor: str, *, template: str = "", name: s
             raise ValueError(f"{s['name']} already has an agent called {name}") from None
         raise
     if t.get("accounts"):  # a template's accounts join the space's list
-        update_space(conn, s["id"], actor, accounts=sorted(set(s["accounts"]) | set(t["accounts"])))
+        update_space(conn, s["id"], actor, user, accounts=sorted(set(s["accounts"]) | set(t["accounts"])))
     audit.log(conn, actor, "agent_created", {"agent": aid, "space": s["id"], "name": name, "template": template,
                                              "tools": tools, "schedule": schedule, "pin_local": pin})
     return aid
 
 
-def update_agent(conn, agent_id: str, actor: str, **fields) -> None:
-    a = get_agent(conn, agent_id)
+def update_agent(conn, agent_id: str, actor: str, user: User | None = LOCAL, **fields) -> None:
+    a = get_agent(conn, agent_id, user)
     if not a:
         raise ValueError("no such agent")
     sets = {}
@@ -224,24 +243,24 @@ def update_agent(conn, agent_id: str, actor: str, **fields) -> None:
         audit.log(conn, actor, "agent_updated", {"agent": a["id"], **{k: fields[k] for k in sets}})
 
 
-def delete_agent(conn, agent_id: str, actor: str) -> None:
-    a = get_agent(conn, agent_id)
+def delete_agent(conn, agent_id: str, actor: str, user: User | None = LOCAL) -> None:
+    a = get_agent(conn, agent_id, user)
     if not a:
         raise ValueError("no such agent")
     conn.execute("DELETE FROM agents WHERE id=?", (a["id"],))
     audit.log(conn, actor, "agent_deleted", {"agent": a["id"], "name": a["name"]})
 
 
-def run_agent(conn, agent_id: str, actor: str) -> str:
-    """One run = one task in the agent's space, limited to the agent's tools."""
-    a = get_agent(conn, agent_id)
+def run_agent(conn, agent_id: str, actor: str, user: User | None = LOCAL) -> str:
+    """One run = one task in the agent's space, limited to the agent's tools, owned by the space's owner."""
+    a = get_agent(conn, agent_id, user)
     if not a:
         raise ValueError("no such agent")
     s = row(conn, "SELECT * FROM spaces WHERE id=?", a["space_id"])
     spec = f"You are the {a['name']} agent in the {s['name']} space.\n\n{a['instructions']}"
     tid = tasks.create(conn, spec, title=f"{a['name']} ({s['name']})", source="agent", scope_dir=s["scope_dir"],
                        pin_local=bool(a["pin_local"]), space_id=a["space_id"], agent_id=a["id"],
-                       tools=a["tools"] or None, actor=actor)
+                       tools=a["tools"] or None, owner_id=s["owner_id"], actor=actor)
     conn.execute("UPDATE agents SET last_run_at=? WHERE id=?", (now(), a["id"]))
     return tid
 

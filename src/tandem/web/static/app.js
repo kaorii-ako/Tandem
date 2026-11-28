@@ -13,6 +13,7 @@ async function api(path, body) {
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const data = await r.json().catch(() => ({}));
+  if (r.status === 401) { location.href = "/login"; throw new Error("signed out"); }
   if (!r.ok) throw new Error(typeof data.detail === "string" ? data.detail : data.error || r.statusText);
   return data;
 }
@@ -88,15 +89,32 @@ let status = null, settings = null;
 const VIEWS = { chat: "Chat", tasks: "Tasks", spaces: "Spaces", stocks: "Stocks", models: "Models", memory: "Memory", settings: "Settings" };
 let view = "chat";
 
+// Public mode: non-admins don't see the machine's models, settings or the shared paper desk.
+const ADMIN_VIEWS = ["stocks", "models", "settings"];
+function applyUser(u) {
+  if (!u) return;
+  for (const v of ADMIN_VIEWS) $(`.nav a[data-view="${v}"]`).closest("li").hidden = !u.admin;
+  $("#scope").closest("label").hidden = !u.admin;  // folders on this machine and Claude are the admin's
+  $("#opt-review").closest("label").hidden = !u.admin;
+  let who = $("#who");
+  if (u.public && !who) {
+    who = h("div", { class: "who", id: "who" }, h("span", {}, `Signed in as ${u.name}`),
+      h("button", { type: "button", class: "linkish", onclick: async () => { await api("/api/auth/logout", {}).catch(() => {}); location.href = "/login"; } }, "Sign out"));
+    $(".side-foot").prepend(who);
+  }
+  if (!u.admin && ADMIN_VIEWS.includes(view)) location.hash = "#chat";
+}
+
 function renderStatus() {
   const s = status;
   if (!s) return;
+  applyUser(s.user);
   const need = s.approvals + s.proposals;
   const via = { account: "Anthropic account", google_cloud: "Google Cloud", vertex: "Vertex AI", api_key: "API key" }[s.claude_auth];
   $("#engine-text").textContent = `${s.local_model} on ${s.managed ? "Tandem's llama.cpp" : s.provider}` +
     (s.harness !== "builtin" ? ` via ${s.harness}` : "") + (s.claude_model ? ` · Claude via ${via}` : " · local-only");
   $("#dot").className = `dot${s.killed ? " stop" : s.daemon ? "" : " off"}`;
-  $("#spend").textContent = `$${s.spent_today.toFixed(2)} of $${s.daily_cap.toFixed(2)} Claude spend today`;
+  $("#spend").textContent = s.spent_today == null ? "" : `$${s.spent_today.toFixed(2)} of $${s.daily_cap.toFixed(2)} Claude spend today`;
   const k = $("#kill");
   k.disabled = s.killed;
   k.lastChild.textContent = s.killed ? "Halted" : "Stop all agents";
@@ -114,7 +132,7 @@ function renderStatus() {
     : [running ? `${running} working` : "Idle", s.counts.queued ? `${s.counts.queued} queued` : null,
        s.counts.held_for_claude ? `${s.counts.held_for_claude} held` : null].filter(Boolean).join(" · ");
   const act = $("#band-action");
-  act.hidden = !(s.killed || need);
+  act.hidden = !((s.killed && s.user?.admin !== false) || need);
   $("#band-action-label").textContent = s.killed ? "Resume agents" : "Review";
 }
 
@@ -148,8 +166,10 @@ addEventListener("hashchange", route);
 
 let chatSig = "", chatData = null;
 
+let whoami = null;
 async function loadChat() {
-  if (!settings) settings = await api("/api/settings").catch(() => null);
+  if (!whoami) whoami = await api("/api/auth/me").catch(() => ({ admin: true }));
+  if (!settings && (!whoami.public || whoami.admin)) settings = await api("/api/settings").catch(() => null);
   fillScopes();
   await fillSpaces();
   await refreshChat(true);

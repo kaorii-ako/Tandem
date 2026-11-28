@@ -22,7 +22,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Stre
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from .. import audit, config as config_mod
+from .. import audit, auth, config as config_mod
 from ..config import AutonomyRule, Price, home
 from ..db import now
 from ..system import detect as detect_mod
@@ -107,6 +107,10 @@ class NameIn(BaseModel):
 
 class LoginIn(BaseModel):
     kind: str  # account | google
+
+class SignInIn(BaseModel):
+    username: str
+    password: str
 
 class ChatIn(BaseModel):
     text: str
@@ -232,42 +236,153 @@ def save_profile(conn, detected: dict | None = None, probe: dict | None = None) 
                  " updated_at=excluded.updated_at", (json.dumps(det), json.dumps(probes), now()))
 
 
+# Public mode: paths only admins may use (machine setup, money, accounts, the shared paper desk, oversight).
+ADMIN_ONLY = ("/onboarding", "/dashboard", "/api/onboarding", "/api/jobs", "/api/llama", "/api/claude", "/api/harness",
+              "/api/models", "/api/settings", "/api/notify", "/api/connectors", "/api/stocks", "/api/audit",
+              "/api/proposals", "/api/kill/release")
+OPEN = {("GET", "/login"), ("POST", "/api/auth/login"), ("POST", "/api/auth/signup"), ("GET", "/api/auth/me")}
+COOKIE = "tandem_session"
+CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; "
+       "connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+
+
+def admin_only(method: str, path: str) -> bool:
+    return path.startswith(ADMIN_ONLY) or bool(re.fullmatch(r"/api/tasks/[^/]+/allow-claude", path))
+
+
 def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
     app = FastAPI(title="Tandem", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.conn, app.state.daemon = conn, daemon
     tok = token()
+    pub = config_mod.load().public  # read once: switching modes needs a restart
     allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}", "127.0.0.1", "localhost", "testserver"}
+    if pub.enabled:
+        allowed_hosts |= {h for name in pub.hosts for h in (name, f"{name}:{port}", f"{name}:443")}
+    limiter = auth.Limiter()  # per username + address: 5 failures per 15 minutes
+    ip_limiter = auth.Limiter(n=20)  # per address, across usernames: stops sweeps, spares a shared household IP
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
-        hook = request.url.path.startswith("/hooks/")  # authenticated by their own per-hook token
+        path, method = request.url.path, request.method
+        hook = path.startswith("/hooks/")  # authenticated by their own per-hook token
         if not hook and request.headers.get("host") not in allowed_hosts:
             return JSONResponse({"error": "bad host"}, status_code=403)
-        if request.method not in ("GET", "HEAD") and not request.url.path.startswith("/hooks/"):
-            if not secrets.compare_digest(request.headers.get("x-tandem-token", ""), tok):
+        writes = method not in ("GET", "HEAD") and not hook
+        if not pub.enabled:
+            request.state.user, request.state.csrf = auth.LOCAL, tok
+            if writes and not secrets.compare_digest(request.headers.get("x-tandem-token", ""), tok):
                 return JSONResponse({"error": "missing or bad X-Tandem-Token"}, status_code=403)
+        else:
+            sess = auth.session(conn, request.cookies.get(COOKIE))
+            request.state.user, request.state.csrf = sess if sess else (None, "")
+            if not sess and not (hook or path.startswith("/static/") or (method, path) in OPEN):
+                if path.startswith("/api/"):
+                    return JSONResponse({"error": "sign in first"}, status_code=401)
+                return RedirectResponse("/login", status_code=303)
+            if writes and (method, path) not in OPEN:
+                if not secrets.compare_digest(request.headers.get("x-tandem-token", ""), request.state.csrf or "-"):
+                    return JSONResponse({"error": "missing or bad X-Tandem-Token"}, status_code=403)
+            if sess and not sess[0].admin and admin_only(method, path):
+                return JSONResponse({"error": "only an admin can do that"}, status_code=403)
         resp = await call_next(request)
         resp.headers["X-Frame-Options"] = "DENY"
         resp.headers["Referrer-Policy"] = "no-referrer"
+        resp.headers["X-Content-Type-Options"] = "nosniff"
+        if pub.enabled:
+            resp.headers["Content-Security-Policy"] = CSP
+            if path.startswith("/api/"):
+                resp.headers["Cache-Control"] = "no-store"
         return resp
 
-    def page(name: str) -> HTMLResponse:
-        html = (STATIC / name).read_text().replace("{{TOKEN}}", tok)
+    def page(name: str, request: Request) -> HTMLResponse:
+        html = (STATIC / name).read_text().replace("{{TOKEN}}", request.state.csrf)
         return HTMLResponse(html, headers={"Cache-Control": "no-store"})
 
+    def me(request: Request) -> auth.User:
+        return request.state.user
+
     @app.get("/")
-    def root():
-        return RedirectResponse("/app" if config_mod.load().configured else "/onboarding")
+    def root(request: Request):
+        if not config_mod.load().configured and me(request).admin:
+            return RedirectResponse("/onboarding")
+        return RedirectResponse("/app")
 
     @app.get("/app")
-    def app_page():
-        if not config_mod.load().configured:
+    def app_page(request: Request):
+        if not config_mod.load().configured and me(request).admin:
             return RedirectResponse("/onboarding")
-        return page("app.html")
+        return page("app.html", request)
 
     @app.get("/onboarding")
-    def onboarding():
-        return page("onboarding.html")
+    def onboarding(request: Request):
+        return page("onboarding.html", request)
+
+    # ---------- accounts (public mode) ----------
+
+    @app.get("/login")
+    def login_page(request: Request):
+        if not pub.enabled or me(request):
+            return RedirectResponse("/app")
+        return HTMLResponse((STATIC / "login.html").read_text().replace("{{SIGNUP}}", "1" if pub.allow_signup else ""),
+                            headers={"Cache-Control": "no-store"})
+
+    def _signed_in(user: auth.User, request: Request) -> JSONResponse:
+        tok_, csrf = auth.create_session(conn, user, pub.session_days)
+        r = JSONResponse({"user": user.name, "admin": user.admin, "csrf": csrf})
+        r.set_cookie(COOKIE, tok_, max_age=int(pub.session_days * 86400), httponly=True, samesite="strict",
+                     secure=pub.secure_cookies, path="/")
+        return r
+
+    def _json_only(request: Request) -> None:
+        # a cross-site HTML form can't send application/json without a CORS preflight we never answer
+        if request.headers.get("content-type", "").split(";")[0].strip() != "application/json":
+            raise HTTPException(415, "send JSON")
+
+    @app.post("/api/auth/login")
+    async def sign_in(b: SignInIn, request: Request):
+        if not pub.enabled:
+            raise HTTPException(404, "accounts are off (single-user install)")
+        _json_only(request)
+        ip = request.client.host if request.client else "?"
+        key = f"{ip}|{b.username.lower()}"
+        if limiter.blocked(key) or ip_limiter.blocked(ip):
+            raise HTTPException(429, "too many attempts; wait 15 minutes")
+        user = await asyncio.to_thread(auth.authenticate, conn, b.username, b.password)
+        if not user:
+            limiter.fail(key)
+            ip_limiter.fail(ip)
+            audit.log(conn, "anonymous", "sign_in_failed", {"username": b.username[:40]})
+            raise HTTPException(401, "wrong username or password")
+        limiter.ok(key)
+        return _signed_in(user, request)
+
+    @app.post("/api/auth/signup")
+    async def sign_up(b: SignInIn, request: Request):
+        if not (pub.enabled and pub.allow_signup):
+            raise HTTPException(403, "sign-ups are off; ask an admin for an account")
+        _json_only(request)
+        host = request.client.host if request.client else "?"
+        if limiter.blocked(f"signup|{host}"):
+            raise HTTPException(429, "too many sign-ups from here; try later")
+        limiter.fail(f"signup|{host}")  # counts every sign-up, not only failures
+        try:
+            uid = await asyncio.to_thread(auth.create_user, conn, b.username, b.password, admin=False,
+                                          actor="anonymous:signup")
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        return _signed_in(auth.User(uid, b.username, False), request)
+
+    @app.post("/api/auth/logout")
+    def sign_out(request: Request):
+        auth.end_session(conn, request.cookies.get(COOKIE))
+        r = JSONResponse({"signed_out": True})
+        r.delete_cookie(COOKIE, path="/")
+        return r
+
+    @app.get("/api/auth/me")
+    def who(request: Request):
+        u = me(request)
+        return {"public": pub.enabled, "user": u.name if u else None, "admin": bool(u and u.admin)}
 
     # ---------- onboarding API ----------
 
@@ -498,7 +613,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
     # ---------- the app: chat, models, memory, settings ----------
 
 
-    def _task_view(tid: str) -> dict:
+    def _task_view(tid: str, admin: bool = True) -> dict:
         t = tasks.get(conn, tid)
         if not t:
             return {}
@@ -514,7 +629,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         apps = [dict(a) for a in conn.execute("SELECT id, tool, args, tainted, rationale FROM approvals a WHERE status='pending'"
                                               " AND run_id IN (SELECT id FROM runs WHERE task_id=?)", (tid,))]
         cfg = app.state.daemon.cfg if app.state.daemon else config_mod.load()
-        asks = (t["status"] == "held_for_claude" and cfg.claude.ask_first and not t["pin_local"]
+        asks = (admin and t["status"] == "held_for_claude" and cfg.claude.ask_first and not t["pin_local"]
                 and "claude_ok" not in t["tags"])
         return {"id": tid, "status": t["status"], "title": t["title"], "result": (t["result"] or "")[:6000],
                 "can_allow_claude": asks,
@@ -524,23 +639,33 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
                 "steps": {r["status"]: r["n"] for r in kids}, "updated_at": t["updated_at"]}
 
     @app.get("/api/chat")
-    def chat_list(limit: int = 80):
-        msgs = [dict(r) for r in conn.execute("SELECT * FROM chat ORDER BY id DESC LIMIT ?", (min(limit, 500),))][::-1]
-        return {"messages": msgs, "tasks": {m["task_id"]: _task_view(m["task_id"]) for m in msgs if m["task_id"]},
-                "proposals": proposals_mod.pending(conn), "status": status()}
+    def chat_list(request: Request, limit: int = 80):
+        u = me(request)
+        w, a = auth.visible(u)
+        msgs = [dict(r) for r in conn.execute(f"SELECT * FROM chat WHERE {w} ORDER BY id DESC LIMIT ?",
+                                              (*a, min(limit, 500)))][::-1]
+        return {"messages": msgs, "tasks": {m["task_id"]: _task_view(m["task_id"], u.admin) for m in msgs if m["task_id"]},
+                "proposals": proposals_mod.pending(conn) if u.admin else [], "status": status(request)}
+
+    def _check_scope(u: auth.User, scope: str | None) -> None:
+        if scope and not u.admin:
+            raise HTTPException(403, "only an admin can point tasks at folders on this machine")
+        if scope and not Path(scope).expanduser().is_dir():
+            raise HTTPException(400, f"not a folder: {scope}")
 
     @app.post("/api/chat")
-    def chat_send(b: ChatIn):
+    def chat_send(b: ChatIn, request: Request):
+        u = me(request)
         text = b.text.strip()
         if not text:
             raise HTTPException(400, "say something")
-        if b.scope and not Path(b.scope).expanduser().is_dir():
-            raise HTTPException(400, f"not a folder: {b.scope}")
-        space = spaces_mod.get_space(conn, b.space) if b.space else None
+        _check_scope(u, b.scope)
+        space = spaces_mod.get_space(conn, b.space, u) if b.space else None
         if b.space and not space:
             raise HTTPException(400, "no such space")
+        w, a = auth.visible(u, "c.owner_id")
         prev = conn.execute("SELECT c.text, t.result FROM chat c LEFT JOIN tasks t ON c.task_id=t.id"
-                            " WHERE c.role='user' ORDER BY c.id DESC LIMIT 4").fetchall()[::-1]
+                            f" WHERE c.role='user' AND {w} ORDER BY c.id DESC LIMIT 4", a).fetchall()[::-1]
         spec = text
         if prev:  # the user's own earlier words are instructions; earlier *answers* are only data
             spec = ("Earlier in this conversation the user asked:\n" + "\n".join(f"- {p['text'][:300]}" for p in prev)
@@ -550,9 +675,9 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         tid = tasks.create(conn, spec, title=text.splitlines()[0][:80], source="chat",
                            scope_dir=b.scope or (space["scope_dir"] if space else None), tags=tags,
                            pin_local=b.pin_local, inputs=inputs, space_id=space["id"] if space else None,
-                           actor="human:ui")
-        cid = conn.execute("INSERT INTO chat (role, text, task_id, created_at) VALUES ('user', ?, ?, ?)",
-                           (text, tid, now())).lastrowid
+                           owner_id=u.id, actor=f"human:{u.name if u.id else 'ui'}")
+        cid = conn.execute("INSERT INTO chat (role, text, task_id, owner_id, created_at) VALUES ('user', ?, ?, ?, ?)",
+                           (text, tid, u.id, now())).lastrowid
         if app.state.daemon:
             app.state.daemon.poke()
         return {"id": cid, "task_id": tid}
@@ -626,34 +751,38 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
 
 
     @app.get("/api/memory")
-    async def memory_search(q: str = "", limit: int = 30, space: str = ""):
+    async def memory_search(request: Request, q: str = "", limit: int = 30, space: str = ""):
         from ..memory.store import ANY, Memory
-        sp = spaces_mod.get_space(conn, space) if space else None
+        u = me(request)
+        sp = spaces_mod.get_space(conn, space, u) if space else None
         if space and not sp:
             raise HTTPException(404, "no such space")
         if q.strip():
             mem = app.state.daemon.memory if app.state.daemon else Memory(conn, None)
-            items = await mem.search(q, k=min(limit, 50), space_id=sp["id"] if sp else ANY)
+            items = await mem.search(q, k=min(limit, 50), space_id=sp["id"] if sp else ANY, owner=u)
         else:
-            where, args = ("", []) if not sp else (" AND space_id = ?", [sp["id"]])
+            w, a = auth.visible(u)
+            where, args = (f" AND {w}", a) if not sp else (f" AND space_id = ? AND {w}", [sp["id"], *a])
             items = [dict(r) for r in conn.execute("SELECT * FROM memories WHERE superseded_by IS NULL" + where +
                                                    " ORDER BY created_at DESC LIMIT ?", (*args, min(limit, 100)))]
-        names = {s["id"]: s["name"] for s in spaces_mod.list_spaces(conn)}
+        names = {s["id"]: s["name"] for s in spaces_mod.list_spaces(conn, u)}
         return [{**{k: m[k] for k in ("id", "kind", "content", "source_type", "source_ref", "untrusted", "private",
                                       "strength", "created_at")}, "space": names.get(m.get("space_id"))}
                 for m in items]
 
     @app.post("/api/memory")
-    async def memory_add(b: MemIn):
+    async def memory_add(b: MemIn, request: Request):
         from ..memory.store import Memory
+        u = me(request)
         if not b.content.strip():
             raise HTTPException(400, "nothing to remember")
-        sp = spaces_mod.get_space(conn, b.space) if b.space else None
+        sp = spaces_mod.get_space(conn, b.space, u) if b.space else None
         if b.space and not sp:
             raise HTTPException(400, "no such space")
         mem = app.state.daemon.memory if app.state.daemon else Memory(conn, None)
         mid = await mem.add("procedural" if b.procedural else "semantic", b.content.strip(), "user", "app",
-                            untrusted=False, private=b.private, actor="human:ui", space_id=sp["id"] if sp else None)
+                            untrusted=False, private=b.private, actor="human:ui", space_id=sp["id"] if sp else None,
+                            owner_id=u.id)
         return {"id": mid}
 
 
@@ -732,21 +861,21 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
 
     # ---------- spaces and agents ----------
 
-    def _space(sid):
-        s = spaces_mod.get_space(conn, sid)
+    def _space(sid, request):
+        s = spaces_mod.get_space(conn, sid, me(request))
         if not s:
             raise HTTPException(404, "no such space")
         return s
 
-    def _agent(aid):
-        a = spaces_mod.get_agent(conn, aid)
+    def _agent(aid, request):
+        a = spaces_mod.get_agent(conn, aid, me(request))
         if not a:
             raise HTTPException(404, "no such agent")
         return a
 
     @app.get("/api/spaces")
-    def spaces_list():
-        out = spaces_mod.list_spaces(conn)
+    def spaces_list(request: Request):
+        out = spaces_mod.list_spaces(conn, me(request))
         for s in out:
             s["recent"] = [dict(r) for r in conn.execute(
                 "SELECT id, title, status, agent_id, updated_at FROM tasks WHERE space_id=? AND parent_id IS NULL"
@@ -755,55 +884,62 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
                 "accounts": list(spaces_mod.ACCOUNTS)}
 
     @app.post("/api/spaces")
-    def spaces_create(b: SpaceIn):
+    def spaces_create(b: SpaceIn, request: Request):
+        u = me(request)
+        _check_scope(u, b.scope)
+        if b.accounts and not u.admin:
+            raise HTTPException(403, "connected accounts belong to the admin")
         try:
             return {"id": spaces_mod.create_space(conn, b.name, "human:ui", description=b.description,
                                                   scope_dir=b.scope or None, alert_events=b.alert_events,
-                                                  accounts=b.accounts)}
+                                                  accounts=b.accounts, user=u)}
         except ValueError as e:
             raise HTTPException(400, str(e))
 
     @app.post("/api/spaces/{sid}")
-    def spaces_update(sid: str, b: SpaceUpdate):
-        _space(sid)
+    def spaces_update(sid: str, b: SpaceUpdate, request: Request):
+        u = me(request)
+        s = _space(sid, request)
+        if b.accounts and not u.admin:
+            raise HTTPException(403, "connected accounts belong to the admin")
         try:
-            spaces_mod.update_space(conn, sid, "human:ui", **b.model_dump())
+            spaces_mod.update_space(conn, s["id"], "human:ui", u, **b.model_dump())
         except ValueError as e:
             raise HTTPException(400, str(e))
-        return _space(sid)
+        return _space(s["id"], request)
 
     @app.post("/api/spaces/{sid}/archive")
-    def spaces_archive(sid: str):
-        spaces_mod.archive_space(conn, _space(sid)["id"], "human:ui")
+    def spaces_archive(sid: str, request: Request):
+        spaces_mod.archive_space(conn, _space(sid, request)["id"], "human:ui", me(request))
         return {"archived": True}
 
     @app.post("/api/spaces/{sid}/agents")
-    def agents_create(sid: str, b: AgentIn):
-        _space(sid)
+    def agents_create(sid: str, b: AgentIn, request: Request):
+        s = _space(sid, request)
         try:
-            return {"id": spaces_mod.create_agent(conn, sid, "human:ui", **b.model_dump())}
+            return {"id": spaces_mod.create_agent(conn, s["id"], "human:ui", user=me(request), **b.model_dump())}
         except ValueError as e:
             raise HTTPException(400, str(e))
 
     @app.post("/api/agents/{aid}")
-    def agents_update(aid: str, b: AgentUpdate):
-        a = _agent(aid)
+    def agents_update(aid: str, b: AgentUpdate, request: Request):
+        a = _agent(aid, request)
         try:
-            spaces_mod.update_agent(conn, a["id"], "human:ui", **b.model_dump())
+            spaces_mod.update_agent(conn, a["id"], "human:ui", me(request), **b.model_dump())
         except ValueError as e:
             raise HTTPException(400, str(e))
-        return _agent(a["id"])
+        return _agent(a["id"], request)
 
     @app.post("/api/agents/{aid}/run")
-    def agents_run(aid: str):
-        tid = spaces_mod.run_agent(conn, _agent(aid)["id"], "human:ui")
+    def agents_run(aid: str, request: Request):
+        tid = spaces_mod.run_agent(conn, _agent(aid, request)["id"], "human:ui", me(request))
         if app.state.daemon:
             app.state.daemon.poke()
         return {"task": tid}
 
     @app.post("/api/agents/{aid}/delete")
-    def agents_delete(aid: str):
-        spaces_mod.delete_agent(conn, _agent(aid)["id"], "human:ui")
+    def agents_delete(aid: str, request: Request):
+        spaces_mod.delete_agent(conn, _agent(aid, request)["id"], "human:ui", me(request))
         return {"deleted": True}
 
     # ---------- stocks (paper trading only) ----------
@@ -866,27 +1002,35 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         return {"reset": True}
 
     @app.get("/api/status")
-    def status():
+    def status(request: Request):
+        u = me(request)
         cfg = app.state.daemon.cfg if app.state.daemon else config_mod.load()
-        counts = dict(conn.execute("SELECT status, COUNT(*) FROM tasks WHERE parent_id IS NULL GROUP BY status").fetchall())
+        w, a = auth.visible(u)
+        counts = dict(conn.execute(f"SELECT status, COUNT(*) FROM tasks WHERE parent_id IS NULL AND {w}"
+                                   " GROUP BY status", a).fetchall())
         return {"daemon": bool(app.state.daemon), "killed": killswitch.engaged(),
                 "running": len(app.state.daemon.running) if app.state.daemon else 0,
                 "local_model": cfg.local.model, "claude_model": cfg.claude.worker or None,
                 "provider": cfg.local.provider, "managed": cfg.local.managed, "harness": cfg.harness.local,
                 "claude_auth": cfg.claude.auth,
-                "spent_today": round(cost.spent_today(conn), 4), "daily_cap": cfg.budget.daily_usd,
-                "counts": counts, "approvals": len(approvals_mod.pending(conn)),
-                "proposals": len(proposals_mod.pending(conn)), "proactive": cfg.proactive.enabled}
+                "spent_today": round(cost.spent_today(conn), 4) if u.admin else None, "daily_cap": cfg.budget.daily_usd,
+                "counts": counts, "approvals": len(approvals_mod.pending(conn, u)),
+                "proposals": len(proposals_mod.pending(conn)) if u.admin else 0, "proactive": cfg.proactive.enabled,
+                "user": {"name": u.name, "admin": u.admin, "public": pub.enabled}}
 
     @app.get("/api/board")
-    def board():
-        return board_fn(conn)
+    def board(request: Request):
+        return board_fn(conn, me(request))
+
+    def _task(request: Request, task_id: str) -> dict:
+        t = tasks.get(conn, task_id)
+        if not t or not auth.can_see(me(request), t["owner_id"]):
+            raise HTTPException(404, "no such task")
+        return t
 
     @app.get("/api/tasks/{task_id}")
-    def task_detail(task_id: str):
-        t = tasks.get(conn, task_id)
-        if not t:
-            raise HTTPException(404, "no such task")
+    def task_detail(task_id: str, request: Request):
+        t = _task(request, task_id)
         runs = [dict(r) for r in conn.execute(
             "SELECT id, attempt, provider, model, role, route_reason, status, fail_signal, fail_detail, tainted, steps,"
             " cost_usd, diff, sandbox_ref IS NOT NULL AS has_sandbox, started_at, ended_at FROM runs WHERE task_id=?"
@@ -895,18 +1039,24 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
                                               (task_id,))]
         cfg = app.state.daemon.cfg if app.state.daemon else config_mod.load()
         held = [t] + [tasks.get(conn, k["id"]) for k in kids if k["status"] == "held_for_claude"]
-        asks = (cfg.claude.ask_first and not t["pin_local"] and t["status"] == "held_for_claude"
+        asks = (me(request).admin and cfg.claude.ask_first and not t["pin_local"] and t["status"] == "held_for_claude"
                 and any("claude_ok" not in x["tags"] for x in held))
         return {"task": t, "runs": runs, "children": kids, "can_allow_claude": asks}
 
     @app.post("/api/tasks")
-    def new_task(b: TaskIn):
+    def new_task(b: TaskIn, request: Request):
+        u = me(request)
         if not b.spec.strip():
             raise HTTPException(400, "describe the task")
-        if b.scope and not Path(b.scope).expanduser().is_dir():
-            raise HTTPException(400, f"not a folder: {b.scope}")
-        tid = tasks.create(conn, b.spec, scope_dir=b.scope or None, tags=b.tags + (["team"] if b.team else []),
-                           verify=b.verify or None, pin_local=b.pin_local, source="ui", actor="human:ui")
+        _check_scope(u, b.scope)
+        if b.verify and not u.admin:
+            raise HTTPException(403, "only an admin can set a verify command (it runs on this machine)")
+        tags = b.tags + (["team"] if b.team else [])
+        if not u.admin:
+            tags = [t for t in tags if t != "claude_ok"]  # spending Claude is an admin decision
+        tid = tasks.create(conn, b.spec, scope_dir=b.scope or None, tags=tags, owner_id=u.id,
+                           verify=b.verify or None, pin_local=b.pin_local, source="ui",
+                           actor=f"human:{u.name if u.id else 'ui'}")
         if app.state.daemon:
             app.state.daemon.poke()
         return {"id": tid}
@@ -919,7 +1069,8 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         return r
 
     @app.post("/api/tasks/{task_id}/apply")
-    def apply_diff(task_id: str):
+    def apply_diff(task_id: str, request: Request):
+        _task(request, task_id)
         r = _sandboxed_run(task_id)
         try:
             sandbox_mod.apply(sandbox_mod.Sandbox.from_ref(r["sandbox_ref"]), r["diff"] or "")
@@ -929,16 +1080,16 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         return {"applied": True}
 
     @app.post("/api/tasks/{task_id}/discard")
-    def discard(task_id: str):
+    def discard(task_id: str, request: Request):
+        _task(request, task_id)
         r = _sandboxed_run(task_id)
         sandbox_mod.Sandbox.from_ref(r["sandbox_ref"]).remove()
         audit.log(conn, "human:ui", "sandbox_discarded", {}, task_id=task_id)
         return {"discarded": True}
 
     @app.post("/api/tasks/{task_id}/allow-claude")
-    def allow_claude(task_id: str):
-        if not tasks.get(conn, task_id):
-            raise HTTPException(404, "no such task")
+    def allow_claude(task_id: str, request: Request):
+        _task(request, task_id)
         try:
             requeued = tasks.allow_claude(conn, task_id, "human:ui")
         except ValueError as e:
@@ -948,13 +1099,18 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         return {"allowed": True, "requeued": requeued}
 
     @app.get("/api/approvals")
-    def list_approvals():
-        return approvals_mod.pending(conn)
+    def list_approvals(request: Request):
+        return approvals_mod.pending(conn, me(request))
 
     @app.post("/api/approvals/{aid}")
-    def decide(aid: str, b: DecideIn):
+    def decide(aid: str, b: DecideIn, request: Request):
+        u = me(request)
+        r = conn.execute("SELECT t.owner_id FROM approvals a JOIN runs r ON a.run_id=r.id JOIN tasks t ON r.task_id=t.id"
+                         " WHERE a.id=?", (aid,)).fetchone()
+        if not r or not auth.can_see(u, r["owner_id"]):
+            raise HTTPException(404, "no such approval")
         try:
-            return {"status": approvals_mod.decide(conn, aid, b.approve, "human:ui", b.note)}
+            return {"status": approvals_mod.decide(conn, aid, b.approve, f"human:{u.name if u.id else 'ui'}", b.note)}
         except ValueError as e:
             raise HTTPException(409, str(e))
 
@@ -976,7 +1132,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
             raise HTTPException(409, str(e))
 
     @app.post("/api/kill")
-    def kill():
+    def kill(request: Request):  # anyone signed in may stop everything; only an admin can resume
         if app.state.daemon:
             took = app.state.daemon.kill("dashboard", actor="human:ui")
         else:

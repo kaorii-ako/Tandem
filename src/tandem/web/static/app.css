@@ -608,3 +608,15 @@ pre.diff .hunk { color: var(--ink-3); }
   .agents .row { grid-template-columns: 1fr auto; }
   .agents .row .act { grid-column: 1 / -1; justify-content: start; }
 }
+
+/* sign in (public mode) */
+.signin { max-width: 420px; margin: 0 auto; padding: clamp(32px, 10vh, 96px) 16px 48px; display: grid; gap: 18px; }
+.signin .brand { display: flex; align-items: center; gap: 10px; color: var(--ink); text-decoration: none; font-weight: 800; font-size: 1.125rem; }
+.signin .brand .mark { width: 28px; height: 28px; }
+.signin h1 { margin: 8px 0 0; font-size: 2rem; letter-spacing: -0.02em; }
+.signin form { display: grid; gap: 16px; }
+.signin input[type="password"] { font: 500 1rem/1.2 var(--font); color: var(--ink); background: var(--ground);
+  border: 1px solid var(--rule); border-radius: var(--radius); padding: 12px 14px; min-height: 48px; width: 100%; }
+.signin .btn { justify-self: start; }
+.linkish { background: none; border: 0; padding: 0; font: inherit; color: var(--sign); cursor: pointer; text-decoration: underline; }
+.side-foot .who { display: flex; justify-content: space-between; align-items: center; gap: 8px; color: var(--ink-2); font-size: 0.875rem; }

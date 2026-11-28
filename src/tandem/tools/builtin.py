@@ -182,8 +182,9 @@ async def memory_search(env: Env, a: dict) -> str:
     mem = env.extra.get("memory")
     if not mem:
         return "memory is not enabled"
+    from ..auth import owner_of
     items = await mem.search(a["query"], k=5, include_private=env.extra.get("provider") != "claude",
-                             space_id=env.task.get("space_id"))
+                             space_id=env.task.get("space_id"), owner=owner_of(env.task))
     if any(m["private"] for m in items) and not env.task.get("pin_local"):
         tasks.pin(env.conn, env.task["id"], "read a private memory")  # sticky: never escalates now
         env.task["pin_local"] = 1
@@ -198,7 +199,7 @@ async def memory_note(env: Env, a: dict) -> str:
         return "memory is not enabled"
     mid = await mem.add("semantic", a["content"], "run", env.run_id, untrusted=env.tainted,
                         private=bool(env.task.get("pin_local")), actor=f"agent:{env.run_id}",
-                        space_id=env.task.get("space_id"))
+                        space_id=env.task.get("space_id"), owner_id=env.task.get("owner_id"))
     return f"noted ({'untrusted' if env.tainted else 'trusted'} memory {mid[-8:]})"
 
 

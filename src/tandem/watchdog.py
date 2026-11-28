@@ -105,7 +105,9 @@ class Watchdog:
 
         cutoff = (datetime.now(timezone.utc) - timedelta(minutes=w.stuck_minutes)).isoformat(timespec="milliseconds")
         for r in conn.execute(
-                "SELECT t.id, t.title, COALESCE(MAX(m.created_at), r.started_at) AS last FROM tasks t"
+                "SELECT t.id, CASE WHEN t.owner_id IS NULL OR t.owner_id IN (SELECT id FROM users WHERE is_admin=1)"
+                " THEN t.title ELSE 'another user''s task' END AS title,"
+                " COALESCE(MAX(m.created_at), r.started_at) AS last FROM tasks t"
                 " JOIN runs r ON r.task_id=t.id AND r.status='running' LEFT JOIN messages m ON m.run_id=r.id"
                 " WHERE t.status='running' GROUP BY t.id HAVING last < ?", (cutoff,)):
             out[f"stuck:{r['id']}"] = {"check": "stuck task", "message":

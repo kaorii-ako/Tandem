@@ -63,7 +63,8 @@ class Proposer:
         conn, cfg = self.d.conn, self.d.cfg
         folders = "\n".join(f"- {r.path} ({r.level})" for r in cfg.autonomy if r.level in ("L0", "L1")) or "- (none)"
         recent = rows(conn, "SELECT content FROM memories WHERE kind='episodic' AND superseded_by IS NULL"
-                            " AND private=0 ORDER BY created_at DESC LIMIT 10")
+                            " AND private=0 AND (owner_id IS NULL OR owner_id IN (SELECT id FROM users WHERE is_admin=1))"
+                            " ORDER BY created_at DESC LIMIT 10")
         fb = rows(conn, "SELECT title, status, feedback FROM proposals WHERE status IN ('accepted','rejected')"
                         " ORDER BY decided_at DESC LIMIT 15")
         return (f"Folders you may suggest work in:\n{folders}\n\n"
