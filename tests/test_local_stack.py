@@ -138,3 +138,16 @@ def test_host_harness_needs_approval_and_falls_back_when_declined(tmp_path, monk
     a = conn.execute("SELECT * FROM approvals").fetchone()
     assert a["tool"] == "harness_opencode" and a["status"] == "expired"  # nobody approved: it never ran
     assert len(clients["local"].calls) == 1  # Tandem's own loop took over
+
+
+def test_sysfs_finds_amd_gpu_and_skips_igpu(tmp_path, monkeypatch):
+    from tandem.system import detect
+    for card, vram in (("card0", 536870912), ("card1", 17163091968)):
+        d = tmp_path / card / "device"
+        d.mkdir(parents=True)
+        (d / "vendor").write_text("0x1002\n")
+        (d / "mem_info_vram_total").write_text(str(vram))
+        (d / "mem_info_vram_used").write_text("0")
+    monkeypatch.setattr(detect, "_run", lambda *a, **k: "")
+    gpus = detect._sysfs_gpus(tmp_path)
+    assert [(g["vendor"], g["vram_gb"]) for g in gpus] == [("amd", 16.0)]

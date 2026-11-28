@@ -80,10 +80,33 @@ def _gpus(mem_total_gb: float | None) -> list[dict]:
         for i, size in enumerate(sizes):
             gpus.append({"vendor": "amd", "name": names[i].strip() if i < len(names) else "AMD GPU",
                          "vram_gb": round(int(size) / 1073741824, 1), "used_gb": None, "driver": "", "unified": False})
+    if not gpus and platform.system() == "Linux":
+        gpus = _sysfs_gpus()
     if not gpus and platform.system() == "Darwin" and platform.machine() == "arm64":
         chip = _run("sysctl", "-n", "machdep.cpu.brand_string").strip() or "Apple Silicon"
         gpus.append({"vendor": "apple", "name": chip, "vram_gb": mem_total_gb, "used_gb": None,
                      "driver": "Metal", "unified": True})
+    return gpus
+
+
+def _sysfs_gpus(drm: Path = Path("/sys/class/drm")) -> list[dict]:
+    """AMD/Intel cards via the kernel driver (no rocm-smi needed). Skips iGPUs' small carve-outs."""
+    vendors = {"0x1002": "amd", "0x8086": "intel"}
+    gpus = []
+    for dev in sorted(drm.glob("card[0-9]*/device")):
+        try:
+            vendor = vendors.get((dev / "vendor").read_text().strip())
+            total = int((dev / "mem_info_vram_total").read_text())
+            used = int((dev / "mem_info_vram_used").read_text())
+        except (OSError, ValueError):
+            continue
+        if not vendor or total < 2 * 1073741824:
+            continue
+        slot = dev.resolve().name
+        m = re.findall(r'"([^"]*)"', _run("lspci", "-mm", "-s", slot))
+        name = m[2] if len(m) > 2 else f"{vendor.upper()} GPU"
+        gpus.append({"vendor": vendor, "name": name, "vram_gb": round(total / 1073741824, 1),
+                     "used_gb": round(used / 1073741824, 1), "driver": "", "unified": False})
     return gpus
 
 
