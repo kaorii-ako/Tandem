@@ -1,0 +1,86 @@
+"""Settings the app can edit: alert and account config (names only), the encrypted secret store, stock rules."""
+import asyncio
+import os
+
+import pytest
+from fastapi.testclient import TestClient
+
+from evals.harness import make_cfg
+from tandem import config, db, sandbox, vault
+from tandem.web.app import create_app, token
+
+
+@pytest.fixture
+def c(tmp_path):
+    config.save(make_cfg(tmp_path, {}))
+    cl = TestClient(create_app(db.connect(embed_dim=4)))
+    cl.headers["X-Tandem-Token"] = token()
+    return cl
+
+
+def test_alert_settings(c):
+    r = c.post("/api/settings/notify", json={"telegram_chat_id": "123456", "events": ["approval", "claude"]})
+    assert r.status_code == 200 and r.json()["telegram_chat_id"] == "123456"
+    assert config.load().notify.events == ["approval", "claude"]
+    for bad in [{"telegram_chat_id": "@me"}, {"ntfy_server": "http://ntfy.sh"}, {"discord_token_env": "lower-case"},
+                {"events": ["everything"]}, {"surprise": 1}]:
+        assert c.post("/api/settings/notify", json=bad).status_code == 400, bad
+    s = c.get("/api/settings").json()
+    assert s["notify"]["telegram_token_env"] == "TANDEM_TELEGRAM_BOT_TOKEN"  # sensible default names
+    assert s["env"]["TANDEM_TELEGRAM_BOT_TOKEN"] == {"set": False, "stored": False}
+
+
+def test_account_settings(c):
+    ok = {"github_repos": ["kaorii-ako/tandem"], "linear_team": "KAO",
+          "google_client_id": "123-abc.apps.googleusercontent.com"}
+    assert c.post("/api/settings/connectors", json=ok).json()["linear_team"] == "KAO"
+    for bad in [{"github_repos": ["not a repo"]}, {"google_client_id": "nope"}, {"linear_team": "kao team"}]:
+        assert c.post("/api/settings/connectors", json=bad).status_code == 400, bad
+
+
+def test_stock_rules(c):
+    r = c.post("/api/stocks/rules", json={"risk_pct": 0.5, "allow_shorts": True, "enabled": True})
+    assert r.status_code == 200 and config.load().stocks.risk_pct == 0.5 and config.load().stocks.allow_shorts
+    assert config.load().stocks.enabled is False  # turned on only by its own switch
+    for bad in [{"risk_pct": 5}, {"daily_after": "25:00"}, {"benchmark": "bad symbol"}]:
+        assert c.post("/api/stocks/rules", json=bad).status_code == 400, bad
+
+
+def test_secrets_are_encrypted_loaded_and_never_shown(c, monkeypatch):
+    monkeypatch.delenv("TANDEM_TELEGRAM_BOT_TOKEN", raising=False)
+    r = c.post("/api/settings/secrets", json={"name": "TANDEM_TELEGRAM_BOT_TOKEN", "value": "123:abc-secret"})
+    assert r.json()["TANDEM_TELEGRAM_BOT_TOKEN"] == {"set": True, "stored": True} and "abc-secret" not in r.text
+    raw = (config.home() / "secrets.json").read_text()
+    assert "abc-secret" not in raw and oct((config.home() / "secrets.json").stat().st_mode & 0o777) == "0o600"
+    assert os.environ["TANDEM_TELEGRAM_BOT_TOKEN"] == "123:abc-secret"  # usable without a restart
+    del os.environ["TANDEM_TELEGRAM_BOT_TOKEN"]
+    assert vault.load_into_env() == ["TANDEM_TELEGRAM_BOT_TOKEN"]  # what `tandem up` does at start
+    assert c.post("/api/settings/secrets", json={"name": "bad name", "value": "x"}).status_code == 400
+    assert c.post("/api/settings/secrets", json={"name": "TANDEM_TELEGRAM_BOT_TOKEN"}).json()[
+        "TANDEM_TELEGRAM_BOT_TOKEN"] == {"set": False, "stored": False}
+    audit = c.get("/api/audit?n=10").json()["entries"]
+    assert any(e["event"] == "secret_saved" for e in audit) and not any("abc-secret" in e["data"] for e in audit)
+
+
+def test_host_commands_never_see_tokens(tmp_path, monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "ghp_leak")
+    monkeypatch.setenv("MY_SERVICE_PASSWORD", "hunter2")
+    monkeypatch.setenv("HARMLESS", "yes")
+    vault.set_secret("CUSTOM_STORED", "stored-value")
+    code, out = asyncio.run(sandbox.run_cmd(["sh", "-c", "env"], tmp_path, timeout=10))
+    assert code == 0 and "HARMLESS=yes" in out
+    for leak in ("ghp_leak", "hunter2", "stored-value"):
+        assert leak not in out
+
+
+def test_secret_cli(tmp_path, monkeypatch, capsys):
+    import io
+    from tandem import cli
+    config.save(make_cfg(tmp_path, {}))
+    monkeypatch.setattr("sys.stdin", io.StringIO("ntfy-topic-long-random\n"))
+    assert cli.main(["secret", "set", "TANDEM_NTFY_TOPIC", "--stdin"]) == 0
+    assert cli.main(["secret", "list"]) == 0
+    assert "TANDEM_NTFY_TOPIC" in capsys.readouterr().out
+    assert cli.main(["secret", "delete", "TANDEM_NTFY_TOPIC"]) == 0
+    monkeypatch.setattr("sys.stdin", io.StringIO("x\n"))
+    assert cli.main(["secret", "set", "lowercase", "--stdin"]) == 1

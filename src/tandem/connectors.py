@@ -448,6 +448,27 @@ async def notion_create_page(env: Env, a: dict) -> str:
 
 # ---------- Composio (everything else) ----------
 
+async def composio_search_tools(env: Env, a: dict) -> str:
+    """Find Composio tool slugs and their arguments (reading the catalogue sends nothing anywhere)."""
+    key = _env(env.cfg.connectors.composio_api_key_env, "Composio")
+    params = {"query": a["query"], "limit": min(int(a.get("limit") or 8), 20)}
+    if a.get("toolkit"):
+        params["toolkit_slug"] = a["toolkit"].strip().lower()
+    async with _client() as c:
+        r = await c.get("https://backend.composio.dev/api/v3/tools", headers={"x-api-key": key}, params=params)
+        _check(r, "Composio")
+    out = []
+    for t in r.json().get("items", []):
+        args = t.get("input_parameters") or {}
+        props = args.get("properties", args) if isinstance(args, dict) else {}
+        req = set(args.get("required", [])) if isinstance(args, dict) else set()
+        shown = ", ".join(f"{k}{'*' if k in req or (isinstance(v, dict) and v.get('required')) else ''}"
+                          for k, v in list(props.items())[:12] if isinstance(props, dict))
+        out.append(f"{t.get('slug')} ({(t.get('toolkit') or {}).get('slug', '?')}): {_clip(t.get('description'), 200)}"
+                   + (f"\n    arguments: {shown}" if shown else ""))
+    return "\n".join(out) or "no matching Composio tools"
+
+
 async def composio_execute(env: Env, a: dict) -> str:
     c_ = env.cfg.connectors
     key = _env(c_.composio_api_key_env, "Composio")
@@ -504,6 +525,8 @@ def connector_tools(cfg) -> list[Tool]:
           "read", notion_search),
         t("notion_create_page", "notion", "Create a Notion page under a parent page.",
           _o({"parent_page_id": S, "title": S, "content": S}, ["parent_page_id", "title"]), "external", notion_create_page),
+        t("composio_search_tools", "composio", "Find Composio tools (slug, arguments; * = required) by what they do.",
+          _o({"query": S, "toolkit": S, "limit": I}, ["query"]), "read", composio_search_tools),
         t("composio_execute", "composio", "Run any Composio tool by slug (e.g. SLACK_SEND_MESSAGE) with its arguments.",
           _o({"tool": S, "arguments": {"type": "object"}}, ["tool"]), "external", composio_execute, timeout=120),
     ]

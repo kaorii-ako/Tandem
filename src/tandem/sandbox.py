@@ -126,8 +126,10 @@ def apply(sb: Sandbox, diff: str) -> None:
 
 async def run_cmd(argv: list[str], cwd: Path, timeout: float, max_chars: int = 20000) -> tuple[int, str]:
     """Run a command; kill it on timeout or cancellation (kill switch)."""
+    from .vault import scrubbed_env  # host commands never see Tandem's tokens or API keys
     proc = await asyncio.create_subprocess_exec(*argv, cwd=cwd, stdout=asyncio.subprocess.PIPE,
-                                                stderr=asyncio.subprocess.STDOUT, start_new_session=True)
+                                                stderr=asyncio.subprocess.STDOUT, start_new_session=True,
+                                                env=scrubbed_env())
     try:
         out, _ = await asyncio.wait_for(proc.communicate(), timeout)
     except (asyncio.TimeoutError, asyncio.CancelledError) as e:

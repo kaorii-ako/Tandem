@@ -116,7 +116,11 @@ def daily_from_bars(conn, cfg, actor: str = "stocks") -> dict:
             continue  # stale data for this symbol: never trade on it
         for st in row["setups"]:
             if st.get("trade"):
-                t = paper.buy(conn, cfg, row["symbol"], st["entry"], st["stop"], st["label"], latest, factor, prices)
+                if st["kind"] == "short":
+                    t = paper.short(conn, cfg, row["symbol"], st["entry"], st["stop"], st["label"], latest, prices)
+                else:
+                    t = paper.buy(conn, cfg, row["symbol"], st["entry"], st["stop"], st["label"], latest, factor,
+                                  prices)
                 if t:
                     entries.append(t)
                 break
@@ -144,9 +148,11 @@ def summary_text(sm: dict) -> str:
     size = {1.0: "full size", 0.5: "half size", 0.0: "no new trades"}.get(r["factor"], f"x{r['factor']}")
     lines = [f"Market: {r['label']} ({size}). Paper equity {_money(st['equity'])} ({st['return_pct']:+.2f}%)."]
     for t in sm["entries"]:
-        lines.append(f"Bought {t['qty']} {t['symbol']} at {t['price']:.2f}: {t['reason']}")
+        verb = "Shorted" if t["side"] == "sell" else "Bought"
+        lines.append(f"{verb} {t['qty']} {t['symbol']} at {t['price']:.2f}: {t['reason']}")
     for t in sm["exits"]:
-        lines.append(f"Sold {t['qty']} {t['symbol']} at {t['price']:.2f} ({t['r_multiple']:+.1f}R): {t['reason']}")
+        verb = "Covered" if t["side"] == "buy" else "Sold"
+        lines.append(f"{verb} {t['qty']} {t['symbol']} at {t['price']:.2f} ({t['r_multiple']:+.1f}R): {t['reason']}")
     watch = [f"{x['symbol']}: {st_['label']}" for x in sm["rows"] for st_ in x["setups"] if not st_.get("trade")]
     if watch:
         lines.append("Watching: " + "; ".join(watch[:8]))
@@ -255,9 +261,10 @@ def snapshot(conn, cfg) -> dict:
     pos = []
     for p in held:
         last = prices.get(p["symbol"], p["entry"])
-        r = p["entry"] - p["initial_stop"]
-        pos.append({**p, "last": last, "r_now": round((last - p["entry"]) / r, 2) if r > 0 else None,
-                    "value": round(last * p["qty"], 2)})
+        sign = 1 if p["side"] == "long" else -1
+        r = sign * (p["entry"] - p["initial_stop"])
+        pos.append({**p, "last": last, "r_now": round(sign * (last - p["entry"]) / r, 2) if r > 0 else None,
+                    "value": round(sign * last * p["qty"], 2)})
     trades = [dict(t) for t in conn.execute("SELECT * FROM paper_trades ORDER BY created_at DESC LIMIT 40")]
     alerts = [dict(a) for a in conn.execute("SELECT * FROM stock_alerts WHERE status != 'deleted'"
                                             " ORDER BY created_at DESC LIMIT 50")]

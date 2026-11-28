@@ -175,12 +175,12 @@ class HarnessCfg(Strict):
 
 class NotifyCfg(Strict):
     """Alerts by DM. Tokens and the ntfy topic (anyone who knows it can read it) come from env vars."""
-    discord_token_env: str = ""  # bot token; the bot must share a server with you to DM you
+    discord_token_env: str = "TANDEM_DISCORD_BOT_TOKEN"  # the bot must share a server with you to DM you
     discord_user_id: str = ""
-    telegram_token_env: str = ""
+    telegram_token_env: str = "TANDEM_TELEGRAM_BOT_TOKEN"
     telegram_chat_id: str = ""  # where alerts go, and the only chat whose replies (/yes, /claude...) count
     ntfy_server: str = "https://ntfy.sh"
-    ntfy_topic_env: str = ""
+    ntfy_topic_env: str = "TANDEM_NTFY_TOPIC"
     events: list[Literal["failed", "held", "claude", "approval", "watchdog", "notify"]] = [
         "failed", "held", "claude", "approval", "watchdog", "notify"]
     dedupe_minutes: float = 30
@@ -207,7 +207,8 @@ class StocksCfg(Strict):
     partial_r: float = 3.0  # sell a third here
     max_positions: int = 6
     max_position_pct: float = 25
-    extended_pct: float = 30  # this far above the 50-day SMA counts as very extended (watch only)
+    extended_pct: float = 30  # this far above the 50-day SMA counts as very extended
+    allow_shorts: bool = False  # paper-short very extended stocks that close back under the 10 EMA (half size)
     min_adr_pct: float = 3.0  # skip names that don't move enough for this style
     daily_after: str = "16:20"  # New York time; the daily run uses that day's closing bar
     alerts_every_min: float = 15  # price alert and news checks during US market hours
@@ -226,7 +227,7 @@ class ConnectorsCfg(Strict):
     github_token_env: str = "GITHUB_TOKEN"
     github_repos: list[str] = []  # owner/name; empty = pull requests involving you, everywhere
     google_client_id: str = ""  # a Google Cloud OAuth client of type "Desktop app" (you create it)
-    google_client_secret_env: str = ""  # Desktop clients have a secret Google calls non-confidential; still env
+    google_client_secret_env: str = "TANDEM_GOOGLE_CLIENT_SECRET"  # Desktop clients' secret is non-confidential
     linear_api_key_env: str = "LINEAR_API_KEY"
     linear_team: str = ""  # team key, e.g. KAO
     notion_token_env: str = "NOTION_TOKEN"

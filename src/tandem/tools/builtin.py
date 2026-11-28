@@ -220,7 +220,7 @@ async def stocks_snapshot(env: Env, a: dict) -> str:
         lines.append(f"{row['symbol']}: close {row['close']:.2f}, RS rank {row.get('rs_rank')}, ADR {row['adr'] or 0:.1f}%, "
                      f"{row['ext50'] or 0:+.0f}% vs 50 SMA, trend {'up' if row.get('trend') else 'no'}; {setups or 'no setup'}")
     for p in s["positions"]:
-        lines.append(f"Holding {p['qty']} {p['symbol']} from {p['entry']:.2f}, stop {p['stop']:.2f}, last {p['last']:.2f} "
+        lines.append(f"{'Short' if p['side'] == 'short' else 'Holding'} {p['qty']} {p['symbol']} from {p['entry']:.2f}, stop {p['stop']:.2f}, last {p['last']:.2f} "
                      f"({p['r_now']:+.1f}R){', third taken' if p['partial_taken'] else ''}")
     return "\n".join(lines)
 

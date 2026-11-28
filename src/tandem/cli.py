@@ -426,7 +426,7 @@ def cmd_stocks(a) -> int:
                   f" {st['closed']} closed trades" + (f", win rate {st['win_rate']}%, avg {st['avg_r']}R" if st['closed'] else ""))
             print("watchlist   " + (", ".join(snap["watchlist"]) or "empty (tandem stocks add NVDA)"))
             for p in snap["positions"]:
-                print(f"  holding {p['qty']} {p['symbol']} from {p['entry']:.2f}, stop {p['stop']:.2f}, now {p['last']:.2f}"
+                print(f"  {'short' if p['side'] == 'short' else 'holding'} {p['qty']} {p['symbol']} from {p['entry']:.2f}, stop {p['stop']:.2f}, now {p['last']:.2f}"
                       f" ({p['r_now']:+.1f}R)")
             for row in snap["rows"]:
                 tags = "; ".join(("TRADE " if s["trade"] else "") + s["label"] for s in row["setups"])
@@ -567,6 +567,28 @@ def cmd_user(a) -> int:
         else:
             auth.set_password(conn, a.name, pw, "human:cli")
             print(f"password changed; {a.name} is signed out everywhere")
+    except ValueError as e:
+        print(e)
+        return 1
+    return 0
+
+
+def cmd_secret(a) -> int:
+    import getpass
+    from . import vault
+    try:
+        if a.action == "list":
+            names = vault.stored_names()
+            print("\n".join(names) if names else "no secrets stored (tandem secret set NAME)")
+        elif a.action == "set":
+            value = sys.stdin.readline().rstrip("\n") if a.stdin else getpass.getpass(f"value for {a.name}: ")
+            vault.set_secret(a.name, value)
+            audit.log(_conn(), "human:cli", "secret_saved", {"name": a.name})
+            print(f"{a.name} saved (encrypted); Tandem loads it at start")
+        else:
+            vault.delete_secret(a.name)
+            audit.log(_conn(), "human:cli", "secret_deleted", {"name": a.name})
+            print(f"{a.name} deleted")
     except ValueError as e:
         print(e)
         return 1
@@ -926,6 +948,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--password-stdin", action="store_true", help="read the password from stdin (scripts)")
     s.set_defaults(fn=cmd_user)
 
+    s = sub.add_parser("secret", help="encrypted store for the tokens your config names (bots, API keys)")
+    s.add_argument("action", choices=["list", "set", "delete"])
+    s.add_argument("name", nargs="?", default="")
+    s.add_argument("--stdin", action="store_true", help="read the value from stdin")
+    s.set_defaults(fn=cmd_secret)
+
     s = sub.add_parser("allow-claude", help="say yes to Claude for one task (Claude is never used without it)")
     s.add_argument("task")
     s.set_defaults(fn=cmd_allow_claude)
@@ -992,6 +1020,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     a = build_parser().parse_args(argv)
+    from .vault import load_into_env
+    load_into_env()  # secrets saved in the app or with `tandem secret set`
     return a.fn(a)
 
 

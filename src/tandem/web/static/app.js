@@ -322,9 +322,9 @@ function md(text) {
 // Claude only runs after a person says yes for that task; this is that yes.
 function allowClaudeBtn(id) {
   return btn("Use Claude for this", "on-ground", async (e) => {
-    e.currentTarget.disabled = true;
+    const b = e.currentTarget; b.disabled = true;
     try { await api(`/api/tasks/${id}/allow-claude`, {}); say("Claude allowed for this task"); chatSig = ""; tasksSig = ""; refresh(); }
-    catch (x) { say(x.message); e.currentTarget.disabled = false; }
+    catch (x) { say(x.message); b.disabled = false; }
   });
 }
 
@@ -738,10 +738,10 @@ async function loadAccount() {
         provider: prov.value, model: model.value.trim(), api_key: key.value, base_url: prov.value === "openai" ? base.value.trim() : "",
         in_per_mtok: Number(pin.value), out_per_mtok: Number(pout.value), daily_usd: Number(cap.value) }), "Model account saved")),
       d.model ? btn("Test", "quiet", async (e) => {
-        e.currentTarget.disabled = true; out.textContent = "Checking…"; err.textContent = "";
+        const b = e.currentTarget; b.disabled = true; out.textContent = "Checking…"; err.textContent = "";
         const r = await api("/api/account/model/verify", {}).catch((x) => ({ ok: false, error: x.message }));
         out.textContent = r.ok ? `It works: ${m.model} is available on your account.` : ""; err.textContent = r.ok ? "" : r.error;
-        e.currentTarget.disabled = false;
+        b.disabled = false;
       }) : null,
       d.model ? btn("Remove", "quiet", act(async () => { if (confirm("Remove your model account? The key is deleted.")) await api("/api/account/model/delete", {}); }, "Removed")) : null));
 
@@ -825,6 +825,7 @@ async function loadStocks() {
       h("div", {}, h("dt", {}, "Win rate · avg R"), h("dd", {}, st.closed ? `${num(st.win_rate, 0)}% · ${num(st.avg_r)}R` : "–")),
       h("div", {}, h("dt", {}, "Market"), h("dd", {}, statusChip(r.label, kind)))),
     h("p", { class: "note" }, `${d.rules.benchmark}: ${r.why}. Risk per trade ${d.rules.risk_pct}% of equity at full size, stop at the day's low or ${d.rules.stop_pct}%, a third sold at ${d.rules.partial_r}R, the rest when it closes below the 10 EMA.`),
+    rulesCard(d, loadStocks, err),
 
     h("h2", {}, "Watchlist"),
     h("div", { class: "searchbar" }, sym, btn("Watch", "on-ground", act(() => api("/api/stocks/watchlist", { symbol: sym.value })))),
@@ -842,7 +843,7 @@ async function loadStocks() {
 
     h("h2", {}, "Paper positions"),
     d.positions.length ? h("div", { class: "board stocks pos" }, d.positions.map((p) => h("div", { class: "row" },
-      h("span", { class: "name" }, p.symbol, h("span", { class: "why" }, p.setup)),
+      h("span", { class: "name" }, p.symbol, p.side === "short" ? h("span", { class: "tag" }, "Short") : null, h("span", { class: "why" }, p.setup)),
       h("span", { class: "fit" }, `${p.qty} @ ${num(p.entry)}`), h("span", { class: "fit" }, `stop ${num(p.stop)}`),
       h("span", { class: "fit" }, `now ${num(p.last)}`), h("span", { class: "fit" }, signed(p.r_now, 1, "R")),
       h("span", { class: "fit" }, p.partial_taken ? "third taken, trailing" : ""))))
@@ -869,6 +870,104 @@ async function loadStocks() {
     h("div", { class: "actions" }, btn("Reset paper account", "quiet", act(async () => {
       if (confirm("Reset the paper account? Positions and trade history are cleared.")) await api("/api/stocks/reset", {});
     }))));
+}
+
+// ---------- settings forms: alerts and connected accounts (names in the config, secrets in the vault) ----------
+
+function secretField(label, envName, env, onSaved) {
+  // the env var name is config; the value goes to Tandem's encrypted store and is never shown again
+  const st = env[envName] || { set: false, stored: false };
+  const input = h("input", { type: "password", autocomplete: "off", placeholder: st.set ? "saved; paste to replace" : "paste it here",
+    "aria-label": `${label} (${envName})` });
+  const wrap = h("div", { class: "field" },
+    h("label", {}, label, " ", statusChip(st.set ? (st.stored ? "Saved" : "From environment") : "Not set", st.set ? "go" : "warn")),
+    h("div", { class: "searchbar", style: "margin:0" }, input,
+      btn("Save", "quiet", async (e) => {
+        if (!envName) return;
+        const b = e.currentTarget; b.disabled = true;
+        try { await api("/api/settings/secrets", { name: envName, value: input.value }); input.value = ""; onSaved("Saved (encrypted)"); }
+        catch (x) { onSaved(null, x.message); }
+        b.disabled = false;
+      })),
+    h("span", { class: "why mono" }, `kept as ${envName || "(name not set)"}`));
+  return wrap;
+}
+
+function alertsCard(s, done) {
+  const n = s.notify;
+  const t = (v, ph) => h("input", { type: "text", value: v ?? "", placeholder: ph || "", class: "mono" });
+  const dUser = t(n.discord_user_id, "your Discord user id"), tChat = t(n.telegram_chat_id, "your Telegram chat id");
+  const server = t(n.ntfy_server, "https://ntfy.sh");
+  const events = ["failed", "held", "claude", "approval", "watchdog", "notify"];
+  const label = { failed: "a task failed", held: "a task is held", claude: "Claude is needed", approval: "an approval waits",
+                  watchdog: "the watchdog finds a problem", notify: "reports and stock summaries" };
+  const boxes = events.map((ev) => h("label", {}, h("input", { type: "checkbox", value: ev, checked: n.events.includes(ev) }), ` ${label[ev]}`));
+  const save = async () => done(await api("/api/settings/notify", {
+    discord_user_id: dUser.value.trim(), telegram_chat_id: tChat.value.trim(), ntfy_server: server.value.trim(),
+    discord_token_env: n.discord_token_env || "TANDEM_DISCORD_BOT_TOKEN",
+    telegram_token_env: n.telegram_token_env || "TANDEM_TELEGRAM_BOT_TOKEN",
+    ntfy_topic_env: n.ntfy_topic_env || "TANDEM_NTFY_TOPIC",
+    events: boxes.map((b) => b.firstChild).filter((c) => c.checked).map((c) => c.value) }) && "Alerts saved");
+  const envs = { discord: n.discord_token_env || "TANDEM_DISCORD_BOT_TOKEN", telegram: n.telegram_token_env || "TANDEM_TELEGRAM_BOT_TOKEN",
+                 ntfy: n.ntfy_topic_env || "TANDEM_NTFY_TOPIC" };
+  return h("section", { class: "card wide", style: "margin-top:28px" }, h("h2", {}, "Alerts"),
+    h("p", { class: "note" }, "Where Tandem messages you. Fill in one or more, save, then send a test. Telegram replies (/yes, /no, /claude, /kill, /status) work only from your own chat."),
+    h("h3", {}, "Telegram"), h("div", { class: "fields" }, secretField("Bot token (from @BotFather)", envs.telegram, s.env, done), h("div", { class: "field" }, h("label", {}, "Chat id"), tChat)),
+    h("h3", {}, "Discord"), h("div", { class: "fields" }, secretField("Bot token", envs.discord, s.env, done), h("div", { class: "field" }, h("label", {}, "Your user id"), dUser)),
+    h("h3", {}, "Phone push (ntfy)"), h("div", { class: "fields" }, secretField("Topic (long and random: anyone who knows it can read it)", envs.ntfy, s.env, done),
+      h("div", { class: "field" }, h("label", {}, "Server"), server)),
+    h("h3", {}, "Send me a message when"), h("div", { class: "toggles" }, boxes),
+    h("div", { class: "actions" }, btn("Save alerts", "on-ground", async (e) => { const b = e.currentTarget; b.disabled = true; await save().catch((x) => done(null, x.message)); b.disabled = false; }),
+      s.notify.channels.length ? btn("Send test", "quiet", async () => {
+        try { const r = await api("/api/notify/test", {}); done(Object.entries(r).map(([k, v]) => `${k}: ${v}`).join(" · ")); }
+        catch (x) { done(null, x.message); }
+      }) : null));
+}
+
+function accountsCard(s, done) {
+  const c = s.connectors_cfg;
+  const t = (v, ph) => h("input", { type: "text", value: v ?? "", placeholder: ph || "", class: "mono" });
+  const repos = t((c.github_repos || []).join(", "), "owner/name, owner/other (empty: PRs involving you)");
+  const gid = t(c.google_client_id, "….apps.googleusercontent.com"), team = t(c.linear_team, "KAO"), cuser = t(c.composio_user_id, "default");
+  const save = async () => done(await api("/api/settings/connectors", {
+    github_repos: repos.value.split(",").map((x) => x.trim()).filter(Boolean), google_client_id: gid.value.trim(),
+    linear_team: team.value.trim().toUpperCase(), composio_user_id: cuser.value.trim() || "default",
+    google_client_secret_env: c.google_client_secret_env || "TANDEM_GOOGLE_CLIENT_SECRET" }) && "Accounts saved");
+  const conn = (k) => statusChip(s.connectors[k].connected ? "Connected" : "Not connected", s.connectors[k].connected ? "go" : "");
+  return h("section", { class: "card wide" }, h("h2", {}, "Connected accounts"),
+    h("p", { class: "note" }, "Agents read these on their own; anything that sends or changes something waits for your approval. Tokens are stored encrypted on this machine."),
+    h("h3", {}, "GitHub ", conn("github")), h("div", { class: "fields" }, secretField("Token (fine-grained: Actions, PRs, issues)", c.github_token_env, s.env, done),
+      h("div", { class: "field" }, h("label", {}, "Repositories to watch"), repos)),
+    h("h3", {}, "Google ", conn("google")), h("p", { class: "note" }, "Create an OAuth client of type Desktop app in Google Cloud, paste its id and secret, save, then Connect Google above."),
+    h("div", { class: "fields" }, h("div", { class: "field" }, h("label", {}, "Client id"), gid),
+      secretField("Client secret", c.google_client_secret_env || "TANDEM_GOOGLE_CLIENT_SECRET", s.env, done)),
+    h("h3", {}, "Linear ", conn("linear")), h("div", { class: "fields" }, secretField("API key", c.linear_api_key_env, s.env, done), h("div", { class: "field" }, h("label", {}, "Team key"), team)),
+    h("h3", {}, "Notion ", conn("notion")), h("div", { class: "fields" }, secretField("Integration token", c.notion_token_env, s.env, done)),
+    h("h3", {}, "Composio ", conn("composio")), h("div", { class: "fields" }, secretField("API key", c.composio_api_key_env, s.env, done), h("div", { class: "field" }, h("label", {}, "User id"), cuser)),
+    h("div", { class: "actions" }, btn("Save accounts", "on-ground", async (e) => { const b = e.currentTarget; b.disabled = true; await save().catch((x) => done(null, x.message)); b.disabled = false; })));
+}
+
+function rulesCard(d, reload, err) {
+  const r = d.rules;
+  const n = (k, step) => h("input", { type: "number", step: step || "0.1", value: r[k], "aria-label": k });
+  const f = { benchmark: h("input", { type: "text", value: r.benchmark, class: "mono" }), starting_cash: n("starting_cash", "1000"),
+    risk_pct: n("risk_pct", "0.05"), stop_pct: n("stop_pct"), partial_r: n("partial_r", "0.5"), max_positions: n("max_positions", "1"),
+    max_position_pct: n("max_position_pct", "1"), extended_pct: n("extended_pct", "1"), min_adr_pct: n("min_adr_pct"),
+    daily_after: h("input", { type: "text", value: r.daily_after, class: "mono" }), alerts_every_min: n("alerts_every_min", "1"),
+    allow_shorts: h("input", { type: "checkbox", checked: r.allow_shorts }), news: h("input", { type: "checkbox", checked: r.news }) };
+  const L = { benchmark: "Market benchmark", starting_cash: "Starting cash (on reset)", risk_pct: "Risk per trade (%, max 2)",
+    stop_pct: "Widest stop (%)", partial_r: "Take a third at (R)", max_positions: "Max open positions", max_position_pct: "Max position size (% of equity)",
+    extended_pct: "Very extended (% over 50 SMA)", min_adr_pct: "Minimum daily range (ADR %)", daily_after: "Daily run after (New York time)",
+    alerts_every_min: "Price and news checks (minutes)" };
+  return h("details", { class: "addagent", style: "max-width:1000px;margin-top:22px" }, h("summary", {}, "Rules"),
+    h("div", { class: "fields", style: "margin-top:12px" }, Object.entries(L).map(([k, l]) => h("div", { class: "field" }, h("label", {}, l), f[k]))),
+    h("div", { class: "toggles" }, h("label", {}, f.news, " Watchlist news alerts"),
+      h("label", {}, f.allow_shorts, " Paper-short very extended stocks that lose the 10 EMA")),
+    h("div", { class: "actions" }, btn("Save rules", "on-ground", async (e) => {
+      const b = e.currentTarget; b.disabled = true;
+      const body = Object.fromEntries(Object.entries(f).map(([k, el]) => [k, el.type === "checkbox" ? el.checked : el.type === "number" ? Number(el.value) : el.value.trim()]));
+      try { await api("/api/stocks/rules", body); say("Rules saved"); reload(); } catch (x) { err.textContent = x.message; b.disabled = false; }
+    })));
 }
 
 // ---------- settings ----------
@@ -928,11 +1027,8 @@ async function loadSettings() {
             out.textContent = "Google connected."; loadSettings();
           } catch (x) { err.textContent = x.message; out.textContent = ""; }
         }) : h("span", {})),
-      h("dt", {}, "Alerts"), h("dd", {}, s.notify.channels.length ? `By ${s.notify.channels.join(", ")}` : "Not set up: add notify: to the config file"),
-        h("div", { class: "act" }, s.notify.channels.length ? btn("Send test", "quiet", async () => {
-          try { const r = await api("/api/notify/test", {}); out.textContent = Object.entries(r).map(([k, v]) => `${k}: ${v}`).join(" · "); }
-          catch (x) { err.textContent = x.message; }
-        }) : h("span", {})),
+      h("dt", {}, "Alerts"), h("dd", {}, s.notify.channels.length ? `By ${s.notify.channels.join(", ")}` : "Not set up yet"),
+        h("div", { class: "act" }, btn("Set up", "quiet", () => $("#alerts-card")?.scrollIntoView({ behavior: reduceMotion.matches ? "auto" : "smooth" }))),
       h("dt", {}, "Spending caps"), h("dd", {}, "$ ", daily, " per day   $ ", per, " per task"),
         h("div", { class: "act" }, btn("Save", "quiet", () => save({ daily_usd: Number(daily.value), per_task_usd: Number(per.value) }))),
       h("dt", {}, "Proactive ideas"), h("dd", {}, s.proactive ? "On: suggests tasks when idle (never runs them)" : "Off"),
@@ -941,6 +1037,14 @@ async function loadSettings() {
         h("div", { class: "act" }, btn("Run setup again", "quiet", () => { location.href = "/onboarding"; })),
       h("dt", {}, "Config file"), h("dd", { class: "mono" }, s.config_path), h("div", {})),
     out, err);
+  const done = (msg, problem) => {
+    if (problem) { err.textContent = problem; return; }
+    err.textContent = ""; if (msg) { out.textContent = msg; say(msg); }
+    const y = $("#v-settings").scrollTop; loadSettings().then(() => { $("#v-settings").scrollTop = y; });
+  };
+  const alerts = alertsCard(s, done);
+  alerts.id = "alerts-card";
+  box.append(alerts, accountsCard(s, done));
 }
 
 // ---------- loop ----------

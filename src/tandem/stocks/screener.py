@@ -10,7 +10,8 @@ Setups:    breakout   tight 10-day range, today's close through the prior 20-day
                       within 3% of it (watch)
            pullback   today's low reached the 10 or 20 EMA, or the AVWAP from the recent swing low,
                       and the close held above it (trade)
-           extended   very far above the 50-day SMA: a short-side watch only, never traded here
+           extended   very far above the 50-day SMA: a short-side watch; with allow_shorts, a close back
+                      under the 10 EMA is a paper short (stop at the day's high or stop_pct, half size)
 Market:    the benchmark above its 21 EMA and 50 SMA = full size; above one = half; below both = no new trades.
 """
 from __future__ import annotations
@@ -36,6 +37,12 @@ def stop_for(entry: float, day_low: float, stop_pct: float) -> float:
     """The day's low when it is the tighter stop (and really below the entry), else stop_pct below entry."""
     widest = entry * (1 - stop_pct / 100)
     return day_low if widest <= day_low < entry * 0.995 else widest
+
+
+def short_stop_for(entry: float, day_high: float, stop_pct: float) -> float:
+    """The day's high when it is the tighter stop (and really above the entry), else stop_pct above entry."""
+    widest = entry * (1 + stop_pct / 100)
+    return day_high if entry * 1.005 < day_high <= widest else widest
 
 
 def analyze(symbol: str, bars: list[dict], cfg, bench_rs: float | None = None) -> dict:
@@ -85,7 +92,14 @@ def analyze(symbol: str, bars: list[dict], cfg, bench_rs: float | None = None) -
             break
 
     if m["ext50"] is not None and m["ext50"] >= s.extended_pct:
-        add("extended", f"{m['ext50']:.0f}% above the 50-day SMA: very extended (short watch, not traded)", False)
+        lost = m["ema10"] is not None and c < m["ema10"]
+        if s.allow_shorts and lost and moves:
+            out["setups"].append({"kind": "short", "trade": True, "entry": c,
+                                  "stop": round(short_stop_for(c, today["high"], s.stop_pct), 4),
+                                  "label": f"{m['ext50']:.0f}% above the 50-day SMA and closed under the 10 EMA: short"})
+        else:
+            add("extended", f"{m['ext50']:.0f}% above the 50-day SMA: very extended (short watch"
+                + ("" if s.allow_shorts else ", not traded") + ")", False)
     return out
 
 

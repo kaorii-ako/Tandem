@@ -193,6 +193,10 @@ class AlertIn(BaseModel):
 class EnableIn(BaseModel):
     enabled: bool
 
+class SecretIn(BaseModel):
+    name: str
+    value: str = ""
+
 class SettingsIn(BaseModel):
     daily_usd: float | None = None
     per_task_usd: float | None = None
@@ -948,7 +952,8 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
                 "budget": cfg.budget.model_dump(), "harness": cfg.harness.model_dump(),
                 "autonomy": [a.model_dump() for a in cfg.autonomy], "proactive": cfg.proactive.enabled,
                 "claude_status": claude_auth.status(cfg), "harnesses": harness_mod.available(cfg),
-                "notify": {"channels": notify_mod.channels(cfg), "events": cfg.notify.events},
+                "notify": {"channels": notify_mod.channels(cfg), "events": cfg.notify.events, **cfg.notify.model_dump()},
+                "connectors_cfg": cfg.connectors.model_dump(), "env": _env_status(cfg),
                 "connectors": connectors_mod.status(cfg),
                 "config_path": str(config_mod.config_path())}
 
@@ -1000,6 +1005,96 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
             raise HTTPException(400, "set connectors.google_client_id in the config file first")
         audit.log(conn, "human:ui", "connector_login_started", {"account": "google"})
         return _job("google-login", "google", lambda j: connectors_mod.google_login(cfg, j))
+
+    # ---------- sections of the config the app can edit (never secrets: those go to the vault) ----------
+
+    from .. import vault
+
+    ENV_FIELDS = {"notify": ("discord_token_env", "telegram_token_env", "ntfy_topic_env"),
+                  "connectors": ("github_token_env", "google_client_secret_env", "linear_api_key_env",
+                                 "notion_token_env", "composio_api_key_env")}
+
+    def _check_section(name: str, merged: dict) -> None:
+        for f in ENV_FIELDS.get(name, ()):
+            if merged.get(f) and not vault.NAME.match(merged[f]):
+                raise ValueError(f"{f}: env var names use capitals, digits and underscores")
+        if name == "notify":
+            for f in ("discord_user_id", "telegram_chat_id"):
+                v = str(merged.get(f) or "")
+                if v and not re.fullmatch(r"-?\d{1,20}", v):
+                    raise ValueError(f"{f} is a number (your Discord user id or Telegram chat id)")
+            if not str(merged.get("ntfy_server", "")).startswith("https://"):
+                raise ValueError("the ntfy server must start with https://")
+        if name == "connectors":
+            for r in merged.get("github_repos") or []:
+                if not re.fullmatch(r"[\w.-]+/[\w.-]+", r):
+                    raise ValueError(f"repositories look like owner/name, not {r!r}")
+            cid = merged.get("google_client_id") or ""
+            if cid and not cid.endswith(".apps.googleusercontent.com"):
+                raise ValueError("a Google client id ends with .apps.googleusercontent.com")
+            if merged.get("linear_team") and not re.fullmatch(r"[A-Z0-9]{1,10}", merged["linear_team"]):
+                raise ValueError("a Linear team key looks like KAO")
+        if name == "stocks":
+            _check_symbol(merged.get("benchmark", ""))
+            if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", str(merged.get("daily_after", ""))):
+                raise ValueError("the daily run time is HH:MM, New York time")
+
+    def _check_symbol(s):
+        from ..stocks.data import clean_symbol
+        clean_symbol(s)
+
+    def _section(name: str, patch: dict, request: Request) -> dict:
+        from pydantic import ValidationError
+        cfg = config_mod.load()
+        merged = {**getattr(cfg, name).model_dump(), **patch}
+        try:
+            _check_section(name, merged)
+            new = type(getattr(cfg, name)).model_validate(merged)
+        except (ValueError, ValidationError) as e:
+            msg = e.errors()[0]["msg"] if isinstance(e, ValidationError) else str(e)
+            raise HTTPException(400, msg)
+        setattr(cfg, name, new)
+        config_mod.save(cfg)
+        audit.log(conn, f"human:{me(request).name if me(request).id else 'ui'}", "settings_changed",
+                  {"section": name, "fields": sorted(patch)})
+        if app.state.daemon:
+            app.state.daemon.reload()
+        return new.model_dump()
+
+    def _env_status(cfg) -> dict:
+        names = {getattr(getattr(cfg, sec), f) for sec, fs in ENV_FIELDS.items() for f in fs} | {cfg.claude.api_key_env}
+        stored = set(vault.stored_names())
+        return {n: {"set": bool(os.environ.get(n)), "stored": n in stored} for n in sorted(x for x in names if x)}
+
+    @app.post("/api/settings/notify")
+    def settings_notify(patch: dict, request: Request):
+        return _section("notify", patch, request)
+
+    @app.post("/api/settings/connectors")
+    def settings_connectors(patch: dict, request: Request):
+        return _section("connectors", patch, request)
+
+    @app.post("/api/stocks/rules")
+    def stocks_rules(patch: dict, request: Request):
+        patch.pop("enabled", None)  # its own switch
+        return _section("stocks", patch, request)
+
+    @app.get("/api/settings/secrets")
+    def secrets_status():
+        return _env_status(config_mod.load())
+
+    @app.post("/api/settings/secrets")
+    def secrets_set(b: SecretIn, request: Request):
+        try:
+            if b.value:
+                vault.set_secret(b.name, b.value)
+            else:
+                vault.delete_secret(b.name)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        audit.log(conn, f"human:{me(request).name if me(request).id else 'ui'}", "secret_saved" if b.value
+                  else "secret_deleted", {"name": b.name})  # the name only, never the value
+        return _env_status(config_mod.load())
 
     @app.post("/api/notify/test")
     async def notify_test():

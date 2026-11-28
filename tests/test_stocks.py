@@ -356,3 +356,54 @@ def test_screener_agent_runs_after_the_desk(cfg, sconn):
     sm = desk.daily_from_bars(sconn, cfg)
     assert len(sm["agents"]) == 1 and tasks.get(sconn, sm["agents"][0])["agent_id"] == aid
     assert desk.daily_from_bars(sconn, cfg).get("agents") is None  # same day again: no second run
+
+
+def blowoff(n=260):
+    """A stock up far above its 50-day SMA whose last bar closes back under the 10 EMA."""
+    bars = trend(n, start=1.0, step=0.02)  # ends near $150
+    b = [dict(x) for x in bars]
+    prev = b[-2]["close"]
+    b[-1].update(open=prev, high=prev * 1.01, low=prev * 0.86, close=prev * 0.88)
+    return b
+
+
+def test_shorts_are_off_by_default(cfg):
+    r = analyze("HOT", blowoff(), cfg, None)
+    assert [s["kind"] for s in r["setups"]] == ["extended"] and not r["setups"][0]["trade"]
+
+
+def test_short_setup_and_its_paper_trade(cfg, sconn):
+    cfg.stocks.allow_shorts = True
+    r = analyze("HOT", blowoff(), cfg, None)
+    s = [x for x in r["setups"] if x["kind"] == "short"][0]
+    assert s["trade"] and s["stop"] > s["entry"] and s["stop"] == pytest.approx(s["entry"] * 1.03, abs=1e-3)
+    t = paper.short(sconn, cfg, "HOT", 100, 103, "short", "2026-01-05", {})
+    # half size: $100k x 0.75% x 0.5 = $375 risk / $3 = 125 shares (cap 250)
+    assert t["qty"] == 125 and t["side"] == "sell" and paper.account(sconn, cfg)["cash"] == 112_500
+    assert paper.equity(sconn, cfg, {"HOT": 100}) == pytest.approx(100_000)
+    assert paper.equity(sconn, cfg, {"HOT": 90}) == pytest.approx(101_250)  # the price fell: a short gains
+    out = paper.manage(sconn, cfg, "HOT", bar("2026-01-06", 99, 99.5, 90.5, 92), 95)
+    assert [(x["qty"], x["price"], x["r_multiple"], x["side"]) for x in out] == [(41, 91.0, 3.0, "buy")]
+    out = paper.manage(sconn, cfg, "HOT", bar("2026-01-07", 92, 97, 91.5, 96), 95)
+    assert [(x["qty"], x["price"]) for x in out] == [(84, 96.0)] and paper.positions(sconn) == []
+    assert paper.stats(sconn, cfg, {})["equity"] == pytest.approx(100_000 + 41 * 9 + 84 * 4)
+
+
+def test_short_stop_and_gap(cfg, sconn):
+    paper.short(sconn, cfg, "A", 50, 51.5, "short", "2026-01-05", {})
+    out = paper.manage(sconn, cfg, "A", bar("2026-01-06", 50.5, 51.8, 50, 51), 49)
+    assert out[0]["price"] == 51.5 and out[0]["r_multiple"] == -1.0 and out[0]["reason"] == "cover: stop"
+    paper.short(sconn, cfg, "B", 50, 51.5, "short", "2026-01-05", {})
+    out = paper.manage(sconn, cfg, "B", bar("2026-01-06", 55, 56, 54, 55), 49)
+    assert out[0]["price"] == 55 and "gapped above" in out[0]["reason"]
+
+
+def test_desk_opens_shorts_when_allowed(cfg, sconn):
+    cfg.stocks.allow_shorts = True
+    desk.add_symbol(sconn, "HOT", "human:test")
+    data.store(sconn, "HOT", blowoff())
+    data.store(sconn, "SPY", trend(step=0.001, rng=0.01))
+    sm = desk.daily_from_bars(sconn, cfg)
+    assert sm["entries"][0]["side"] == "sell" and "Shorted" in desk.summary_text(sm)
+    pos = desk.snapshot(sconn, cfg)["positions"][0]
+    assert pos["side"] == "short" and pos["r_now"] == 0 and pos["value"] < 0

@@ -85,7 +85,7 @@ def test_every_connector_result_is_untrusted(cfg):
     for t in connectors.connector_tools(cfg):
         assert t.untrusted_output and t.account
         assert t.tier == ("read" if t.name.split("_")[-1] in {"prs", "runs", "log", "search", "events", "coursework",
-                                                               "issues"} else "external"), t.name
+                                                               "issues", "tools"} else "external"), t.name
 
 
 # ---------- GitHub ----------
@@ -339,3 +339,15 @@ def test_google_login_loopback(cfg, api):
     assert out["connected"] and json.loads(connectors.google_token_path().read_text())["refresh_token"] == "R"
     form = parse_qs([r for r in api.reqs if r.url.host == "oauth2.googleapis.com"][0].content.decode())
     assert form["code"] == ["good"] and form["redirect_uri"] == [redirect]
+
+
+def test_composio_search(cfg, api, monkeypatch):
+    monkeypatch.setenv("COMPOSIO_API_KEY", "ak_x")
+    api.on("GET", "backend.composio.dev/api/v3/tools", lambda r: httpx.Response(200, json={"items": [
+        {"slug": "SLACK_SEND_MESSAGE", "toolkit": {"slug": "slack"}, "description": "Send a message to a channel",
+         "input_parameters": {"properties": {"channel": {"type": "string"}, "text": {"type": "string"}},
+                              "required": ["channel"]}}]}))
+    out = run(connectors.composio_search_tools(env_for(cfg), {"query": "send slack message", "toolkit": "Slack"}))
+    assert out.startswith("SLACK_SEND_MESSAGE (slack): Send a message") and "arguments: channel*, text" in out
+    q = api.reqs[-1].url.params
+    assert q["query"] == "send slack message" and q["toolkit_slug"] == "slack" and api.reqs[-1].headers["x-api-key"] == "ak_x"

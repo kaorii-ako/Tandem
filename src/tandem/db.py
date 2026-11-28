@@ -12,7 +12,7 @@ from pathlib import Path
 from .config import home
 
 SCHEMA = (Path(__file__).parent / "schema.sql").read_text()
-VERSION = 7
+VERSION = 8
 
 # Additive migrations, applied in order to databases created at an older version.
 MIGRATIONS = {
@@ -89,6 +89,9 @@ MIGRATIONS = {
              key_hint TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL)""",
         "ALTER TABLE users ADD COLUMN totp_enc TEXT",
         "ALTER TABLE users ADD COLUMN totp_on INTEGER NOT NULL DEFAULT 0",
+    ],
+    8: [  # paper shorts (very extended stocks that lose the 10 EMA), off unless stocks.allow_shorts
+        "ALTER TABLE paper_positions ADD COLUMN side TEXT NOT NULL DEFAULT 'long' CHECK (side IN ('long','short'))",
     ],
 }
 
