@@ -1053,6 +1053,8 @@ async function loadSettings() {
         h("div", { class: "act" }, btn("Set up", "quiet", () => $("#alerts-card")?.scrollIntoView({ behavior: reduceMotion.matches ? "auto" : "smooth" }))),
       h("dt", {}, "Spending caps"), h("dd", {}, "$ ", daily, " per day   $ ", per, " per task"),
         h("div", { class: "act" }, btn("Save", "quiet", () => save({ daily_usd: Number(daily.value), per_task_usd: Number(per.value) }))),
+      h("dt", {}, "Keep awake"), h("dd", {}, s.keep_awake ? "On: the computer won't sleep while a task runs" : "Off: the computer may sleep mid-task"),
+        h("div", { class: "act" }, btn(s.keep_awake ? "Turn off" : "Turn on", "quiet", () => save({ keep_awake: !s.keep_awake }))),
       h("dt", {}, "Proactive ideas"), h("dd", {}, s.proactive ? "On: suggests tasks when idle (never runs them)" : "Off"),
         h("div", { class: "act" }, btn(s.proactive ? "Turn off" : "Turn on", "quiet", () => save({ proactive: !s.proactive }))),
       h("dt", {}, "Folders"), h("dd", {}, s.autonomy.length ? `${s.autonomy.length} shared` : "None shared: tasks work in an empty scratch folder"),

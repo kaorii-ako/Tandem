@@ -98,3 +98,9 @@ def test_folder_access_settings(c, tmp_path):
         assert c.post("/api/settings/folders", json=bad).status_code == 400, bad
     c.post("/api/settings/folders", json={"path": str(proj), "remove": True})
     assert all(a.path != str(proj.resolve()) for a in config.load().autonomy)
+
+
+def test_keep_awake_toggle(c):
+    assert c.get("/api/settings").json()["keep_awake"] is True
+    c.post("/api/settings", json={"keep_awake": False})
+    assert config.load().daemon.keep_awake is False

@@ -248,6 +248,7 @@ class PublicCfg(Strict):
 class DaemonCfg(Strict):
     concurrency: int = 2
     port: int = 7777
+    keep_awake: bool = True  # block sleep while a task runs
 
 
 class Config(Strict):
