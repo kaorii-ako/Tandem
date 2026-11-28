@@ -103,7 +103,8 @@ async def attempt(ctx: Ctx, task: dict, route, prior: Outcome | None, sb) -> Out
     audit.log(ctx.conn, "router", "route", {"rung": route.rung, "provider": route.provider, "model": route.model,
                                             "reason": route.reason}, task_id=task["id"], run_id=rid)
     level = permissions.level_for(ctx.cfg, task)
-    procedures = ctx.memory.procedures(include_private=route.provider != "claude") if ctx.memory else []
+    procedures = ctx.memory.procedures(include_private=route.provider != "claude",
+                                       space_id=task.get("space_id")) if ctx.memory else []
     messages = prompts.build(task, level, route.rung, prior, procedures)
     for m in messages:
         record(ctx, rid, m, trusted=True)
@@ -316,7 +317,7 @@ async def _remember(ctx: Ctx, task: dict, outcome: Outcome) -> None:
     t = tasks.get(ctx.conn, task["id"])
     text = f"Task: {t['title']}\nHandled by: {r['provider']}\nOutcome: {outcome.final[:800]}"
     await ctx.memory.add("episodic", text, "run", outcome.run_id, untrusted=bool(r["tainted"]) or bool(t["inputs"]),
-                         private=bool(t["pin_local"]))
+                         private=bool(t["pin_local"]), space_id=t.get("space_id"))
 
 
 def sandbox_for(ctx: Ctx, task: dict):

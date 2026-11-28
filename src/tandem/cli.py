@@ -426,6 +426,101 @@ def cmd_stocks(a) -> int:
     return 0
 
 
+def cmd_spaces(a) -> int:
+    from . import spaces
+    conn = _conn()
+    items = spaces.list_spaces(conn)
+    if not items:
+        print("no spaces yet. Try: tandem space add School   then: tandem agent add School --template school_brief")
+    for sp in items:
+        acc = ", ".join(sp["accounts"]) or "none"
+        alerts = ", ".join(sp["alert_events"]) or "default"
+        print(f"{sp['name']}  ({short(sp['id'])})  accounts: {acc}  alerts: {alerts}" +
+              (f"  folder: {sp['scope_dir']}" if sp["scope_dir"] else ""))
+        for ag in sp["agents"]:
+            state = "on " if ag["enabled"] else "off"
+            when = ag["schedule"] or "manual"
+            print(f"  {state} {short(ag['id'])}  {ag['name']:<26} {when:<16} {'private' if ag['pin_local'] else ''}")
+    return 0
+
+
+def cmd_space(a) -> int:
+    from . import spaces
+    conn = _conn()
+    try:
+        if a.action == "add":
+            sid = spaces.create_space(conn, a.name, "human:cli", description=a.description or "", scope_dir=a.scope,
+                                      accounts=a.account, alert_events=a.alert)
+            print(f"space {a.name} created ({short(sid)})")
+        else:
+            sp = spaces.get_space(conn, a.name)
+            if not sp:
+                print(f"no space {a.name}")
+                return 1
+            spaces.archive_space(conn, sp["id"], "human:cli")
+            print(f"space {sp['name']} archived; its agents are off")
+    except ValueError as e:
+        print(e)
+        return 1
+    return 0
+
+
+def cmd_agent(a) -> int:
+    from . import spaces
+    conn = _conn()
+    if a.action == "templates":
+        for k, t in spaces.TEMPLATES.items():
+            print(f"{k:<16} {t['name']}  (space {t['space']}, {t['schedule']})\n{'':<17}tools: {', '.join(t['tools'])}")
+        return 0
+    try:
+        if a.action == "add":
+            sp = spaces.get_space(conn, a.ref)
+            if not sp:
+                print(f"no space {a.ref}")
+                return 1
+            aid = spaces.create_agent(conn, sp["id"], "human:cli", template=a.template or "", name=a.name or "",
+                                      instructions=a.instructions or "", schedule=a.schedule,
+                                      tools=a.tool or None, pin_local=True if a.private else None)
+            print(f"agent {short(aid)} added to {sp['name']}  (run it now: tandem agent run {short(aid)})")
+            return 0
+        ag = spaces.get_agent(conn, a.ref)
+        if not ag:
+            print(f"no agent {a.ref}")
+            return 1
+        if a.action == "run":
+            tid = spaces.run_agent(conn, ag["id"], "human:cli")
+            print(f"task {short(tid)} queued" + ("" if killswitch.daemon_pid() else " (start the daemon with tandem up)"))
+        elif a.action in ("enable", "disable"):
+            spaces.update_agent(conn, ag["id"], "human:cli", enabled=a.action == "enable")
+            print(f"{ag['name']} {a.action}d")
+        elif a.action == "remove":
+            spaces.delete_agent(conn, ag["id"], "human:cli")
+            print(f"{ag['name']} removed")
+    except ValueError as e:
+        print(e)
+        return 1
+    return 0
+
+
+def cmd_connect(a) -> int:
+    from . import connectors
+    cfg = config.load()
+    if a.action == "google":
+        try:
+            print("Opening Google sign-in in your browser (read-only Gmail, Calendar, Drive, Classroom; plus send for")
+            print("drafts you approve). Waiting up to 5 minutes...")
+            r = connectors.google_login(cfg, open_browser=not a.no_browser)
+        except ValueError as e:
+            print(e)
+            return 1
+        audit.log(_conn(cfg), "human:cli", "connector_connected", {"account": "google"})
+        print("Google connected." if r["connected"] else "not connected")
+        return 0
+    for name, st in connectors.status(cfg).items():
+        print(f"{name:<9} {'connected' if st['connected'] else 'not connected: ' + st['how']}")
+    return 0
+
+
 def _last_diff(conn, task_ref):
     tid = tasks.resolve_id(conn, "tasks", task_ref)
     r = conn.execute("SELECT diff, sandbox_ref FROM runs WHERE task_id=? AND sandbox_ref IS NOT NULL"
@@ -743,6 +838,34 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("action", nargs="?", default="status", choices=["status", "add", "remove", "alert", "run", "reset"])
     s.add_argument("args", nargs="*")
     s.set_defaults(fn=cmd_stocks)
+
+    s = sub.add_parser("spaces", help="list spaces and their agents")
+    s.set_defaults(fn=cmd_spaces)
+
+    s = sub.add_parser("space", help="add or archive a space (School, Dev, Life, Stocks...)")
+    s.add_argument("action", choices=["add", "archive"])
+    s.add_argument("name")
+    s.add_argument("--description")
+    s.add_argument("--scope", help="folder the space's tasks work in")
+    s.add_argument("--account", action="append", default=[], help="github|google|linear|notion|composio (repeatable)")
+    s.add_argument("--alert", action="append", default=[], help="alert events for this space (repeatable)")
+    s.set_defaults(fn=cmd_space)
+
+    s = sub.add_parser("agent", help="agents in a space: templates, add, run, enable, disable, remove")
+    s.add_argument("action", choices=["templates", "add", "run", "enable", "disable", "remove"])
+    s.add_argument("ref", nargs="?", default="", help="space (for add) or agent id")
+    s.add_argument("--template")
+    s.add_argument("--name")
+    s.add_argument("--instructions")
+    s.add_argument("--schedule", help="cron, e.g. '30 6 * * 1-5' ('' for manual only)")
+    s.add_argument("--tool", action="append", default=[], help="allowed tool (repeatable; default: the template's)")
+    s.add_argument("--private", action="store_true", help="pinned local: never sent to Claude")
+    s.set_defaults(fn=cmd_agent)
+
+    s = sub.add_parser("connect", help="connected accounts: status, or sign in to Google")
+    s.add_argument("action", nargs="?", default="status", choices=["status", "google"])
+    s.add_argument("--no-browser", action="store_true", help="print the sign-in link instead of opening it")
+    s.set_defaults(fn=cmd_connect)
 
     s = sub.add_parser("allow-claude", help="say yes to Claude for one task (Claude is never used without it)")
     s.add_argument("task")

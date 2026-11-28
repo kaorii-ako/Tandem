@@ -12,7 +12,7 @@ from pathlib import Path
 from .config import home
 
 SCHEMA = (Path(__file__).parent / "schema.sql").read_text()
-VERSION = 4
+VERSION = 5
 
 # Additive migrations, applied in order to databases created at an older version.
 MIGRATIONS = {
@@ -49,6 +49,23 @@ MIGRATIONS = {
              id TEXT PRIMARY KEY, symbol TEXT NOT NULL, side TEXT NOT NULL CHECK (side IN ('buy','sell')),
              qty INTEGER NOT NULL, price REAL NOT NULL, reason TEXT NOT NULL, day TEXT NOT NULL,
              r_multiple REAL, pnl REAL, created_at TEXT NOT NULL)""",
+    ],
+    5: [  # spaces (School, Dev, Life, Stocks...) with their own agents, memory, accounts and alert rules
+        """CREATE TABLE spaces (
+             id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, description TEXT NOT NULL DEFAULT '', scope_dir TEXT,
+             alert_events TEXT NOT NULL DEFAULT '[]', accounts TEXT NOT NULL DEFAULT '[]',
+             archived INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)""",
+        """CREATE TABLE agents (
+             id TEXT PRIMARY KEY, space_id TEXT NOT NULL REFERENCES spaces(id), name TEXT NOT NULL,
+             instructions TEXT NOT NULL, tools TEXT NOT NULL DEFAULT '[]', schedule TEXT NOT NULL DEFAULT '',
+             template TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1,
+             pin_local INTEGER NOT NULL DEFAULT 0, notify INTEGER NOT NULL DEFAULT 1, last_run_at TEXT,
+             created_at TEXT NOT NULL, UNIQUE (space_id, name))""",
+        "ALTER TABLE tasks ADD COLUMN space_id TEXT",
+        "ALTER TABLE tasks ADD COLUMN agent_id TEXT",
+        "ALTER TABLE tasks ADD COLUMN tools TEXT",  # JSON allowlist of tool names; NULL = no extra limit
+        "CREATE INDEX tasks_space ON tasks(space_id, created_at)",
+        "ALTER TABLE memories ADD COLUMN space_id TEXT",  # NULL = shared by every space
     ],
 }
 

@@ -56,6 +56,11 @@ def describe(conn, r) -> tuple[str, str, str, str] | None:
         st, why = data.get("status"), data.get("result") or ""
         if t["parent_id"] and st in ("failed", "held_for_claude"):
             return None  # the team root reports for its steps
+        if st == "done" and t.get("agent_id") and not t["parent_id"]:
+            a = conn.execute("SELECT name, notify FROM agents WHERE id=?", (t["agent_id"],)).fetchone()
+            if a and a["notify"]:  # an agent's report is the point of running it: send it
+                return "notify", f"agent:{tid}", a["name"], _clip(t["result"] or "Done.", 3500)
+            return None
         if st == "failed":
             return "failed", f"failed:{tid}", "Task failed", f"{name}\n{_clip(why, 600)}"
         if st == "held_for_claude":
@@ -157,10 +162,13 @@ class Notifier:
                                  (cur, *WATCHED)).fetchall()
         last = self.conn.execute("SELECT COALESCE(MAX(id), 0) FROM audit_log").fetchone()[0] if not rows else None
         n = 0
-        wanted = set(self.cfg.notify.events)
+        from .spaces import space_events
         window = self.cfg.notify.dedupe_minutes * 60
         for r in rows:
             d = describe(self.conn, r)
+            sp = self.conn.execute("SELECT space_id FROM tasks WHERE id=?", (r["task_id"],)).fetchone() \
+                if r["task_id"] else None
+            wanted = set(space_events(self.conn, sp[0] if sp else None) or self.cfg.notify.events)
             if d and d[0] in wanted and channels(self.cfg):
                 kind, key, title, text = d
                 if time.time() - self.sent.get(key, 0) >= window:

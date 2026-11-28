@@ -117,7 +117,8 @@ async def run_team(ctx, task_id: str) -> str:
                 ctx.conn, f"{st['spec']}\n\n(Step {i + 1} of {len(steps)} of: {root['title']})",
                 title=st["title"], source="team", scope_dir=root["scope_dir"], tags=tags,
                 verify=st.get("verify") or (root["verify"] if last else None), pin_local=bool(root["pin_local"]),
-                max_level=root["max_level"], parent_id=task_id, actor="planner")))
+                max_level=root["max_level"], parent_id=task_id, space_id=root.get("space_id"),
+                agent_id=root.get("agent_id"), tools=root.get("tools"), actor="planner")))
     for child in children:
         if child["status"] == "done":
             continue

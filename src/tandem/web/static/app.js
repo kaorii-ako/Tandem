@@ -85,7 +85,7 @@ function diffView(diff) {
 // ---------- shell: status, kill switch, navigation ----------
 
 let status = null, settings = null;
-const VIEWS = { chat: "Chat", tasks: "Tasks", stocks: "Stocks", models: "Models", memory: "Memory", settings: "Settings" };
+const VIEWS = { chat: "Chat", tasks: "Tasks", spaces: "Spaces", stocks: "Stocks", models: "Models", memory: "Memory", settings: "Settings" };
 let view = "chat";
 
 function renderStatus() {
@@ -139,7 +139,7 @@ function route() {
     if (k === view) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   }
   renderStatus();
-  ({ chat: loadChat, tasks: loadTasks, stocks: loadStocks, models: loadModels, memory: loadMemory, settings: loadSettings })[view]();
+  ({ chat: loadChat, tasks: loadTasks, spaces: loadSpaces, stocks: loadStocks, models: loadModels, memory: loadMemory, settings: loadSettings })[view]();
   if (view === "chat") $("#msg").focus();
 }
 addEventListener("hashchange", route);
@@ -151,7 +151,21 @@ let chatSig = "", chatData = null;
 async function loadChat() {
   if (!settings) settings = await api("/api/settings").catch(() => null);
   fillScopes();
+  await fillSpaces();
   await refreshChat(true);
+}
+
+async function fillSpaces() {
+  const sel = $("#space");
+  const d = await api("/api/spaces").catch(() => ({ spaces: [] }));
+  const keep = sel.value || (() => { try { return localStorage.getItem("tandem.space") || ""; } catch { return ""; } })();
+  sel.replaceChildren(h("option", { value: "" }, "No space"), ...d.spaces.map((s) => h("option", { value: s.id }, s.name)));
+  sel.value = d.spaces.some((s) => s.id === keep) ? keep : "";
+  sel.closest("label").hidden = !d.spaces.length;
+  if (!sel.dataset.wired) {
+    sel.dataset.wired = "1";
+    sel.addEventListener("change", () => { try { localStorage.setItem("tandem.space", sel.value); } catch {} });
+  }
 }
 
 function fillScopes() {
@@ -350,7 +364,7 @@ $("#composer").addEventListener("submit", async (e) => {
   const send = $("#send");
   send.disabled = true;
   try {
-    await api("/api/chat", { text, scope: $("#scope").value || null, pin_local: $("#opt-private").checked,
+    await api("/api/chat", { text, space: $("#space").value || null, scope: $("#scope").value || null, pin_local: $("#opt-private").checked,
                              team: $("#opt-team").checked, review: $("#opt-review").checked });
     msg.value = ""; grow();
     await refreshChat(true);
@@ -521,6 +535,96 @@ async function loadMemory(q = "") {
       : h("p", { class: "empty" }, "Nothing remembered yet. Finished tasks leave a short note here."));
 }
 
+// ---------- spaces and agents ----------
+
+const PRESETS = [
+  ["School", "school_brief", "Classroom, Gmail and Calendar deadlines every weekday morning"],
+  ["Dev", "dev_watcher", "Failing CI and pull requests waiting for you"],
+  ["Life", "life_brief", "A short brief of today's calendar, email and issues"],
+  ["Stocks", "stocks_screener", "A note on the paper desk's setups after the close"],
+];
+
+async function loadSpaces() {
+  const box = $("#spaces");
+  const d = await api("/api/spaces");
+  const err = h("p", { class: "error", role: "alert" });
+  const act = (fn) => async (e) => {
+    const b = e.currentTarget; b.disabled = true; err.textContent = "";
+    try { await fn(); await loadSpaces(); } catch (x) { err.textContent = x.message; b.disabled = false; }
+  };
+  const have = new Set(d.spaces.map((s) => s.name.toLowerCase()));
+  const name = h("input", { type: "text", placeholder: "New space, e.g. Side project", "aria-label": "Space name", style: "max-width:280px" });
+  const presets = PRESETS.filter(([n]) => !have.has(n.toLowerCase()));
+
+  box.replaceChildren(
+    h("p", { class: "note", style: "margin:0 0 18px" }, "A space keeps its own agents, memory, accounts and alert rules. Agents run on the local model with only the tools you give them; anything that sends or changes something still asks you first."),
+    presets.length ? h("div", { class: "choice", style: "margin-bottom:18px" }, presets.map(([n, tpl, why]) =>
+      h("button", { type: "button", class: "preset", onclick: act(async () => {
+        const { id } = await api("/api/spaces", { name: n });
+        await api(`/api/spaces/${id}/agents`, { template: tpl });
+        say(`${n} space created`);
+      }) }, h("b", {}, `Add ${n}`), h("span", {}, why)))) : null,
+    h("div", { class: "searchbar" }, name, btn("Create space", "quiet", act(async () => {
+      if (!name.value.trim()) throw new Error("name the space first");
+      await api("/api/spaces", { name: name.value });
+    }))),
+    err,
+    ...(d.spaces.length ? d.spaces.map((s) => spaceCard(s, d, act)) : [h("p", { class: "empty" }, "No spaces yet. Add one above.")]));
+}
+
+function spaceCard(s, d, act) {
+  const tpl = h("select", { class: "plainselect", "aria-label": `Agent template for ${s.name}` },
+    h("option", { value: "" }, "From scratch…"),
+    Object.entries(d.templates).map(([k, t]) => h("option", { value: k }, t.name)));
+  const nm = h("input", { type: "text", placeholder: "Agent name", "aria-label": "Agent name" });
+  const ins = h("textarea", { rows: "3", placeholder: "What should this agent do? Be specific.", "aria-label": "Agent instructions" });
+  const sched = h("input", { type: "text", placeholder: "Cron, e.g. 0 7 * * * (optional)", "aria-label": "Agent schedule", class: "mono" });
+  const custom = h("div", { class: "fields", style: "margin-top:12px" }, nm, sched, ins);
+  tpl.addEventListener("change", () => { custom.hidden = !!tpl.value; });
+  const teach = h("input", { type: "text", placeholder: `A standing instruction for ${s.name} agents`, "aria-label": "Space instruction" });
+  const counts = Object.entries(s.counts || {}).map(([k, v]) => `${v} ${LABEL[k]?.toLowerCase() || k}`).join(" · ");
+  const accounts = h("div", { class: "chips" }, d.accounts.map((a) => {
+    const on = s.accounts.includes(a);
+    return h("button", { type: "button", class: `chip ${on ? "on" : ""}`, "aria-pressed": on ? "true" : "false",
+      onclick: act(() => api(`/api/spaces/${s.id}`, { accounts: on ? s.accounts.filter((x) => x !== a) : [...s.accounts, a] })) }, a);
+  }));
+  const alerts = h("div", { class: "chips" }, d.events.map((ev) => {
+    const on = s.alert_events.includes(ev);
+    return h("button", { type: "button", class: `chip ${on ? "on" : ""}`, "aria-pressed": on ? "true" : "false",
+      onclick: act(() => api(`/api/spaces/${s.id}`, { alert_events: on ? s.alert_events.filter((x) => x !== ev) : [...s.alert_events, ev] })) }, ev);
+  }));
+  return h("section", { class: "space card" },
+    h("div", { class: "space-head" },
+      h("div", {}, h("h2", {}, s.name), h("p", { class: "note" }, [s.description, s.scope_dir ? `Folder: ${s.scope_dir}` : null, counts].filter(Boolean).join(" · ") || "No tasks yet.")),
+      btn("Archive", "quiet", act(async () => { if (confirm(`Archive ${s.name}? Its agents stop; tasks and memory are kept.`)) await api(`/api/spaces/${s.id}/archive`, {}); }))),
+    h("div", { class: "space-meta" },
+      h("div", {}, h("span", { class: "label" }, "Accounts"), accounts),
+      h("div", {}, h("span", { class: "label" }, s.alert_events.length ? "Alerts (this space)" : "Alerts (using the global rules)"), alerts)),
+    h("h3", {}, "Agents"),
+    s.agents.length ? h("div", { class: "board agents" }, s.agents.map((a) => h("div", { class: "row" },
+      h("span", {}, h("span", { class: "name" }, a.name), h("span", { class: "why" }, a.instructions.slice(0, 140) + (a.instructions.length > 140 ? "…" : ""))),
+      h("span", { class: "fit mono" }, a.schedule || "manual"),
+      h("span", {}, a.pin_local ? statusChip("Private", "run") : null, " ", statusChip(a.enabled ? "On" : "Off", a.enabled ? "go" : "")),
+      h("span", { class: "act" },
+        btn("Run now", "quiet", act(async () => { await api(`/api/agents/${a.id}/run`, {}); say(`${a.name} queued`); })),
+        btn(a.enabled ? "Pause" : "Resume", "quiet", act(() => api(`/api/agents/${a.id}`, { enabled: !a.enabled }))),
+        btn("Remove", "quiet", act(async () => { if (confirm(`Remove ${a.name}?`)) await api(`/api/agents/${a.id}/delete`, {}); }))))))
+      : h("p", { class: "empty" }, "No agents in this space yet."),
+    h("details", { class: "addagent" }, h("summary", {}, "Add an agent"),
+      h("div", { style: "margin:12px 0 0;max-width:360px" }, tpl), custom,
+      h("div", { class: "actions", style: "margin-top:12px" },
+        btn("Add agent", "on-ground", act(() => api(`/api/spaces/${s.id}/agents`, tpl.value ? { template: tpl.value }
+          : { name: nm.value, instructions: ins.value, schedule: sched.value, tools: null }))))),
+    h("details", { class: "addagent" }, h("summary", {}, "Teach this space"),
+      h("div", { class: "searchbar", style: "margin:12px 0 0" }, teach,
+        btn("Save", "quiet", act(async () => {
+          if (!teach.value.trim()) return;
+          await api("/api/memory", { content: teach.value, procedural: true, space: s.id }); say("Saved");
+        })))),
+    s.recent.length ? h("div", { class: "auditlog", style: "margin-top:14px" }, s.recent.map((t) => h("div", {},
+      h("span", {}, ago(t.updated_at)), h("span", {}, LABEL[t.status] || t.status), h("span", {}, short(t.id)), h("span", { title: t.title }, t.title)))) : null);
+}
+
 // ---------- stocks (paper trading only) ----------
 
 const money = (x) => `$${Number(x).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -660,6 +764,17 @@ async function loadSettings() {
           s.claude.auth === "account" ? btn("Sign in with browser", "on-ground", () => signin("account")) :
           s.claude.auth === "api_key" ? h("span", {}) : btn("Sign in with Google", "on-ground", () => signin("google")),
           " ", btn("Check", "quiet", verify)),
+      h("dt", {}, "Accounts"), h("dd", {}, h("div", { class: "chips" }, Object.entries(s.connectors).map(([k, v]) =>
+          h("span", { class: `chip ${v.connected ? "on" : ""}`, title: v.connected ? "connected" : v.how }, `${k}${v.connected ? "" : " (not connected)"}`)))),
+        h("div", { class: "act" }, !s.connectors.google.connected ? btn("Connect Google", "quiet", async () => {
+          out.textContent = "Finish signing in in your browser…"; err.textContent = "";
+          try {
+            await waitJob(await api("/api/connectors/google/login", {}), (j) => {
+              if (j.result?.url) out.replaceChildren("If no browser opened, ", h("a", { href: j.result.url, target: "_blank", rel: "noopener" }, "open the Google sign-in page"), ".");
+            });
+            out.textContent = "Google connected."; loadSettings();
+          } catch (x) { err.textContent = x.message; out.textContent = ""; }
+        }) : h("span", {})),
       h("dt", {}, "Alerts"), h("dd", {}, s.notify.channels.length ? `By ${s.notify.channels.join(", ")}` : "Not set up: add notify: to the config file"),
         h("div", { class: "act" }, s.notify.channels.length ? btn("Send test", "quiet", async () => {
           try { const r = await api("/api/notify/test", {}); out.textContent = Object.entries(r).map(([k, v]) => `${k}: ${v}`).join(" · "); }

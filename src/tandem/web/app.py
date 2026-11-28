@@ -110,6 +110,7 @@ class LoginIn(BaseModel):
 
 class ChatIn(BaseModel):
     text: str
+    space: str | None = None
     scope: str | None = None
     pin_local: bool = False
     team: bool = False
@@ -120,8 +121,38 @@ class UseModelIn(BaseModel):
 
 class MemIn(BaseModel):
     content: str
+    space: str | None = None
     procedural: bool = False
     private: bool = False
+
+class SpaceIn(BaseModel):
+    name: str
+    description: str = ""
+    scope: str | None = None
+    alert_events: list[str] = []
+    accounts: list[str] = []
+
+class SpaceUpdate(BaseModel):
+    description: str | None = None
+    alert_events: list[str] | None = None
+    accounts: list[str] | None = None
+
+class AgentIn(BaseModel):
+    template: str = ""
+    name: str = ""
+    instructions: str = ""
+    tools: list[str] | None = None
+    schedule: str | None = None
+    pin_local: bool | None = None
+    notify: bool = True
+
+class AgentUpdate(BaseModel):
+    instructions: str | None = None
+    tools: list[str] | None = None
+    schedule: str | None = None
+    enabled: bool | None = None
+    pin_local: bool | None = None
+    notify: bool | None = None
 
 class SymbolIn(BaseModel):
     symbol: str
@@ -351,7 +382,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
     # ---------- jobs, managed llama.cpp, Claude sign-in, harnesses ----------
 
     from ..system import jobs as jobs_mod, llamacpp, claude_auth
-    from .. import notify as notify_mod
+    from .. import connectors as connectors_mod, notify as notify_mod, spaces as spaces_mod
     from ..agent import harness as harness_mod
 
     def _job(kind, title, fn):
@@ -505,6 +536,9 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
             raise HTTPException(400, "say something")
         if b.scope and not Path(b.scope).expanduser().is_dir():
             raise HTTPException(400, f"not a folder: {b.scope}")
+        space = spaces_mod.get_space(conn, b.space) if b.space else None
+        if b.space and not space:
+            raise HTTPException(400, "no such space")
         prev = conn.execute("SELECT c.text, t.result FROM chat c LEFT JOIN tasks t ON c.task_id=t.id"
                             " WHERE c.role='user' ORDER BY c.id DESC LIMIT 4").fetchall()[::-1]
         spec = text
@@ -513,8 +547,10 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
                     + f"\n\nNow the user asks:\n{text}")
         inputs = [f"answer to the earlier request '{p['text'][:80]}':\n{p['result'][:1500]}" for p in prev if p["result"]]
         tags = (["team"] if b.team else []) + (["review"] if b.review else [])
-        tid = tasks.create(conn, spec, title=text.splitlines()[0][:80], source="chat", scope_dir=b.scope or None,
-                           tags=tags, pin_local=b.pin_local, inputs=inputs, actor="human:ui")
+        tid = tasks.create(conn, spec, title=text.splitlines()[0][:80], source="chat",
+                           scope_dir=b.scope or (space["scope_dir"] if space else None), tags=tags,
+                           pin_local=b.pin_local, inputs=inputs, space_id=space["id"] if space else None,
+                           actor="human:ui")
         cid = conn.execute("INSERT INTO chat (role, text, task_id, created_at) VALUES ('user', ?, ?, ?)",
                            (text, tid, now())).lastrowid
         if app.state.daemon:
@@ -590,25 +626,34 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
 
 
     @app.get("/api/memory")
-    async def memory_search(q: str = "", limit: int = 30):
-        from ..memory.store import Memory
+    async def memory_search(q: str = "", limit: int = 30, space: str = ""):
+        from ..memory.store import ANY, Memory
+        sp = spaces_mod.get_space(conn, space) if space else None
+        if space and not sp:
+            raise HTTPException(404, "no such space")
         if q.strip():
             mem = app.state.daemon.memory if app.state.daemon else Memory(conn, None)
-            items = await mem.search(q, k=min(limit, 50))
+            items = await mem.search(q, k=min(limit, 50), space_id=sp["id"] if sp else ANY)
         else:
-            items = [dict(r) for r in conn.execute("SELECT * FROM memories WHERE superseded_by IS NULL"
-                                                   " ORDER BY created_at DESC LIMIT ?", (min(limit, 100),))]
-        return [{k: m[k] for k in ("id", "kind", "content", "source_type", "source_ref", "untrusted", "private",
-                                   "strength", "created_at")} for m in items]
+            where, args = ("", []) if not sp else (" AND space_id = ?", [sp["id"]])
+            items = [dict(r) for r in conn.execute("SELECT * FROM memories WHERE superseded_by IS NULL" + where +
+                                                   " ORDER BY created_at DESC LIMIT ?", (*args, min(limit, 100)))]
+        names = {s["id"]: s["name"] for s in spaces_mod.list_spaces(conn)}
+        return [{**{k: m[k] for k in ("id", "kind", "content", "source_type", "source_ref", "untrusted", "private",
+                                      "strength", "created_at")}, "space": names.get(m.get("space_id"))}
+                for m in items]
 
     @app.post("/api/memory")
     async def memory_add(b: MemIn):
         from ..memory.store import Memory
         if not b.content.strip():
             raise HTTPException(400, "nothing to remember")
+        sp = spaces_mod.get_space(conn, b.space) if b.space else None
+        if b.space and not sp:
+            raise HTTPException(400, "no such space")
         mem = app.state.daemon.memory if app.state.daemon else Memory(conn, None)
         mid = await mem.add("procedural" if b.procedural else "semantic", b.content.strip(), "user", "app",
-                            untrusted=False, private=b.private, actor="human:ui")
+                            untrusted=False, private=b.private, actor="human:ui", space_id=sp["id"] if sp else None)
         return {"id": mid}
 
 
@@ -621,6 +666,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
                 "autonomy": [a.model_dump() for a in cfg.autonomy], "proactive": cfg.proactive.enabled,
                 "claude_status": claude_auth.status(cfg), "harnesses": harness_mod.available(cfg),
                 "notify": {"channels": notify_mod.channels(cfg), "events": cfg.notify.events},
+                "connectors": connectors_mod.status(cfg),
                 "config_path": str(config_mod.config_path())}
 
     @app.post("/api/settings")
@@ -660,6 +706,18 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
             app.state.daemon.reload()
         return settings_get()
 
+    @app.get("/api/connectors")
+    def connectors_status():
+        return connectors_mod.status(config_mod.load())
+
+    @app.post("/api/connectors/google/login")
+    def connectors_google():
+        cfg = config_mod.load()
+        if not cfg.connectors.google_client_id:
+            raise HTTPException(400, "set connectors.google_client_id in the config file first")
+        audit.log(conn, "human:ui", "connector_login_started", {"account": "google"})
+        return _job("google-login", "google", lambda j: connectors_mod.google_login(cfg, j))
+
     @app.post("/api/notify/test")
     async def notify_test():
         from types import SimpleNamespace
@@ -671,6 +729,82 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
             return await nt.send("Tandem test", "If you can read this, alerts work.", "notify")
         finally:
             await nt.http.aclose()
+
+    # ---------- spaces and agents ----------
+
+    def _space(sid):
+        s = spaces_mod.get_space(conn, sid)
+        if not s:
+            raise HTTPException(404, "no such space")
+        return s
+
+    def _agent(aid):
+        a = spaces_mod.get_agent(conn, aid)
+        if not a:
+            raise HTTPException(404, "no such agent")
+        return a
+
+    @app.get("/api/spaces")
+    def spaces_list():
+        out = spaces_mod.list_spaces(conn)
+        for s in out:
+            s["recent"] = [dict(r) for r in conn.execute(
+                "SELECT id, title, status, agent_id, updated_at FROM tasks WHERE space_id=? AND parent_id IS NULL"
+                " ORDER BY updated_at DESC LIMIT 8", (s["id"],))]
+        return {"spaces": out, "templates": spaces_mod.TEMPLATES, "events": list(spaces_mod.ALERT_EVENTS),
+                "accounts": list(spaces_mod.ACCOUNTS)}
+
+    @app.post("/api/spaces")
+    def spaces_create(b: SpaceIn):
+        try:
+            return {"id": spaces_mod.create_space(conn, b.name, "human:ui", description=b.description,
+                                                  scope_dir=b.scope or None, alert_events=b.alert_events,
+                                                  accounts=b.accounts)}
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/spaces/{sid}")
+    def spaces_update(sid: str, b: SpaceUpdate):
+        _space(sid)
+        try:
+            spaces_mod.update_space(conn, sid, "human:ui", **b.model_dump())
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        return _space(sid)
+
+    @app.post("/api/spaces/{sid}/archive")
+    def spaces_archive(sid: str):
+        spaces_mod.archive_space(conn, _space(sid)["id"], "human:ui")
+        return {"archived": True}
+
+    @app.post("/api/spaces/{sid}/agents")
+    def agents_create(sid: str, b: AgentIn):
+        _space(sid)
+        try:
+            return {"id": spaces_mod.create_agent(conn, sid, "human:ui", **b.model_dump())}
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/agents/{aid}")
+    def agents_update(aid: str, b: AgentUpdate):
+        a = _agent(aid)
+        try:
+            spaces_mod.update_agent(conn, a["id"], "human:ui", **b.model_dump())
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        return _agent(a["id"])
+
+    @app.post("/api/agents/{aid}/run")
+    def agents_run(aid: str):
+        tid = spaces_mod.run_agent(conn, _agent(aid)["id"], "human:ui")
+        if app.state.daemon:
+            app.state.daemon.poke()
+        return {"task": tid}
+
+    @app.post("/api/agents/{aid}/delete")
+    def agents_delete(aid: str):
+        spaces_mod.delete_agent(conn, _agent(aid)["id"], "human:ui")
+        return {"deleted": True}
 
     # ---------- stocks (paper trading only) ----------
 

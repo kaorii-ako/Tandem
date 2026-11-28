@@ -80,6 +80,11 @@ class Scheduler:
             if cron_match(s.cron, now):
                 created.append(create_from_template(self.d.conn, s.task, "cron"))
                 audit.log(self.d.conn, "trigger:cron", "schedule_fired", {"name": s.name}, task_id=created[-1])
+        from .spaces import due_agents, run_agent
+        for a in due_agents(self.d.conn, now):
+            created.append(run_agent(self.d.conn, a["id"], "trigger:agent"))
+            audit.log(self.d.conn, "trigger:agent", "agent_fired", {"agent": a["id"], "name": a["name"]},
+                      task_id=created[-1])
         return created
 
     def tick_watches(self, mono: float) -> list[str]:

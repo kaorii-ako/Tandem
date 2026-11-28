@@ -221,6 +221,19 @@ class StocksCfg(Strict):
         return v
 
 
+class ConnectorsCfg(Strict):
+    """Accounts agents can use. Secrets are env var names; Google tokens are kept in ~/.tandem/connectors."""
+    github_token_env: str = "GITHUB_TOKEN"
+    github_repos: list[str] = []  # owner/name; empty = pull requests involving you, everywhere
+    google_client_id: str = ""  # a Google Cloud OAuth client of type "Desktop app" (you create it)
+    google_client_secret_env: str = ""  # Desktop clients have a secret Google calls non-confidential; still env
+    linear_api_key_env: str = "LINEAR_API_KEY"
+    linear_team: str = ""  # team key, e.g. KAO
+    notion_token_env: str = "NOTION_TOKEN"
+    composio_api_key_env: str = "COMPOSIO_API_KEY"
+    composio_user_id: str = "default"
+
+
 class DaemonCfg(Strict):
     concurrency: int = 2
     port: int = 7777
@@ -246,6 +259,7 @@ class Config(Strict):
     notify: NotifyCfg = NotifyCfg()
     watchdog: WatchdogCfg = WatchdogCfg()
     stocks: StocksCfg = StocksCfg()
+    connectors: ConnectorsCfg = ConnectorsCfg()
     daemon: DaemonCfg = DaemonCfg()
 
     @property

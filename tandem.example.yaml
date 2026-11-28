@@ -141,6 +141,17 @@ stocks:                                  # paper trading only: no brokerage, no 
   alerts_every_min: 15
   news: true
 
+connectors:                              # accounts agents can use; reads run on their own, sends/changes need your yes
+  github_token_env: GITHUB_TOKEN         # fine-grained token: read Actions, PRs, issues (+ write issues to comment)
+  github_repos: [kaorii-ako/tandem]      # empty = pull requests involving you anywhere
+  google_client_id: ""                   # Google Cloud OAuth client, type "Desktop app"; then: tandem connect google
+  google_client_secret_env: TANDEM_GOOGLE_CLIENT_SECRET
+  linear_api_key_env: LINEAR_API_KEY
+  linear_team: KAO
+  notion_token_env: NOTION_TOKEN         # internal integration; share the pages it may read
+  composio_api_key_env: COMPOSIO_API_KEY # everything else, through composio_execute (always asks first)
+  composio_user_id: default
+
 daemon:
   concurrency: 2
   port: 7777

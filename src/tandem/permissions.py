@@ -47,6 +47,16 @@ def decide(cfg, task, tool) -> Decision:
     r = rule_for(cfg, task.get("scope_dir"))
     if r and r.tools and tool.name not in r.tools:
         return Decision("deny", f"{tool.name} is not in the allowed tools for {r.path}")
+    if task.get("tools") is not None and tool.name not in task["tools"]:
+        return Decision("deny", f"{tool.name} is not one of this agent's tools")
+    account = getattr(tool, "account", "")
+    if account:
+        from .connectors import connected
+        if not connected(cfg, account):
+            return Decision("deny", f"{account} is not connected")
+        allowed = task.get("space_accounts")
+        if allowed is not None and account not in allowed:
+            return Decision("deny", f"this space may not use the {account} account")
     if tool.name == "web_fetch" and task.get("pin_local"):
         return Decision("deny", "pinned-local tasks make no network requests (private data could leak in the URL)")
     level = level_for(cfg, task)
