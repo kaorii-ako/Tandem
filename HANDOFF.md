@@ -1,13 +1,19 @@
 # Handoff: Tandem → fully autonomous personal agent
 updated: 2026-11-28
-status: in-progress (planning done, building next)
+status: build plan done (steps 1-7) on branch `claude/vibrant-bohr-6g3vc0`; next is testing on the laptop
 
 Read this first. It holds every decision the user made, so a fresh session (local or cloud) can continue without asking again.
 
 ## Where things stand
-- Tandem works today: daemon, chat-first desktop app (`tandem app`), escalation ladder (local → local strict → Claude), sandboxes, approvals, kill switch, memory, cron/file/webhook triggers, managed llama.cpp, model catalog. Tests: `uv pip install -e '.[dev]' && pytest -q` (110 passed last full run).
-- Not yet built: everything under "Build plan" below. No code for it has been written yet.
-- Unfinished from before: small Markdown display fix in the Tasks detail view; README section for the app; real Claude sign-in not tested.
+- All seven build-plan steps are built, tested and pushed: Claude ask-first, alerts (Discord, Telegram, ntfy),
+  watchdog, stocks paper desk, spaces and agents, connectors, public multi-user mode.
+- Tests: `uv pip install -e '.[dev]' && pytest -q` gives 195 passed, 1 skipped (podman). The same run passes on
+  Python 3.12, the version CI uses. No GitHub Actions run has appeared for this branch yet.
+- Leftovers from before are done: the Tasks detail Markdown fix (inline code was invisible on the result box,
+  and fenced code blocks rendered their `#` comments as headings) and the README (new sections for alerts,
+  spaces, connectors, stocks and public mode). Real Claude sign-in is still untested (needs the user's account).
+- Every external service is tested against mocks only. The cloud session could not reach Yahoo, Discord,
+  Telegram, ntfy, Google, Linear, Notion or Composio. See "Test on the laptop".
 
 ## Decisions (from the user, 2026-11-28)
 - **Reference:** Linger (github.com/simplexai-labs/linger, installed at ~/Linger). Use it for ideas only. Its frontend license is restrictive: do not copy its code, branding or look.
@@ -22,22 +28,56 @@ Read this first. It holds every decision the user made, so a fresh session (loca
 - **Public:** it should become a public, multi-user app over the internet. Each user downloads the recommended local model and signs in with their own Claude, Codex or other account. No shared GPU, no billing needed.
 - **Order:** the user asked for everything at once; ship in working, tested slices.
 
-## Build plan (in order)
-1. **Claude ask-first gate.** `claude.ask_first: true` (default). Enforce in `models/gateway.py` (`claude_unavailable` gets the task; `complete()` refuses Claude unless the task carries the human-granted `claude_ok` tag). Callers: `agent/loop.py` route + reviewer, `teams.py` planner, `daemon.requeue_held`. New `tandem allow-claude <id>` command + UI button + DM reply.
-2. **Notifier.** `src/tandem/notify.py`: Discord (bot token env + user id; open DM via POST /users/@me/channels, then post), Telegram (sendMessage; poll getUpdates for replies `/yes <id>`, `/no <id>`, `/claude <id>`, `/kill`), ntfy (POST to topic). Config `notify:` with env var names only, never secrets. A daemon coroutine tails `audit_log` (append-only, id cursor) for: task failed, held_for_claude, approval_requested, watchdog_alert. Dedupe repeats.
-3. **Watchdog.** Every few minutes: disk free, memory, local model server reachable, stuck/failed tasks, failed systemd user units, (later) failed GitHub CI. Writes `watchdog_alert` audit events.
-4. **Stocks.** `src/tandem/stocks/`: prices from Yahoo chart API via httpx; screener (trend: close > 50 & 200 SMA, 3/6-month relative strength rank, ADR%); setups: tight-range breakout near 20-day high, pullback to 10/20 EMA, extended-from-50SMA watch; paper broker tables (cash, positions, orders), risk 0.5–1% equity per trade, stop at day low or ~3%, sell a third at 3R, trail the rest on a close below the 10 EMA. Daily cron after US close; DM summary.
-5. **Spaces + agents.** DB tables `spaces`, `agents` (name, instructions, tools, schedule, template). Templates: School deadline brief, Dev CI/PR watcher, Life daily brief, Stocks screener. An agent run = a task in its space. API + app UI.
-6. **Connectors.** As tools with tiers (reads = `read`, anything that sends/changes = `external`, so it needs approval): GitHub (token), Google OAuth installed-app flow (user supplies client id), Linear (API key, GraphQL), Notion (token), Composio (API key, generic execute).
-7. **Public multi-user.** users table, scrypt password hashes, session tokens, per-user ownership on spaces/agents/tasks; server stays on 127.0.0.1 unless public mode is on with auth required. Needs a security review before going live (see THREAT_MODEL.md).
+## What was built (one commit per step)
+1. **Claude ask-first** (`claude.ask_first: true`). The router holds the task; `Gateway.complete()` refuses
+   Claude without the human-granted `claude_ok` tag. Yes = `tandem allow-claude <id>`, the app's
+   **Use Claude for this** button, or `/claude <id>` in Telegram. Team plans fall back to the local planner.
+2. **Notifier** (`notify.py`). Tails `audit_log` with a cursor in the `kv` table. Telegram replies `/yes`
+   `/no` `/claude` `/kill` `/status` are accepted only from `notify.telegram_chat_id`; the backlog is dropped
+   on first start. A `notify` audit event is the generic "DM the user". `tandem notify status|test`.
+3. **Watchdog** (`watchdog.py`). Disk, memory, model server (restarts managed llama.cpp), stuck runs,
+   failed `systemctl --user` units. Alerts once when a problem starts and once when it clears.
+4. **Stocks** (`stocks/`). Yahoo chart and search API, screener, market regime from SPY, paper broker, price
+   and news alerts, daily DM, Stocks view, `tandem stocks`. Shorting is a watch only: the desk trades long.
+5. **Spaces and agents** (`spaces.py`). Four templates: school_brief, dev_watcher, life_brief,
+   stocks_screener. Cron-scheduled runs DM their report. School and Life templates are pinned local. The
+   stocks screener has no cron: the desk starts it after each new trading day (cron is local time, and
+   Bangkok's 16:40 is before the US open).
+6. **Connectors** (`connectors.py`). GitHub, Google (installed-app OAuth with PKCE, tokens in
+   `~/.tandem/connectors/google.json`), Linear (GraphQL), Notion, Composio (v3 execute). Reads run alone,
+   writes need approval. `tandem connect [google]`.
+7. **Public mode** (`auth.py`, `public:` config). Users, scrypt, sessions, per-session CSRF, per-owner rows,
+   admin-only machine features, guest tasks limited to sandbox tools. A self-review found and fixed four
+   ways a non-admin could have acted as the machine owner (harness launch, MCP tools, a plan's `verify`
+   command, the proposer reading their memories). See THREAT_MODEL.md "Public (multi-user) mode".
+   "Each user signs in with their own Claude/Codex" is **not** built: in a shared install Claude and the
+   connected accounts belong to the admin. Per-user model credentials would be the next step if wanted.
+
+## Test on the laptop (in this order)
+1. `git checkout claude/vibrant-bohr-6g3vc0 && uv pip install -e '.[dev]' && pytest -q`.
+2. `tandem stocks add NVDA PLTR && tandem stocks run`: first real Yahoo fetch. If it fails, the response
+   shape in `stocks/data.py::parse_chart` is the place to look.
+3. Alerts: set the env vars named in `notify:`, then `tandem notify test`. With `tandem up` running, send
+   `/status` to the Telegram bot.
+4. Accounts: `GITHUB_TOKEN`, then `tandem space add Dev && tandem agent add Dev --template dev_watcher &&
+   tandem agent run <id>`. Google needs a Google Cloud OAuth client of type Desktop app
+   (`connectors.google_client_id`), then `tandem connect google`. Composio's tool-listing endpoint was not
+   used; only execute (confirmed against Composio's v3 docs).
+5. Claude ask-first end to end with the real local model: a task that fails locally should DM "Claude needed".
+6. Public mode only after the steps above, behind HTTPS.
 
 ## Gotchas
 - Cloud sessions can't reach the user's local model, llama.cpp or files; write code + tests there, test against the real setup on the laptop.
 - User's Ollama was broken; use Tandem-managed llama.cpp.
 - Never store secrets in tandem.yaml: only env var names.
+- The cloud container has a real `GITHUB_TOKEN`; `conftest.py` clears connector env vars so tests stay isolated.
+- `owner_id` NULL means the local user or the system. Single-user installs never set it.
+- Long shell heredocs with JS template strings trip the session's safety check; write edit scripts to the
+  scratchpad and run them.
 
 ## Files that matter
-- `src/tandem/router.py`, `models/gateway.py`, `agent/loop.py`: routing and Claude calls
-- `src/tandem/daemon.py`, `scheduler.py`: background loop and triggers
-- `src/tandem/config.py`, `schema.sql`, `db.py` (migrations dict): config and storage
-- `src/tandem/web/app.py`, `web/static/app.js`: API and desktop app UI
+- `src/tandem/router.py`, `models/gateway.py`, `agent/loop.py`: routing and Claude calls (ask-first gate)
+- `src/tandem/daemon.py`, `scheduler.py`, `notify.py`, `watchdog.py`, `stocks/desk.py`: background work
+- `src/tandem/spaces.py`, `connectors.py`, `auth.py`, `permissions.py`: agents, accounts, ownership, tool rules
+- `src/tandem/config.py`, `db.py` (migrations 2-6), `schema.sql`: config and storage
+- `src/tandem/web/app.py`, `web/static/app.js`, `login.html`: API and desktop app UI

@@ -125,7 +125,18 @@ def daily_from_bars(conn, cfg, actor: str = "stocks") -> dict:
     summary = {"ok": True, "new_day": True, "day": latest, "regime": res["regime"], "entries": entries,
                "exits": exits, "stats": stats, "rows": res["rows"]}
     audit.log(conn, actor, "notify", {"title": f"Stocks after the close ({latest})", "text": summary_text(summary)})
+    summary["agents"] = _run_screener_agents(conn)
     return summary
+
+
+def _run_screener_agents(conn) -> list[str]:
+    """Stocks screener agents run right after the desk has fresh data (US close, any time zone)."""
+    from ..spaces import run_agent
+    out = []
+    for r in conn.execute("SELECT a.id FROM agents a JOIN spaces s ON a.space_id=s.id WHERE a.enabled=1"
+                          " AND s.archived=0 AND a.template='stocks_screener'").fetchall():
+        out.append(run_agent(conn, r["id"], "trigger:stocks", user=None))
+    return out
 
 
 def summary_text(sm: dict) -> str:

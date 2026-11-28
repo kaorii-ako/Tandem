@@ -397,3 +397,20 @@ Onboarding moves into M2 because the local model is the foundation everything el
 - External harnesses (`agent/harness.py`) replace only the inner loop on local rungs; `_finish()` applies
   the same schema/verify/diff checks to every result. Codex was evaluated and left out: it couldn't stream
   from llama.cpp's Responses endpoint.
+- Claude ask-first (`claude.ask_first`, default on): `Gateway.claude_unavailable(task=...)` reports "waiting for
+  your OK" until a person adds the `claude_ok` tag (`tasks.allow_claude`), and `Gateway.complete()` raises
+  `ClaudeNotAllowed` otherwise. `tasks.create` strips the tag from non-human actors.
+- Schema migrations 3-6 (`db.MIGRATIONS`): `kv` (notifier cursor, watchdog state, stock desk marks), stock
+  tables (`stock_bars`, `stock_watchlist`, `stock_alerts`, `paper_*`), `spaces` and `agents` plus
+  `tasks.space_id/agent_id/tools` and `memories.space_id`, and `users`/`sessions` plus `owner_id` on tasks,
+  chat and memories.
+- Background coroutines started by `tandem up`: `Scheduler` (cron, watches, scheduled agents), `Proposer`,
+  `notify.Notifier` (tails `audit_log` by id; Telegram replies), `watchdog.Watchdog`, `stocks.desk.Desk`.
+  Anything can send a DM by writing a `notify` audit event.
+- `spaces.py`: spaces, agents and templates; an agent run is a task with `source='agent'` and a tool allowlist
+  (`permissions.decide` denies anything else). Memory search and procedures filter by space and owner.
+- `connectors.py`: GitHub, Google, Linear, Notion and Composio tools, each with an `account`; offered only when
+  connected and allowed by the task's space. Reads are `read`, writes `external`; all output is untrusted.
+- `stocks/`: `data` (Yahoo chart/search, cached bars), `indicators`, `screener` (rules and market regime),
+  `paper` (broker), `desk` (daily run, alerts, snapshot).
+- `auth.py` and public mode: see THREAT_MODEL.md. `auth.visible()` is the one ownership rule every listing uses.

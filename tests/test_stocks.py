@@ -343,3 +343,16 @@ def test_stocks_api_and_cli(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "watching AMD" in out and "watchlist   AMD, NVDA" in out and "Paper trading only" in out
     assert cli.main(["stocks", "add", "bad symbol!"]) == 1
+
+
+def test_screener_agent_runs_after_the_desk(cfg, sconn):
+    from tandem import spaces, tasks
+    sid = spaces.create_space(sconn, "Stocks", "human:test")
+    aid = spaces.create_agent(sconn, sid, "human:test", template="stocks_screener")
+    assert spaces.get_agent(sconn, aid)["schedule"] == ""  # time-zone proof: no cron
+    desk.add_symbol(sconn, "NVDA", "human:test")
+    data.store(sconn, "NVDA", with_pullback(trend()))
+    data.store(sconn, "SPY", trend(step=0.001, rng=0.01))
+    sm = desk.daily_from_bars(sconn, cfg)
+    assert len(sm["agents"]) == 1 and tasks.get(sconn, sm["agents"][0])["agent_id"] == aid
+    assert desk.daily_from_bars(sconn, cfg).get("agents") is None  # same day again: no second run

@@ -56,7 +56,8 @@ TEMPLATES = {
             "I asked to be reminded about. Read only: do not send or change anything."),
     },
     "stocks_screener": {
-        "name": "Stocks screener", "space": "Stocks", "schedule": "40 16 * * 1-5", "pin_local": False,
+        # no cron: the stock desk starts it after each new trading day, whatever your time zone
+        "name": "Stocks screener", "space": "Stocks", "schedule": "", "pin_local": False,
         "accounts": [],
         "tools": ["stocks_snapshot", *MEMORY_TOOLS],
         "instructions": (

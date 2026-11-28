@@ -483,7 +483,8 @@ def cmd_agent(a) -> int:
     conn = _conn()
     if a.action == "templates":
         for k, t in spaces.TEMPLATES.items():
-            print(f"{k:<16} {t['name']}  (space {t['space']}, {t['schedule']})\n{'':<17}tools: {', '.join(t['tools'])}")
+            when = t["schedule"] or ("after each stock desk run" if k == "stocks_screener" else "manual")
+            print(f"{k:<16} {t['name']}  (space {t['space']}, {when})\n{'':<17}tools: {', '.join(t['tools'])}")
         return 0
     try:
         if a.action == "add":
@@ -540,6 +541,8 @@ def cmd_user(a) -> int:
     conn = _conn()
     try:
         if a.action == "list":
+            if not auth.list_users(conn):
+                print("no users yet (only public mode uses them): tandem user add NAME --admin")
             for u in auth.list_users(conn):
                 flags = ", ".join(x for x in ("admin" if u["is_admin"] else "", "disabled" if u["disabled"] else "") if x)
                 print(f"{u['username']:<20} {flags}")

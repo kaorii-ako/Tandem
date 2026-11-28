@@ -559,6 +559,12 @@ pre.diff .hunk { color: var(--ink-3); }
 .md .mdli { padding-left: 18px; position: relative; }
 .md .mdli::before { content: ""; position: absolute; left: 4px; top: 0.65em; width: 6px; height: 6px; border-radius: 1px; background: var(--ink-3); }
 .md code { background: var(--inset); padding: 1px 6px; border-radius: 2px; color: var(--ink); }
+.md .mdol { padding-left: 26px; position: relative; }
+.md .mdol::before { content: attr(data-n); position: absolute; left: 0; width: 20px; text-align: right; color: var(--ink-3); }
+.md .mdpre { background: var(--inset); padding: 10px 12px; border-radius: var(--radius); margin: 6px 0; overflow: auto;
+  white-space: pre; font-family: var(--mono); font-size: 0.875rem; }
+.md .mdpre code { background: none; padding: 0; }
+.result.md code, .result .mdpre { background: var(--ground-3); }  /* the result box is already --inset */
 
 /* stocks */
 .stocks .row { grid-template-columns: minmax(90px, 1fr) 80px 48px 64px 80px minmax(0, 3fr) auto; padding: 8px 0; min-height: 52px; }

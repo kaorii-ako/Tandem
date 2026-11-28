@@ -104,7 +104,7 @@ def test_agent_notes_land_in_its_space(sconn, tmp_path):
 def test_scheduled_agents_fire(sconn, tmp_path):
     from tandem.scheduler import Scheduler
     sid = spaces.create_space(sconn, "Stocks", "human:test")
-    on = spaces.create_agent(sconn, sid, "human:test", template="stocks_screener")
+    on = spaces.create_agent(sconn, sid, "human:test", template="stocks_screener", schedule="40 16 * * 1-5")
     off = spaces.create_agent(sconn, sid, "human:test", name="Off", instructions="x", schedule="40 16 * * 1-5")
     spaces.update_agent(sconn, off, "human:test", enabled=False)
     d = SimpleNamespace(cfg=make_cfg(tmp_path, {}), conn=sconn)

@@ -286,14 +286,24 @@ function agentReply(t, m) {
   return h("div", { class: "msg agent" }, h("div", { class: "avatar" }, markSvg()), body);
 }
 
-// Model output is untrusted: build DOM nodes, never innerHTML. Handles **bold**, `code`, # headings, - lists.
+// Model output is untrusted: build DOM nodes, never innerHTML. Handles **bold**, `code`, # headings,
+// - and 1. lists, and ``` fenced blocks (shown verbatim: a "# comment" inside one is not a heading).
 function md(text) {
   const out = h("div", { class: "text md" });
+  let fence = null;
   for (const line of String(text).split("\n")) {
+    if (/^\s*```/.test(line)) {
+      if (fence) { out.append(fence); fence = null; }
+      else fence = h("pre", { class: "mdpre" }, h("code", {}));
+      continue;
+    }
+    if (fence) { fence.firstChild.append(line + "\n"); continue; }
     const m = line.match(/^\s*(#{1,4})\s+(.*)$/);
     const li = line.match(/^\s*[-*]\s+(.*)$/);
-    const el = m ? h("div", { class: "mdh" }) : li ? h("div", { class: "mdli" }) : h("div", {});
-    const body = m ? m[2] : li ? li[1] : line;
+    const ol = line.match(/^\s*(\d{1,3})[.)]\s+(.*)$/);
+    const el = m ? h("div", { class: "mdh" }) : li ? h("div", { class: "mdli" })
+      : ol ? h("div", { class: "mdol", "data-n": `${ol[1]}.` }) : h("div", {});
+    const body = m ? m[2] : li ? li[1] : ol ? ol[2] : line;
     for (const part of body.split(/(\*\*[^*]+\*\*|`[^`]+`)/)) {
       if (!part) continue;
       if (part.startsWith("**") && part.endsWith("**")) el.append(h("strong", {}, part.slice(2, -2)));
@@ -303,6 +313,7 @@ function md(text) {
     if (!body.trim()) el.append("\u00a0");
     out.append(el);
   }
+  if (fence) out.append(fence);  // an unclosed fence still shows its code
   return out;
 }
 
