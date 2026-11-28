@@ -120,3 +120,12 @@ def test_models_view_rereads_hardware(c, monkeypatch):
     d = c.get("/api/models").json()
     assert d["hardware"]["gpus"][0]["used_gb"] == 3.2
     assert "RX 6800" in d["recommendations"]["budget"]["where"]
+
+
+def test_tasks_refuse_folders_without_access(c, tmp_path):
+    d = tmp_path / "proj"
+    d.mkdir()
+    r = c.post("/api/chat", json={"text": "read it", "scope": str(d)})
+    assert r.status_code == 400 and "Folder access" in r.json()["detail"]
+    assert c.post("/api/settings/folders", json={"path": str(d), "level": "L0"}).status_code == 200
+    assert c.post("/api/chat", json={"text": "read it", "scope": str(d)}).status_code == 200

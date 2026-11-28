@@ -19,6 +19,14 @@ class Decision:
     reason: str
 
 
+def no_access(cfg, scope_dir: str | None) -> str:
+    """Why a task can't be pointed at this folder ("" when it can)."""
+    if scope_dir and not rule_for(cfg, scope_dir):
+        return (f"Tandem has no access to {scope_dir}. Grant it under Settings > Folder access "
+                "(read-only or read-write) first.")
+    return ""
+
+
 def rule_for(cfg, scope_dir: str | None):
     """Most specific autonomy rule covering the folder (longest path wins)."""
     if not scope_dir:

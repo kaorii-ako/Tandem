@@ -191,15 +191,18 @@ async function fillSpaces() {
 }
 
 function fillScopes() {
-  const sel = $("#scope");
-  if (sel.options.length) return;
-  sel.append(h("option", { value: "" }, "No folder"));
+  const sel = $("#scope"), keep = sel.value;
+  sel.replaceChildren(h("option", { value: "" }, "No folder"));  // rebuilt so new grants show up without a reload
   for (const a of settings?.autonomy || []) {
     const name = a.path.split("/").filter(Boolean).pop() || a.path;
     sel.append(h("option", { value: a.path }, `${name} · ${a.level === "L1" ? "can edit a copy" : "read only"}`));
   }
-  try { const last = localStorage.getItem("tandem.scope"); if (last != null) sel.value = last; } catch {}
-  sel.addEventListener("change", () => { try { localStorage.setItem("tandem.scope", sel.value); } catch {} });
+  try { const last = keep || localStorage.getItem("tandem.scope"); if (last != null) sel.value = last; } catch {}
+  if (sel.selectedIndex < 0) sel.value = "";
+  if (!sel.dataset.wired) {
+    sel.dataset.wired = "1";
+    sel.addEventListener("change", () => { try { localStorage.setItem("tandem.scope", sel.value); } catch {} });
+  }
 }
 
 async function refreshChat(force = false) {
@@ -1004,7 +1007,7 @@ function rulesCard(d, reload, err) {
 // ---------- settings ----------
 
 async function loadSettings() {
-  settings = await api("/api/settings");
+  settings = await api("/api/settings"); fillScopes();
   const s = settings, box = $("#settings");
   const cs = s.claude_status;
   const signed = { account: cs.account.signed_in, google_cloud: cs.google.signed_in, vertex: cs.google.signed_in, api_key: cs.api_key.present }[s.claude.auth];

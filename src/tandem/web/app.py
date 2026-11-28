@@ -22,7 +22,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Stre
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from .. import audit, auth, config as config_mod
+from .. import audit, auth, permissions, config as config_mod
 from ..config import AutonomyRule, Price, home
 from ..db import now
 from ..system import detect as detect_mod
@@ -819,6 +819,8 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
             raise HTTPException(403, "only an admin can point tasks at folders on this machine")
         if scope and not Path(scope).expanduser().is_dir():
             raise HTTPException(400, f"not a folder: {scope}")
+        if why := permissions.no_access(config_mod.load(), scope):
+            raise HTTPException(400, why)
 
     @app.post("/api/chat")
     def chat_send(b: ChatIn, request: Request):

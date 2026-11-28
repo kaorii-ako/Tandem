@@ -43,6 +43,10 @@ def cmd_run(a) -> int:
     if not cfg.configured:
         print("Tandem has no local model yet. Run `tandem init` or open the onboarding with `tandem up`.")
         return 1
+    from .permissions import no_access
+    if why := no_access(cfg, a.scope):
+        print(why.replace("under Settings > Folder access", "in the app under Settings > Folder access"))
+        return 1
     team = getattr(a, "team", False)
     tid = tasks.create(conn, a.spec, title=a.title, scope_dir=a.scope, tags=a.tag + (["team"] if team else []),
                        verify=a.verify, pin_local=a.pin_local)
