@@ -15,6 +15,7 @@ effects waits for your approval. Private work never leaves your machine.
 
 ```sh
 uv venv -p 3.12 && uv pip install -e .
+source .venv/bin/activate # puts `tandem` on your PATH (once per terminal)
 tandem app --install      # adds Tandem to your app menu, then: open it from there
 tandem app                # or open it now (starts Tandem in the background if needed)
 tandem service install    # optional: start Tandem at login (systemd user unit / launchd)
@@ -275,8 +276,8 @@ config, not code.
 ## Development
 
 ```sh
-uv pip install -e '.[dev]'
-pytest                    # unit tests + routing evals + safety evals (deterministic; no network, no accounts)
+uv venv -p 3.12 && uv pip install -e '.[dev]'
+.venv/bin/pytest -q       # unit tests + routing evals + safety evals (deterministic; no network, no accounts)
 ```
 
 The evals run the real router and agent loop against scripted models: 33 labelled routing tasks (`local_ok`,

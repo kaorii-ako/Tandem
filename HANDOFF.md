@@ -7,7 +7,7 @@ Read this first. It holds every decision the user made, so a fresh session (loca
 ## Where things stand
 - All seven build-plan steps are built, tested and pushed: Claude ask-first, alerts (Discord, Telegram, ntfy),
   watchdog, stocks paper desk, spaces and agents, connectors, public multi-user mode.
-- Tests: `uv pip install -e '.[dev]' && pytest -q` gives 216 passed, 1 skipped (podman), on Python 3.13 and on
+- Tests: `uv venv && uv pip install -e '.[dev]' && .venv/bin/pytest -q` gives 216 passed, 1 skipped (podman), on Python 3.13 and on
   3.12 (the CI version). GitHub Actions has never run for this repository, not even on main: the workflow is
   active, so Actions is probably disabled or out of minutes on the account. Check repository Settings > Actions.
 - The stock desk ran against **live Yahoo data** (a personal cloud environment `tandem` was created that allows
@@ -69,7 +69,7 @@ Read this first. It holds every decision the user made, so a fresh session (loca
   phones, the signed-in line crowding the phone top bar.
 
 ## Test on the laptop (in this order)
-1. `git checkout claude/vibrant-bohr-6g3vc0 && uv pip install -e '.[dev]' && pytest -q`.
+1. `git checkout claude/vibrant-bohr-6g3vc0 && uv venv && uv pip install -e '.[dev]' && .venv/bin/pytest -q`.
 2. `tandem stocks add NVDA PLTR && tandem stocks run` (already verified against live Yahoo from the cloud).
 3. Alerts: Settings > Alerts, paste the Telegram bot token and chat id, Send test. With `tandem up` running,
    send `/status` to the bot.
