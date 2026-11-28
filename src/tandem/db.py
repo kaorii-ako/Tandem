@@ -12,7 +12,7 @@ from pathlib import Path
 from .config import home
 
 SCHEMA = (Path(__file__).parent / "schema.sql").read_text()
-VERSION = 3
+VERSION = 4
 
 # Additive migrations, applied in order to databases created at an older version.
 MIGRATIONS = {
@@ -27,6 +27,28 @@ MIGRATIONS = {
     ],
     3: [  # small durable state: notifier cursors, watchdog marks
         "CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL)",
+    ],
+    4: [  # stocks: delayed daily bars, watchlist, price alerts, and a paper-trading account (no real money)
+        """CREATE TABLE stock_bars (
+             symbol TEXT NOT NULL, day TEXT NOT NULL, open REAL NOT NULL, high REAL NOT NULL, low REAL NOT NULL,
+             close REAL NOT NULL, volume REAL NOT NULL, PRIMARY KEY (symbol, day))""",
+        """CREATE TABLE stock_watchlist (
+             symbol TEXT PRIMARY KEY, note TEXT NOT NULL DEFAULT '', added_at TEXT NOT NULL)""",
+        """CREATE TABLE stock_alerts (
+             id TEXT PRIMARY KEY, symbol TEXT NOT NULL, op TEXT NOT NULL CHECK (op IN ('above','below')),
+             price REAL NOT NULL, status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','fired','deleted')),
+             created_at TEXT NOT NULL, fired_at TEXT, fired_price REAL)""",
+        """CREATE TABLE paper_account (
+             id INTEGER PRIMARY KEY CHECK (id = 1), cash REAL NOT NULL, start_equity REAL NOT NULL,
+             created_at TEXT NOT NULL)""",
+        """CREATE TABLE paper_positions (
+             symbol TEXT PRIMARY KEY, qty INTEGER NOT NULL CHECK (qty > 0), entry REAL NOT NULL, stop REAL NOT NULL,
+             initial_stop REAL NOT NULL, setup TEXT NOT NULL, partial_taken INTEGER NOT NULL DEFAULT 0,
+             opened_at TEXT NOT NULL, opened_day TEXT NOT NULL)""",
+        """CREATE TABLE paper_trades (
+             id TEXT PRIMARY KEY, symbol TEXT NOT NULL, side TEXT NOT NULL CHECK (side IN ('buy','sell')),
+             qty INTEGER NOT NULL, price REAL NOT NULL, reason TEXT NOT NULL, day TEXT NOT NULL,
+             r_multiple REAL, pnl REAL, created_at TEXT NOT NULL)""",
     ],
 }
 

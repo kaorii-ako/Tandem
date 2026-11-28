@@ -123,6 +123,18 @@ class MemIn(BaseModel):
     procedural: bool = False
     private: bool = False
 
+class SymbolIn(BaseModel):
+    symbol: str
+    remove: bool = False
+
+class AlertIn(BaseModel):
+    symbol: str
+    op: str
+    price: float
+
+class EnableIn(BaseModel):
+    enabled: bool
+
 class SettingsIn(BaseModel):
     daily_usd: float | None = None
     per_task_usd: float | None = None
@@ -659,6 +671,65 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
             return await nt.send("Tandem test", "If you can read this, alerts work.", "notify")
         finally:
             await nt.http.aclose()
+
+    # ---------- stocks (paper trading only) ----------
+
+    from ..stocks import desk as desk_mod, paper as paper_mod
+
+    def _cfg():
+        return app.state.daemon.cfg if app.state.daemon else config_mod.load()
+
+    @app.get("/api/stocks")
+    def stocks_state():
+        return desk_mod.snapshot(conn, _cfg())
+
+    @app.post("/api/stocks/watchlist")
+    def stocks_watch(b: SymbolIn):
+        try:
+            if b.remove:
+                desk_mod.remove_symbol(conn, b.symbol, "human:ui")
+            else:
+                desk_mod.add_symbol(conn, b.symbol, "human:ui")
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        return {"watchlist": desk_mod.watchlist(conn)}
+
+    @app.post("/api/stocks/alerts")
+    def stocks_alert(b: AlertIn):
+        try:
+            return {"id": desk_mod.add_alert(conn, b.symbol, b.op, b.price, "human:ui")}
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/stocks/alerts/{aid}/delete")
+    def stocks_alert_delete(aid: str):
+        n = conn.execute("UPDATE stock_alerts SET status='deleted' WHERE id=? AND status != 'deleted'", (aid,)).rowcount
+        if not n:
+            raise HTTPException(404, "no such alert")
+        audit.log(conn, "human:ui", "stock_alert_deleted", {"id": aid})
+        return {"deleted": True}
+
+    @app.post("/api/stocks/run")
+    async def stocks_run():
+        async with httpx.AsyncClient(timeout=20, follow_redirects=True) as http:
+            sm = await desk_mod.daily(conn, _cfg(), http, actor="human:ui")
+        return {k: v for k, v in sm.items() if k != "rows"}
+
+    @app.post("/api/stocks/enable")
+    def stocks_enable(b: EnableIn):
+        cfg = config_mod.load()
+        cfg.stocks.enabled = b.enabled
+        config_mod.save(cfg)
+        audit.log(conn, "human:ui", "settings_changed", {"stocks_enabled": b.enabled})
+        if app.state.daemon:
+            app.state.daemon.reload()
+        return {"enabled": b.enabled}
+
+    @app.post("/api/stocks/reset")
+    def stocks_reset():
+        paper_mod.reset(conn, _cfg(), "human:ui")
+        conn.execute("DELETE FROM kv WHERE key=?", (desk_mod.LAST_DAY,))
+        return {"reset": True}
 
     @app.get("/api/status")
     def status():

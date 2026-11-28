@@ -85,7 +85,7 @@ function diffView(diff) {
 // ---------- shell: status, kill switch, navigation ----------
 
 let status = null, settings = null;
-const VIEWS = { chat: "Chat", tasks: "Tasks", models: "Models", memory: "Memory", settings: "Settings" };
+const VIEWS = { chat: "Chat", tasks: "Tasks", stocks: "Stocks", models: "Models", memory: "Memory", settings: "Settings" };
 let view = "chat";
 
 function renderStatus() {
@@ -139,7 +139,7 @@ function route() {
     if (k === view) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   }
   renderStatus();
-  ({ chat: loadChat, tasks: loadTasks, models: loadModels, memory: loadMemory, settings: loadSettings })[view]();
+  ({ chat: loadChat, tasks: loadTasks, stocks: loadStocks, models: loadModels, memory: loadMemory, settings: loadSettings })[view]();
   if (view === "chat") $("#msg").focus();
 }
 addEventListener("hashchange", route);
@@ -519,6 +519,99 @@ async function loadMemory(q = "") {
       h("p", {}, m.content),
       h("div", { class: "src" }, `from ${m.source_type}: ${m.source_ref.slice(0, 80)} · ${ago(m.created_at)}`))))
       : h("p", { class: "empty" }, "Nothing remembered yet. Finished tasks leave a short note here."));
+}
+
+// ---------- stocks (paper trading only) ----------
+
+const money = (x) => `$${Number(x).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const num = (x, d = 2) => (x == null ? "–" : Number(x).toFixed(d));
+const signed = (x, d = 2, unit = "") => (x == null ? "–" : `${x >= 0 ? "+" : ""}${num(x, d)}${unit}`);
+
+async function loadStocks() {
+  const box = $("#stocks");
+  const d = await api("/api/stocks");
+  const err = h("p", { class: "error", role: "alert" }), out = h("p", { class: "note" });
+  const act = (fn) => async (e) => {
+    const b = e.currentTarget; b.disabled = true; err.textContent = "";
+    try { await fn(); await loadStocks(); } catch (x) { err.textContent = x.message; b.disabled = false; }
+  };
+  const sym = h("input", { type: "text", placeholder: "Ticker, e.g. NVDA", "aria-label": "Ticker to watch", style: "max-width:200px", autocomplete: "off" });
+  const aSym = h("input", { type: "text", placeholder: "Ticker", "aria-label": "Alert ticker", style: "max-width:120px" });
+  const aOp = h("select", { class: "plainselect", "aria-label": "Alert direction" }, h("option", { value: "above" }, "above"), h("option", { value: "below" }, "below"));
+  const aPx = h("input", { type: "number", min: "0", step: "0.01", placeholder: "Price", "aria-label": "Alert price", style: "max-width:120px" });
+  const st = d.stats, r = d.regime;
+  const kind = { "risk on": "go", mixed: "warn", "risk off": "stop" }[r.label] || "";
+  const setupText = (row) => row.setups.length
+    ? row.setups.map((s) => h("span", { class: `tag ${s.trade ? "" : "inst"}`, title: s.trade ? "the paper desk trades this" : "watch only" }, s.label))
+    : h("span", { class: "why" }, row.ok ? "no setup" : row.why);
+  const rows = d.rows.length ? d.rows : d.watchlist.map((s) => ({ symbol: s, setups: [], ok: false, why: "no prices yet: Run now" }));
+
+  box.replaceChildren(
+    h("div", { class: "lead" },
+      h("div", {}, h("h2", {}, "Stock desk"),
+        h("p", { class: "note" }, statusChip(d.enabled ? "Running" : "Off", d.enabled ? "go" : "warn"), "  ",
+          d.enabled ? `Runs after the US close each weekday${d.last_day ? `; last bar ${d.last_day}` : ""}. Price alerts and news every ${d.rules.alerts_every_min} min while the market is open.`
+            : "Turn it on to run the screener and paper trades after each US close.")),
+      h("div", { class: "actions", style: "margin-top:0" },
+        btn(d.enabled ? "Turn off" : "Turn on", d.enabled ? "quiet" : "on-ground", act(() => api("/api/stocks/enable", { enabled: !d.enabled }))),
+        btn("Run now", "quiet", act(async () => {
+          out.textContent = "Fetching delayed prices…";
+          const res = await api("/api/stocks/run", {});
+          out.textContent = res.ok ? (res.new_day ? `Processed ${res.day}.` : `Already up to date with ${res.day}.`) : res.why;
+          if (res.errors && Object.keys(res.errors).length) err.textContent = Object.entries(res.errors).map(([k, v]) => `${k}: ${v}`).join(" · ");
+        })))),
+    out, err,
+    h("dl", { class: "check" },
+      h("div", {}, h("dt", {}, "Paper equity"), h("dd", {}, money(st.equity))),
+      h("div", {}, h("dt", {}, "Since start"), h("dd", {}, signed(st.return_pct, 2, "%"))),
+      h("div", {}, h("dt", {}, "Closed trades"), h("dd", {}, String(st.closed))),
+      h("div", {}, h("dt", {}, "Win rate · avg R"), h("dd", {}, st.closed ? `${num(st.win_rate, 0)}% · ${num(st.avg_r)}R` : "–")),
+      h("div", {}, h("dt", {}, "Market"), h("dd", {}, statusChip(r.label, kind)))),
+    h("p", { class: "note" }, `${d.rules.benchmark}: ${r.why}. Risk per trade ${d.rules.risk_pct}% of equity at full size, stop at the day's low or ${d.rules.stop_pct}%, a third sold at ${d.rules.partial_r}R, the rest when it closes below the 10 EMA.`),
+
+    h("h2", {}, "Watchlist"),
+    h("div", { class: "searchbar" }, sym, btn("Watch", "on-ground", act(() => api("/api/stocks/watchlist", { symbol: sym.value })))),
+    rows.length ? h("div", { class: "board stocks" },
+      h("div", { class: "row head" }, h("span", {}, "Ticker"), h("span", {}, "Close"), h("span", { class: "opt" }, "RS"), h("span", { class: "opt" }, "ADR"),
+        h("span", { class: "opt" }, "vs 50 SMA"), h("span", {}, "Setups"), h("span", {})),
+      rows.map((row) => h("div", { class: "row" },
+        h("span", { class: "name" }, row.symbol, row.trend ? h("span", { class: "why" }, "uptrend") : null),
+        h("span", { class: "fit" }, num(row.close)), h("span", { class: "fit opt" }, row.rs_rank ?? "–"),
+        h("span", { class: "fit opt" }, row.adr == null ? "–" : `${num(row.adr, 1)}%`),
+        h("span", { class: "fit opt" }, signed(row.ext50, 0, "%")),
+        h("span", { class: "setups" }, setupText(row)),
+        btn("Remove", "quiet", act(() => api("/api/stocks/watchlist", { symbol: row.symbol, remove: true }))))))
+      : h("p", { class: "empty" }, "Nothing watched yet. Add a few strong stocks to start."),
+
+    h("h2", {}, "Paper positions"),
+    d.positions.length ? h("div", { class: "board stocks pos" }, d.positions.map((p) => h("div", { class: "row" },
+      h("span", { class: "name" }, p.symbol, h("span", { class: "why" }, p.setup)),
+      h("span", { class: "fit" }, `${p.qty} @ ${num(p.entry)}`), h("span", { class: "fit" }, `stop ${num(p.stop)}`),
+      h("span", { class: "fit" }, `now ${num(p.last)}`), h("span", { class: "fit" }, signed(p.r_now, 1, "R")),
+      h("span", { class: "fit" }, p.partial_taken ? "third taken, trailing" : ""))))
+      : h("p", { class: "empty" }, "No open paper positions."),
+
+    h("h2", {}, "Price alerts"),
+    h("div", { class: "searchbar" }, aSym, aOp, aPx,
+      btn("Add alert", "quiet", act(() => api("/api/stocks/alerts", { symbol: aSym.value, op: aOp.value, price: Number(aPx.value) })))),
+    d.alerts.length ? h("div", { class: "board stocks pos" }, d.alerts.map((a) => h("div", { class: "row" },
+      h("span", { class: "name" }, a.symbol), h("span", { class: "fit" }, `${a.op} ${num(a.price)}`),
+      h("span", {}, statusChip(a.status === "fired" ? `Fired at ${num(a.fired_price)}` : "Active", a.status === "fired" ? "go" : "")),
+      h("span", {}), h("span", {}),
+      a.status === "active" ? btn("Delete", "quiet", act(() => api(`/api/stocks/alerts/${a.id}/delete`, {}))) : h("span", {}))))
+      : h("p", { class: "empty" }, "No alerts. You get a DM when a price crosses the level you set."),
+
+    h("h2", {}, "Recent paper trades"),
+    d.trades.length ? h("div", { class: "auditlog" }, d.trades.map((t) => h("div", {},
+      h("span", {}, t.day), h("span", {}, `${t.side} ${t.qty} ${t.symbol}`),
+      h("span", {}, `${num(t.price)}${t.r_multiple != null ? ` · ${signed(t.r_multiple, 1, "R")}` : ""}`),
+      h("span", { title: t.reason }, t.reason)))) : h("p", { class: "empty" }, "No trades yet."),
+
+    h("p", { class: "note", style: "margin-top:28px" }, "Paper trading only: no brokerage, no real money, free delayed prices that can be wrong or late. ",
+      "The rules are a fixed reading of third-party summaries of Martin Luk's and Ariel Hernandez's discretionary momentum styles. They only flag candidates; neither trader made or checked them. Not investment advice."),
+    h("div", { class: "actions" }, btn("Reset paper account", "quiet", act(async () => {
+      if (confirm("Reset the paper account? Positions and trade history are cleared.")) await api("/api/stocks/reset", {});
+    }))));
 }
 
 // ---------- settings ----------

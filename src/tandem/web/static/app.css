@@ -559,3 +559,18 @@ pre.diff .hunk { color: var(--ink-3); }
 .md .mdli { padding-left: 18px; position: relative; }
 .md .mdli::before { content: ""; position: absolute; left: 4px; top: 0.65em; width: 6px; height: 6px; border-radius: 1px; background: var(--ink-3); }
 .md code { background: var(--inset); padding: 1px 6px; border-radius: 2px; color: var(--ink); }
+
+/* stocks */
+.stocks .row { grid-template-columns: minmax(90px, 1fr) 80px 48px 64px 80px minmax(0, 3fr) auto; padding: 8px 0; min-height: 52px; }
+.stocks.pos .row { grid-template-columns: minmax(120px, 1.4fr) 110px 100px 100px 70px minmax(0, 1fr); }
+.stocks .row.head { min-height: 36px; color: var(--ink-3); font-size: 0.875rem; }
+.stocks .name { font-weight: 700; }
+.stocks .why { display: block; color: var(--ink-3); font-size: 0.875rem; font-weight: 400; }
+.stocks .setups { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.stocks .setups .tag { white-space: normal; text-transform: none; letter-spacing: 0; font-size: 0.8125rem; font-weight: 600; margin: 0; }
+@media (max-width: 900px) {
+  .stocks .row { grid-template-columns: 1fr auto auto; }
+  .stocks .opt, .stocks .row.head { display: none; }
+  .stocks .setups { grid-column: 1 / -1; grid-row: 2; }
+  .stocks.pos .row { grid-template-columns: 1fr 1fr; }
+}

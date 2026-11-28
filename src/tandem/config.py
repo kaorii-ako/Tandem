@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator
 
 Level = Literal["L0", "L1"]
 Tier = Literal["read", "sandbox_write", "external"]
@@ -197,6 +197,30 @@ class WatchdogCfg(Strict):
     systemd_units: bool = True  # failed `systemctl --user` units
 
 
+class StocksCfg(Strict):
+    """Watchlist alerts and a paper-trading simulator. Delayed free prices; no brokerage, no real money."""
+    enabled: bool = False
+    benchmark: str = "SPY"  # market condition: scales how much risk new trades take
+    starting_cash: float = 100_000
+    risk_pct: float = 0.75  # of equity per trade at full exposure (the styles use roughly 0.5-1%)
+    stop_pct: float = 3.0  # widest stop; the day's low is used when it is tighter
+    partial_r: float = 3.0  # sell a third here
+    max_positions: int = 6
+    max_position_pct: float = 25
+    extended_pct: float = 30  # this far above the 50-day SMA counts as very extended (watch only)
+    min_adr_pct: float = 3.0  # skip names that don't move enough for this style
+    daily_after: str = "16:20"  # New York time; the daily run uses that day's closing bar
+    alerts_every_min: float = 15  # price alert and news checks during US market hours
+    news: bool = True
+
+    @field_validator("risk_pct")
+    @classmethod
+    def _risk(cls, v):
+        if not 0 < v <= 2:
+            raise ValueError("risk_pct must be above 0 and at most 2 (% of equity per trade)")
+        return v
+
+
 class DaemonCfg(Strict):
     concurrency: int = 2
     port: int = 7777
@@ -221,6 +245,7 @@ class Config(Strict):
     harness: HarnessCfg = HarnessCfg()
     notify: NotifyCfg = NotifyCfg()
     watchdog: WatchdogCfg = WatchdogCfg()
+    stocks: StocksCfg = StocksCfg()
     daemon: DaemonCfg = DaemonCfg()
 
     @property

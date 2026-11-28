@@ -267,8 +267,10 @@ def cmd_up(a) -> int:
     from .proposals import Proposer
     from .scheduler import Scheduler
     daemon = Daemon(cfg, conn)
+    from .stocks.desk import Desk
     from .watchdog import Watchdog
-    daemon.extras = [Scheduler(daemon).run(), Proposer(daemon).run(), Notifier(daemon).run(), Watchdog(daemon).run()]
+    daemon.extras = [Scheduler(daemon).run(), Proposer(daemon).run(), Notifier(daemon).run(), Watchdog(daemon).run(),
+                     Desk(daemon).run()]
     app = create_app(conn, daemon=daemon, port=port)
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
     where = "" if cfg.configured else "/onboarding"
@@ -366,6 +368,62 @@ def cmd_notify(a) -> int:
     for ch, r in res.items():
         print(f"  {ch:<9} {r}")
     return 0 if all(r == "ok" for r in res.values()) else 1
+
+
+def cmd_stocks(a) -> int:
+    import asyncio
+    import httpx
+    from .stocks import desk, paper
+    cfg = config.load()
+    conn = _conn(cfg)
+    try:
+        if a.action == "add":
+            for s in a.args:
+                print(f"watching {desk.add_symbol(conn, s, 'human:cli')}")
+        elif a.action == "remove":
+            for s in a.args:
+                desk.remove_symbol(conn, s, "human:cli")
+                print(f"stopped watching {s.upper()}")
+        elif a.action == "alert":
+            if len(a.args) != 3:
+                print("usage: tandem stocks alert NVDA above 150")
+                return 1
+            desk.add_alert(conn, a.args[0], a.args[1], float(a.args[2]), "human:cli")
+            print(f"alert set: {a.args[0].upper()} {a.args[1]} {a.args[2]}")
+        elif a.action == "run":
+            async def go():
+                async with httpx.AsyncClient(timeout=20, follow_redirects=True) as http:
+                    return await desk.daily(conn, cfg, http, actor="human:cli")
+            sm = asyncio.run(go())
+            for s, e in (sm.get("errors") or {}).items():
+                print(f"  {s}: {e}")
+            if not sm.get("ok"):
+                print(sm.get("why"))
+                return 1
+            print(desk.summary_text(sm) if sm.get("new_day") else f"already up to date with {sm['day']}")
+        elif a.action == "reset":
+            paper.reset(conn, cfg, "human:cli")
+            conn.execute("DELETE FROM kv WHERE key=?", (desk.LAST_DAY,))
+            print(f"paper account reset to ${cfg.stocks.starting_cash:,.0f}")
+        else:
+            snap = desk.snapshot(conn, cfg)
+            r, st = snap["regime"], snap["stats"]
+            print(f"stock desk  {'on' if snap['enabled'] else 'off (stocks: enabled: true)'}   market: {r['label']} ({r['why']})")
+            print(f"paper       equity ${st['equity']:,.2f} ({st['return_pct']:+.2f}%), cash ${st['cash']:,.2f},"
+                  f" {st['closed']} closed trades" + (f", win rate {st['win_rate']}%, avg {st['avg_r']}R" if st['closed'] else ""))
+            print("watchlist   " + (", ".join(snap["watchlist"]) or "empty (tandem stocks add NVDA)"))
+            for p in snap["positions"]:
+                print(f"  holding {p['qty']} {p['symbol']} from {p['entry']:.2f}, stop {p['stop']:.2f}, now {p['last']:.2f}"
+                      f" ({p['r_now']:+.1f}R)")
+            for row in snap["rows"]:
+                tags = "; ".join(("TRADE " if s["trade"] else "") + s["label"] for s in row["setups"])
+                rank = row.get("rs_rank")
+                print(f"  {row['symbol']:<6} RS {rank if rank is not None else '-':>3}  {'trend' if row.get('trend') else '     '}  {tags}")
+            print("Paper trading only. Rules are a rough reading of discretionary styles, not advice.")
+    except ValueError as e:
+        print(e)
+        return 1
+    return 0
 
 
 def _last_diff(conn, task_ref):
@@ -680,6 +738,11 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("notify", help="alerts by Discord, Telegram or ntfy: check or send a test")
     s.add_argument("action", choices=["status", "test"])
     s.set_defaults(fn=cmd_notify)
+
+    s = sub.add_parser("stocks", help="watchlist, alerts and the paper-trading desk (no real money)")
+    s.add_argument("action", nargs="?", default="status", choices=["status", "add", "remove", "alert", "run", "reset"])
+    s.add_argument("args", nargs="*")
+    s.set_defaults(fn=cmd_stocks)
 
     s = sub.add_parser("allow-claude", help="say yes to Claude for one task (Claude is never used without it)")
     s.add_argument("task")
