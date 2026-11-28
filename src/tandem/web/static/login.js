@@ -21,15 +21,23 @@ $("#form").addEventListener("submit", async (e) => {
   try {
     const r = await fetch(signingUp ? "/api/auth/signup" : "/api/auth/login", {
       method: "POST", headers: { "Content-Type": "application/json" }, credentials: "same-origin",
-      body: JSON.stringify({ username: $("#username").value.trim(), password: $("#password").value }),
+      body: JSON.stringify({ username: $("#username").value.trim(), password: $("#password").value, code: $("#code").value.trim() }),
     });
     const d = await r.json().catch(() => ({}));
+    if (d.need_code) {  // password was right; now the code
+      const first = $("#code-field").hidden;
+      $("#code-field").hidden = false;
+      $("#code").focus();
+      b.disabled = false;
+      if (first) { $("#code").value = ""; return; }
+      throw new Error(d.detail);
+    }
     if (!r.ok) throw new Error(typeof d.detail === "string" ? d.detail : d.error || r.statusText);
     location.href = "/app";
   } catch (x) {
     $("#error").textContent = x.message;
     b.disabled = false;
-    $("#password").select();
+    if ($("#code-field").hidden) $("#password").select(); else $("#code").select();
   }
 });
 $("#username").focus();

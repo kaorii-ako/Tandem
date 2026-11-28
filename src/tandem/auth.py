@@ -180,3 +180,85 @@ def can_see(user: User, owner_id: str | None) -> bool:
     if user.id is None:
         return owner_id is None
     return owner_id == user.id or (user.admin and owner_id is None)
+
+
+# ---------- two-factor sign-in (TOTP, RFC 6238: any authenticator app) ----------
+
+_used_codes: dict[str, int] = {}  # user id -> last accepted time step (no code works twice)
+
+
+def totp(secret_b32: str, step: int) -> str:
+    import base64
+    import struct
+    key = base64.b32decode(secret_b32 + "=" * (-len(secret_b32) % 8))
+    digest = hmac.new(key, struct.pack(">Q", step), "sha1").digest()
+    o = digest[-1] & 0x0F
+    return f"{(struct.unpack('>I', digest[o:o + 4])[0] & 0x7FFFFFFF) % 1_000_000:06d}"
+
+
+def totp_check(user_id: str, secret_b32: str, code: str, at: float | None = None) -> bool:
+    code = (code or "").strip().replace(" ", "")
+    if not (len(code) == 6 and code.isdigit()):
+        return False
+    step = int((at or time.time()) // 30)
+    for s in (step - 1, step, step + 1):  # a 30-second clock drift either way
+        if hmac.compare_digest(totp(secret_b32, s), code) and _used_codes.get(user_id, -1) < s:
+            _used_codes[user_id] = s
+            return True
+    return False
+
+
+def totp_begin(conn, user: User) -> dict:
+    """A new secret, stored sealed but not active until confirmed with a code."""
+    import base64
+
+    from . import vault
+    secret = base64.b32encode(secrets.token_bytes(20)).decode().rstrip("=")
+    conn.execute("UPDATE users SET totp_enc=?, totp_on=0 WHERE id=?", (vault.seal(secret), user.id))
+    uri = f"otpauth://totp/Tandem:{user.name}?secret={secret}&issuer=Tandem&digits=6&period=30"
+    return {"secret": secret, "uri": uri}
+
+
+def _secret(conn, user_id: str) -> str | None:
+    from . import vault
+    r = row(conn, "SELECT totp_enc FROM users WHERE id=?", user_id)
+    return vault.unseal(r["totp_enc"]) if r and r["totp_enc"] else None
+
+
+def totp_confirm(conn, user: User, code: str) -> bool:
+    s = _secret(conn, user.id)
+    if not s or not totp_check(user.id, s, code):
+        return False
+    conn.execute("UPDATE users SET totp_on=1 WHERE id=?", (user.id,))
+    audit.log(conn, f"human:{user.name}", "two_factor_on", {"user": user.id})
+    return True
+
+
+def totp_off(conn, user_id: str, actor: str) -> None:
+    conn.execute("UPDATE users SET totp_on=0, totp_enc=NULL WHERE id=?", (user_id,))
+    audit.log(conn, actor, "two_factor_off", {"user": user_id})
+
+
+def totp_required(conn, user_id: str) -> bool:
+    r = row(conn, "SELECT totp_on FROM users WHERE id=?", user_id)
+    return bool(r and r["totp_on"])
+
+
+def totp_verify(conn, user_id: str, code: str) -> bool:
+    s = _secret(conn, user_id)
+    return bool(s and totp_check(user_id, s, code))
+
+
+def change_password(conn, user: User, old: str, new: str) -> None:
+    r = row(conn, "SELECT username, pw_hash FROM users WHERE id=?", user.id)
+    if not r or not verify_password(old or "", r["pw_hash"]):
+        raise PermissionError("your current password is wrong")
+    set_password(conn, r["username"], new, f"human:{user.name}")
+
+
+def enable_user(conn, username: str, actor: str) -> None:
+    u = row(conn, "SELECT id FROM users WHERE username=?", username)
+    if not u:
+        raise ValueError(f"no user {username}")
+    conn.execute("UPDATE users SET disabled=0 WHERE id=?", (u["id"],))
+    audit.log(conn, actor, "user_enabled", {"user": u["id"]})

@@ -12,7 +12,7 @@ from pathlib import Path
 from .config import home
 
 SCHEMA = (Path(__file__).parent / "schema.sql").read_text()
-VERSION = 6
+VERSION = 7
 
 # Additive migrations, applied in order to databases created at an older version.
 MIGRATIONS = {
@@ -79,6 +79,16 @@ MIGRATIONS = {
         "CREATE INDEX tasks_owner ON tasks(owner_id, created_at)",
         "ALTER TABLE chat ADD COLUMN owner_id TEXT",
         "ALTER TABLE memories ADD COLUMN owner_id TEXT",
+    ],
+    7: [  # public mode: each person's own model account (encrypted key) and optional two-factor sign-in
+        """CREATE TABLE user_models (
+             user_id TEXT PRIMARY KEY REFERENCES users(id),
+             provider TEXT NOT NULL CHECK (provider IN ('anthropic','openai')),
+             model TEXT NOT NULL, base_url TEXT NOT NULL DEFAULT '', key_enc TEXT NOT NULL,
+             in_per_mtok REAL NOT NULL, out_per_mtok REAL NOT NULL, daily_usd REAL NOT NULL,
+             key_hint TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL)""",
+        "ALTER TABLE users ADD COLUMN totp_enc TEXT",
+        "ALTER TABLE users ADD COLUMN totp_on INTEGER NOT NULL DEFAULT 0",
     ],
 }
 

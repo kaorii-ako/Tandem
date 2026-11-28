@@ -252,7 +252,7 @@ h2:first-child { margin-top: 0; }
 
 .field { display: grid; gap: 6px; }
 .field label { color: var(--ink-2); font-weight: 500; font-size: 0.9375rem; }
-input[type="text"], input[type="number"], input[type="url"] {
+input[type="text"], input[type="number"], input[type="url"], input[type="password"] {
   font: 500 1rem/1.2 var(--font); color: var(--ink);
   background: var(--ground); border: 1px solid var(--rule); border-radius: var(--radius);
   padding: 12px 14px; min-height: 48px; width: 100%;
@@ -626,3 +626,9 @@ pre.diff .hunk { color: var(--ink-3); }
 .signin .btn { justify-self: start; }
 .linkish { background: none; border: 0; padding: 0; font: inherit; color: var(--sign); cursor: pointer; text-decoration: underline; }
 .side-foot .who { display: flex; justify-content: space-between; align-items: center; gap: 8px; color: var(--ink-2); font-size: 0.875rem; }
+
+/* account */
+.card.wide { max-width: 900px; margin: 0 0 22px; padding: 20px 22px; }
+.card.wide h2 { margin: 0 0 6px; }
+.card.wide h3 { margin: 22px 0 8px; font-size: 1rem; color: var(--ink-2); }
+.field .plainselect { width: 100%; min-height: 48px; }

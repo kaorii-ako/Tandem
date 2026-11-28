@@ -120,7 +120,7 @@ def test_csrf_and_headers(setup):
 def test_sessions_end(setup):
     conn, _ = setup
     c = client(conn, "alice")
-    assert c.get("/api/status").json()["user"] == {"name": "alice", "admin": False, "public": True}
+    assert c.get("/api/status").json()["user"] == {"name": "alice", "admin": False, "public": True, "own_model": False}
     assert c.post("/api/auth/logout").json() == {"signed_out": True}
     assert c.get("/api/status").status_code == 401
     c2 = client(conn, "alice")
@@ -309,7 +309,7 @@ def test_single_user_mode_is_unchanged(tmp_path):
     config.save(cfg)
     conn = db.connect(embed_dim=4)
     c = TestClient(create_app(conn))
-    assert c.get("/api/status").json()["user"] == {"name": "you", "admin": True, "public": False}
+    assert c.get("/api/status").json()["user"] == {"name": "you", "admin": True, "public": False, "own_model": False}
     assert c.post("/api/chat", json={"text": "x"}).status_code == 403  # no token
     from tandem.web.app import token
     c.headers["X-Tandem-Token"] = token()

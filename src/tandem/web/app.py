@@ -111,6 +111,29 @@ class LoginIn(BaseModel):
 class SignInIn(BaseModel):
     username: str
     password: str
+    code: str = ""
+
+class PasswordIn(BaseModel):
+    old: str = ""
+    new: str
+
+class CodeIn(BaseModel):
+    code: str = ""
+    password: str = ""
+
+class ModelAccountIn(BaseModel):
+    provider: str
+    model: str
+    api_key: str = ""
+    base_url: str = ""
+    in_per_mtok: float
+    out_per_mtok: float
+    daily_usd: float
+
+class NewUserIn(BaseModel):
+    username: str
+    password: str
+    admin: bool = False
 
 class ChatIn(BaseModel):
     text: str
@@ -239,7 +262,7 @@ def save_profile(conn, detected: dict | None = None, probe: dict | None = None) 
 # Public mode: paths only admins may use (machine setup, money, accounts, the shared paper desk, oversight).
 ADMIN_ONLY = ("/onboarding", "/dashboard", "/api/onboarding", "/api/jobs", "/api/llama", "/api/claude", "/api/harness",
               "/api/models", "/api/settings", "/api/notify", "/api/connectors", "/api/stocks", "/api/audit",
-              "/api/proposals", "/api/kill/release")
+              "/api/proposals", "/api/kill/release", "/api/users")
 OPEN = {("GET", "/login"), ("POST", "/api/auth/login"), ("POST", "/api/auth/signup"), ("GET", "/api/auth/me")}
 COOKIE = "tandem_session"
 CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; "
@@ -247,7 +270,7 @@ CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inlin
 
 
 def admin_only(method: str, path: str) -> bool:
-    return path.startswith(ADMIN_ONLY) or bool(re.fullmatch(r"/api/tasks/[^/]+/allow-claude", path))
+    return path.startswith(ADMIN_ONLY)
 
 
 def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
@@ -353,6 +376,16 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
             ip_limiter.fail(ip)
             audit.log(conn, "anonymous", "sign_in_failed", {"username": b.username[:40]})
             raise HTTPException(401, "wrong username or password")
+        if auth.totp_required(conn, user.id):
+            if not b.code:
+                return JSONResponse({"detail": "enter the 6-digit code from your authenticator app",
+                                     "need_code": True}, status_code=401)
+            if not auth.totp_verify(conn, user.id, b.code):
+                limiter.fail(key)
+                ip_limiter.fail(ip)
+                audit.log(conn, "anonymous", "sign_in_failed", {"username": b.username[:40], "step": "code"})
+                return JSONResponse({"detail": "that code didn't match; try the next one", "need_code": True},
+                                    status_code=401)
         limiter.ok(key)
         return _signed_in(user, request)
 
@@ -378,6 +411,126 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         r = JSONResponse({"signed_out": True})
         r.delete_cookie(COOKIE, path="/")
         return r
+
+    # ---------- your account (public mode) and user management (admins) ----------
+
+    from ..models import accounts as accounts_mod
+
+    def _public_only():
+        if not pub.enabled:
+            raise HTTPException(404, "accounts are off (single-user install)")
+
+    @app.get("/api/account")
+    def account(request: Request):
+        _public_only()
+        u = me(request)
+        acc = accounts_mod.get(conn, u.id)
+        return {"name": u.name, "admin": u.admin, "two_factor": auth.totp_required(conn, u.id),
+                "model": acc.view() if acc else None,
+                "spent_today": round(accounts_mod.spent_today(conn, u.id), 4) if acc else 0,
+                "claude_prices": yaml.safe_load(detect_mod.CATALOG.read_text())["claude"]["prices"]}
+
+    @app.post("/api/account/password")
+    async def account_password(b: PasswordIn, request: Request):
+        _public_only()
+        try:
+            await asyncio.to_thread(auth.change_password, conn, me(request), b.old, b.new)
+        except PermissionError as e:
+            raise HTTPException(403, str(e))
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        return _signed_in(me(request), request)  # every old session ended; this browser stays signed in
+
+    @app.post("/api/account/2fa/begin")
+    def account_2fa_begin(request: Request):
+        _public_only()
+        if auth.totp_required(conn, me(request).id):
+            raise HTTPException(409, "two-factor sign-in is already on")
+        return auth.totp_begin(conn, me(request))
+
+    @app.post("/api/account/2fa/confirm")
+    def account_2fa_confirm(b: CodeIn, request: Request):
+        _public_only()
+        if not auth.totp_confirm(conn, me(request), b.code):
+            raise HTTPException(400, "that code didn't match; check the time on your phone and try again")
+        return {"two_factor": True}
+
+    @app.post("/api/account/2fa/off")
+    async def account_2fa_off(b: CodeIn, request: Request):
+        _public_only()
+        u = me(request)
+        r = conn.execute("SELECT pw_hash FROM users WHERE id=?", (u.id,)).fetchone()
+        if not await asyncio.to_thread(auth.verify_password, b.password, r["pw_hash"]):
+            raise HTTPException(403, "your password is wrong")
+        auth.totp_off(conn, u.id, f"human:{u.name}")
+        return {"two_factor": False}
+
+    @app.post("/api/account/model")
+    def account_model(b: ModelAccountIn, request: Request):
+        _public_only()
+        u = me(request)
+        try:
+            return accounts_mod.save(conn, u.id, actor=f"human:{u.name}", **b.model_dump()).view()
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/account/model/delete")
+    def account_model_delete(request: Request):
+        _public_only()
+        u = me(request)
+        accounts_mod.remove(conn, u.id, f"human:{u.name}")
+        return {"removed": True}
+
+    @app.post("/api/account/model/verify")
+    async def account_model_verify(request: Request):
+        _public_only()
+        acc = accounts_mod.get(conn, me(request).id)
+        if not acc:
+            raise HTTPException(404, "no model account saved")
+        return await accounts_mod.verify(conn, acc, config_mod.load())
+
+    @app.get("/api/users")
+    def users_list():
+        _public_only()
+        rows_ = auth.list_users(conn)
+        on = {r[0] for r in conn.execute("SELECT id FROM users WHERE totp_on=1")}
+        own = {r[0] for r in conn.execute("SELECT user_id FROM user_models")}
+        return [{**u, "two_factor": u["id"] in on, "own_model": u["id"] in own} for u in rows_]
+
+    @app.post("/api/users")
+    async def users_add(b: NewUserIn, request: Request):
+        _public_only()
+        try:
+            await asyncio.to_thread(auth.create_user, conn, b.username, b.password, admin=b.admin,
+                                    actor=f"human:{me(request).name}")
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        return users_list()
+
+    @app.post("/api/users/{name}/{action}")
+    async def users_action(name: str, action: str, request: Request, b: CodeIn | None = None):
+        _public_only()
+        u = me(request)
+        actor = f"human:{u.name}"
+        if name.lower() == u.name.lower() and action == "disable":
+            raise HTTPException(400, "you can't disable yourself")
+        try:
+            if action == "disable":
+                auth.disable_user(conn, name, actor)
+            elif action == "enable":
+                auth.enable_user(conn, name, actor)
+            elif action == "password":
+                await asyncio.to_thread(auth.set_password, conn, name, (b.password if b else ""), actor)
+            elif action == "2fa-off":
+                r = conn.execute("SELECT id FROM users WHERE username=?", (name,)).fetchone()
+                if not r:
+                    raise ValueError(f"no user {name}")
+                auth.totp_off(conn, r["id"], actor)
+            else:
+                raise HTTPException(404, "unknown action")
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        return users_list()
 
     @app.get("/api/auth/me")
     def who(request: Request):
@@ -644,7 +797,8 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         w, a = auth.visible(u)
         msgs = [dict(r) for r in conn.execute(f"SELECT * FROM chat WHERE {w} ORDER BY id DESC LIMIT ?",
                                               (*a, min(limit, 500)))][::-1]
-        return {"messages": msgs, "tasks": {m["task_id"]: _task_view(m["task_id"], u.admin) for m in msgs if m["task_id"]},
+        esc = _can_escalate(u)
+        return {"messages": msgs, "tasks": {m["task_id"]: _task_view(m["task_id"], esc) for m in msgs if m["task_id"]},
                 "proposals": proposals_mod.pending(conn) if u.admin else [], "status": status(request)}
 
     def _check_scope(u: auth.User, scope: str | None) -> None:
@@ -1016,7 +1170,8 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
                 "spent_today": round(cost.spent_today(conn), 4) if u.admin else None, "daily_cap": cfg.budget.daily_usd,
                 "counts": counts, "approvals": len(approvals_mod.pending(conn, u)),
                 "proposals": len(proposals_mod.pending(conn)) if u.admin else 0, "proactive": cfg.proactive.enabled,
-                "user": {"name": u.name, "admin": u.admin, "public": pub.enabled}}
+                "user": {"name": u.name, "admin": u.admin, "public": pub.enabled,
+                         "own_model": bool(u.id and accounts_mod.get(conn, u.id))}}
 
     @app.get("/api/board")
     def board(request: Request):
@@ -1039,7 +1194,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
                                               (task_id,))]
         cfg = app.state.daemon.cfg if app.state.daemon else config_mod.load()
         held = [t] + [tasks.get(conn, k["id"]) for k in kids if k["status"] == "held_for_claude"]
-        asks = (me(request).admin and cfg.claude.ask_first and not t["pin_local"] and t["status"] == "held_for_claude"
+        asks = (_can_escalate(me(request)) and cfg.claude.ask_first and not t["pin_local"] and t["status"] == "held_for_claude"
                 and any("claude_ok" not in x["tags"] for x in held))
         return {"task": t, "runs": runs, "children": kids, "can_allow_claude": asks}
 
@@ -1052,8 +1207,8 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         if b.verify and not u.admin:
             raise HTTPException(403, "only an admin can set a verify command (it runs on this machine)")
         tags = b.tags + (["team"] if b.team else [])
-        if not u.admin:
-            tags = [t for t in tags if t != "claude_ok"]  # spending Claude is an admin decision
+        if not _can_escalate(u):
+            tags = [t for t in tags if t != "claude_ok"]  # no account of theirs to spend
         tid = tasks.create(conn, b.spec, scope_dir=b.scope or None, tags=tags, owner_id=u.id,
                            verify=b.verify or None, pin_local=b.pin_local, source="ui",
                            actor=f"human:{u.name if u.id else 'ui'}")
@@ -1087,11 +1242,18 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         audit.log(conn, "human:ui", "sandbox_discarded", {}, task_id=task_id)
         return {"discarded": True}
 
+    def _can_escalate(u: auth.User) -> bool:
+        """Admins decide on the machine's Claude; anyone else only on their own model account."""
+        return u.admin or accounts_mod.get(conn, u.id) is not None
+
     @app.post("/api/tasks/{task_id}/allow-claude")
     def allow_claude(task_id: str, request: Request):
+        u = me(request)
         _task(request, task_id)
+        if not _can_escalate(u):
+            raise HTTPException(403, "add your own model account under Account first")
         try:
-            requeued = tasks.allow_claude(conn, task_id, "human:ui")
+            requeued = tasks.allow_claude(conn, task_id, f"human:{u.name if u.id else 'ui'}")
         except ValueError as e:
             raise HTTPException(409, str(e))
         if app.state.daemon:

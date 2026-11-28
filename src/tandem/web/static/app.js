@@ -86,7 +86,7 @@ function diffView(diff) {
 // ---------- shell: status, kill switch, navigation ----------
 
 let status = null, settings = null;
-const VIEWS = { chat: "Chat", tasks: "Tasks", spaces: "Spaces", stocks: "Stocks", models: "Models", memory: "Memory", settings: "Settings" };
+const VIEWS = { chat: "Chat", tasks: "Tasks", spaces: "Spaces", stocks: "Stocks", account: "Account", models: "Models", memory: "Memory", settings: "Settings" };
 let view = "chat";
 
 // Public mode: non-admins don't see the machine's models, settings or the shared paper desk.
@@ -94,8 +94,10 @@ const ADMIN_VIEWS = ["stocks", "models", "settings"];
 function applyUser(u) {
   if (!u) return;
   for (const v of ADMIN_VIEWS) $(`.nav a[data-view="${v}"]`).closest("li").hidden = !u.admin;
-  $("#scope").closest("label").hidden = !u.admin;  // folders on this machine and Claude are the admin's
-  $("#opt-review").closest("label").hidden = !u.admin;
+  $(`.nav a[data-view="account"]`).closest("li").hidden = !u.public;
+  $("#scope").closest("label").hidden = !u.admin;  // folders on this machine are the admin's
+  $("#opt-review").closest("label").hidden = !(u.admin || u.own_model);  // a review needs a model account
+  if (!u.public && view === "account") location.hash = "#chat";
   let who = $("#who");
   if (u.public && !who) {
     who = h("div", { class: "who", id: "who" }, h("span", {}, `Signed in as ${u.name}`),
@@ -157,7 +159,7 @@ function route() {
     if (k === view) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   }
   renderStatus();
-  ({ chat: loadChat, tasks: loadTasks, spaces: loadSpaces, stocks: loadStocks, models: loadModels, memory: loadMemory, settings: loadSettings })[view]();
+  ({ chat: loadChat, tasks: loadTasks, spaces: loadSpaces, stocks: loadStocks, account: loadAccount, models: loadModels, memory: loadMemory, settings: loadSettings })[view]();
   if (view === "chat") $("#msg").focus();
 }
 addEventListener("hashchange", route);
@@ -654,6 +656,126 @@ function spaceCard(s, d, act) {
         })))),
     s.recent.length ? h("div", { class: "auditlog", style: "margin-top:14px" }, s.recent.map((t) => h("div", {},
       h("span", {}, ago(t.updated_at)), h("span", {}, LABEL[t.status] || t.status), h("span", {}, short(t.id)), h("span", { title: t.title }, t.title)))) : null);
+}
+
+// ---------- account (public mode): password, two-factor, your own model, users ----------
+
+async function loadAccount() {
+  const box = $("#account");
+  const d = await api("/api/account");
+  const err = h("p", { class: "error", role: "alert" }), out = h("p", { class: "note" });
+  const act = (fn, done) => async (e) => {
+    const b = e.currentTarget; b.disabled = true; err.textContent = ""; out.textContent = "";
+    try { await fn(); if (done) say(done); await loadAccount(); } catch (x) { err.textContent = x.message; b.disabled = false; }
+  };
+  const field = (label, input) => h("div", { class: "field" }, h("label", {}, label), input);
+  const pw = (id, ac, ph) => h("input", { type: "password", id, autocomplete: ac, placeholder: ph || "" });
+
+  // password
+  const oldPw = pw("pw-old", "current-password"), newPw = pw("pw-new", "new-password", "at least 10 characters");
+  const pwCard = h("section", { class: "card wide" }, h("h2", {}, "Password"),
+    h("div", { class: "fields" }, field("Current password", oldPw), field("New password", newPw)),
+    h("div", { class: "actions" }, btn("Change password", "quiet", act(async () => {
+      const r = await api("/api/account/password", { old: oldPw.value, new: newPw.value });
+      document.querySelector('meta[name="tandem-token"]').content = r.csrf;
+    }, "Password changed; other devices are signed out"))));
+
+  // two-factor
+  const tfa = h("section", { class: "card wide" }, h("h2", {}, "Two-factor sign-in"));
+  if (d.two_factor) {
+    const p = pw("tfa-pw", "current-password", "your password");
+    tfa.append(h("p", { class: "note" }, statusChip("On", "go"), "  Signing in asks for a code from your authenticator app."),
+      h("div", { class: "searchbar", style: "margin-top:12px" }, p,
+        btn("Turn off", "quiet", act(() => api("/api/account/2fa/off", { password: p.value }), "Two-factor sign-in is off"))));
+  } else {
+    const setup = h("div", {});
+    tfa.append(h("p", { class: "note" }, "Off. Add a code from an authenticator app (Google Authenticator, 1Password, Aegis…) to every sign-in."),
+      h("div", { class: "actions" }, btn("Set up", "quiet", async (e) => {
+        e.currentTarget.disabled = true;
+        try {
+          const s = await api("/api/account/2fa/begin", {});
+          const code = h("input", { type: "text", inputmode: "numeric", autocomplete: "one-time-code", maxlength: "6", placeholder: "6-digit code", "aria-label": "Code from the app", style: "max-width:180px" });
+          setup.replaceChildren(
+            h("p", { class: "note" }, "In your authenticator app, add an account with this setup key (or open the link on your phone):"),
+            h("p", { class: "codeline mono", style: "letter-spacing:0.08em" }, s.secret.match(/.{1,4}/g).join(" ")),
+            h("p", { class: "note" }, h("a", { href: s.uri }, "Open in authenticator app")),
+            h("div", { class: "searchbar", style: "margin-top:12px" }, code,
+              btn("Confirm", "on-ground", act(() => api("/api/account/2fa/confirm", { code: code.value }), "Two-factor sign-in is on"))));
+          code.focus();
+        } catch (x) { err.textContent = x.message; }
+      })), setup);
+  }
+
+  // your own model account
+  const m = d.model || {};
+  const prov = h("select", { class: "plainselect", "aria-label": "Provider" },
+    h("option", { value: "anthropic", selected: m.provider !== "openai" }, "Claude (Anthropic API key)"),
+    h("option", { value: "openai", selected: m.provider === "openai" }, "OpenAI-compatible (OpenAI, Codex models, OpenRouter…)"));
+  const model = h("input", { type: "text", value: m.model || "", placeholder: "e.g. claude-sonnet-5-5", list: "claude-models", class: "mono" });
+  const list = h("datalist", { id: "claude-models" }, Object.keys(d.claude_prices).map((n) => h("option", { value: n })));
+  const base = h("input", { type: "url", value: m.base_url || "https://api.openai.com/v1", class: "mono" });
+  const key = pw("model-key", "off", m.key_hint ? `kept (${m.key_hint})` : "paste your API key");
+  const pin = h("input", { type: "number", min: "0", step: "0.01", value: m.in_per_mtok ?? "" });
+  const pout = h("input", { type: "number", min: "0", step: "0.01", value: m.out_per_mtok ?? "" });
+  const cap = h("input", { type: "number", min: "0", step: "0.5", value: m.daily_usd ?? 1 });
+  const baseField = field("API address", base);
+  const sync = () => {
+    baseField.hidden = prov.value !== "openai";
+    model.placeholder = prov.value === "openai" ? "e.g. gpt-5.1-codex" : "e.g. claude-sonnet-5-5";
+    const p = prov.value === "anthropic" && d.claude_prices[model.value];
+    if (p) { pin.value = p.in_per_mtok; pout.value = p.out_per_mtok; }
+  };
+  prov.addEventListener("change", sync); model.addEventListener("change", sync); sync();
+  const modelCard = h("section", { class: "card wide" }, h("h2", {}, "Your model account"),
+    h("p", { class: "note" }, d.admin
+      ? "Your tasks use this machine's Claude (Settings). Other people add their own account here."
+      : "When the local model can't finish one of your tasks, Tandem asks you, then uses this account. Your key is encrypted on this machine and never shown again. Spending stops at your daily cap."),
+    d.model ? h("p", { class: "note" }, statusChip("Saved", "go"), `  ${m.model} · $${d.spent_today.toFixed(4)} of $${m.daily_usd.toFixed(2)} today`) : null,
+    h("div", { class: "fields", style: "margin-top:14px" }, field("Provider", prov), field("Model", model), baseField, field("API key", key),
+      field("Input price (USD per million tokens)", pin), field("Output price (USD per million tokens)", pout), field("Daily cap (USD)", cap)), list,
+    h("div", { class: "actions" },
+      btn(d.model ? "Save changes" : "Save", "on-ground", act(() => api("/api/account/model", {
+        provider: prov.value, model: model.value.trim(), api_key: key.value, base_url: prov.value === "openai" ? base.value.trim() : "",
+        in_per_mtok: Number(pin.value), out_per_mtok: Number(pout.value), daily_usd: Number(cap.value) }), "Model account saved")),
+      d.model ? btn("Test", "quiet", async (e) => {
+        e.currentTarget.disabled = true; out.textContent = "Checking…"; err.textContent = "";
+        const r = await api("/api/account/model/verify", {}).catch((x) => ({ ok: false, error: x.message }));
+        out.textContent = r.ok ? `It works: ${m.model} is available on your account.` : ""; err.textContent = r.ok ? "" : r.error;
+        e.currentTarget.disabled = false;
+      }) : null,
+      d.model ? btn("Remove", "quiet", act(async () => { if (confirm("Remove your model account? The key is deleted.")) await api("/api/account/model/delete", {}); }, "Removed")) : null));
+
+  const adminNote = h("section", { class: "card wide" }, h("h2", {}, "Models"),
+    h("p", { class: "note" }, "As an admin, your tasks use this machine's local model and Claude (see Settings). Other people can add their own Claude or OpenAI-compatible account here, so their tasks never use yours."));
+  const parts = [h("p", { class: "note", style: "margin:0 0 18px" }, `Signed in as ${d.name}${d.admin ? " (admin)" : ""}.`), out, err,
+    d.admin ? adminNote : modelCard, tfa, pwCard];
+  if (d.admin) parts.push(await usersCard(act));
+  box.replaceChildren(...parts);
+}
+
+async function usersCard(act) {
+  const users = await api("/api/users");
+  const name = h("input", { type: "text", placeholder: "username", autocomplete: "off", "aria-label": "New username" });
+  const pass = h("input", { type: "password", placeholder: "first password (10+ characters)", autocomplete: "new-password", "aria-label": "First password" });
+  const admin = h("input", { type: "checkbox", id: "new-admin" });
+  return h("section", { class: "card wide" }, h("h2", {}, "People"),
+    h("p", { class: "note" }, "Everyone gets their own tasks, spaces and memory. Only admins can use this machine's folders, accounts and Claude."),
+    h("div", { class: "board agents", style: "margin-top:12px" }, users.map((u) => h("div", { class: "row" },
+      h("span", {}, h("span", { class: "name" }, u.username), h("span", { class: "why" }, `since ${new Date(u.created_at).toLocaleDateString()}`)),
+      h("span", { class: "chips" }, u.is_admin ? statusChip("Admin", "run") : null, u.two_factor ? statusChip("2FA", "go") : null,
+        u.own_model ? statusChip("Own model", "") : null, u.disabled ? statusChip("Disabled", "stop") : null),
+      h("span", {}),
+      h("span", { class: "act" },
+        btn(u.disabled ? "Enable" : "Disable", "quiet", act(() => api(`/api/users/${encodeURIComponent(u.username)}/${u.disabled ? "enable" : "disable"}`, {}))),
+        btn("Reset password", "quiet", act(async () => {
+          const p = prompt(`New password for ${u.username} (10+ characters):`);
+          if (p) await api(`/api/users/${encodeURIComponent(u.username)}/password`, { password: p });
+        }, "Password reset; they are signed out")),
+        u.two_factor ? btn("Turn off 2FA", "quiet", act(() => api(`/api/users/${encodeURIComponent(u.username)}/2fa-off`, {}), "Two-factor sign-in turned off")) : null)))),
+    h("h3", {}, "Add someone"),
+    h("div", { class: "fields" }, name, pass),
+    h("label", { class: "toggles", style: "margin-top:10px" }, admin, " Admin (can run this machine's models, accounts and Claude)"),
+    h("div", { class: "actions" }, btn("Add", "on-ground", act(() => api("/api/users", { username: name.value.trim(), password: pass.value, admin: admin.checked }), "Added"))));
 }
 
 // ---------- stocks (paper trading only) ----------

@@ -63,8 +63,62 @@ class Gateway:
                 self.clients[provider] = ClaudeClient(self.cfg.claude)
         return self.clients[provider]
 
+    # ---------- another person's task (public mode): their own model account, never the admin's ----------
+
+    @staticmethod
+    def guest(task: dict | None) -> bool:
+        return bool(task and task.get("owner_id") and not task.get("owner_admin", True))
+
+    def remote_model(self, task: dict | None, default: str | None) -> str | None:
+        """The rung-3 model this task would use: the owner's own account for guests, else the configured one."""
+        if self.guest(task):
+            from . import accounts
+            acc = accounts.get(self.conn, task["owner_id"])
+            return acc.model if acc else default
+        return default
+
+    def _guest_unavailable(self, task: dict) -> str | None:
+        from . import accounts
+        acc = accounts.get(self.conn, task["owner_id"])
+        if not acc:
+            return "no model account yet: add your own Claude or OpenAI-compatible key under Account"
+        spent = accounts.spent_today(self.conn, task["owner_id"])
+        if spent >= acc.daily_usd:
+            return f"your daily cap ${acc.daily_usd:.2f} is reached (spent ${spent:.4f})"
+        if not self.claude_allowed(task):
+            return f"waiting for your OK to use your {acc.model} account"
+        return None
+
+    async def _guest_complete(self, task, run_id, messages, tools, strict) -> Completion:
+        from . import accounts
+        acc = accounts.get(self.conn, task["owner_id"])
+        if not acc:
+            raise ClaudeNotAllowed("no model account for this task's owner")
+        est_in = len(str(messages)) / 3.5
+        est = accounts.cost(acc, int(est_in), min(self.cfg.claude.max_tokens, 2000))
+        cap = task.get("budget_usd") or self.cfg.budget.per_task_usd
+        spent = cost.spent_task(self.conn, task["id"])
+        if spent + est > cap:
+            raise cost.BudgetExceeded(f"per-task cap ${cap:.2f} (spent ${spent:.4f}, next call ~${est:.4f})")
+        day = accounts.spent_today(self.conn, task["owner_id"])
+        if day + est > acc.daily_usd:
+            raise cost.BudgetExceeded(f"your daily cap ${acc.daily_usd:.2f} (spent ${day:.4f}, next call ~${est:.4f})")
+        key = f"user:{acc.user_id}:{acc.provider}:{acc.base_url}:{acc.key_hint}"
+        if key not in self.clients:
+            self.clients[key] = accounts.client(self.conn, acc, self.cfg)
+        comp = await self.clients[key].complete(acc.model, messages, tools, strict=strict)
+        comp.cost_usd = accounts.cost(acc, comp.tokens_in, comp.tokens_out, comp.cache_write, comp.cache_read)
+        audit.log(self.conn, f"agent:{run_id}", "model_call", {
+            "provider": acc.provider, "account": "own", "model": acc.model, "tokens_in": comp.tokens_in,
+            "tokens_out": comp.tokens_out, "cost_usd": round(comp.cost_usd, 6),
+            "tool_calls": [c.name for c in comp.tool_calls], "malformed": comp.malformed, "refusal": comp.refusal},
+            task_id=task["id"], run_id=run_id)
+        return comp
+
     def claude_unavailable(self, model: str | None = None, task: dict | None = None) -> str | None:
         """Why Claude can't be used right now (for this task, if given), or None if it can."""
+        if self.guest(task):
+            return self._guest_unavailable(task)
         c = self.cfg.claude
         model = model or c.worker
         if "claude" not in self.clients:
@@ -96,6 +150,8 @@ class Gateway:
                 audit.log(self.conn, f"agent:{run_id}", "claude_refused", {"reason": "ask_first"},
                           task_id=task["id"], run_id=run_id)
                 raise ClaudeNotAllowed(waiting_for_ok(task))
+            if self.guest(task):  # never the admin's Claude: the owner's own account, caps and yes
+                return await self._guest_complete(task, run_id, messages, tools, strict)
             cost.check(self.conn, self.cfg, task, model, messages)
         comp = await self.client(provider).complete(model, messages, tools, strict=strict)
         comp.cost_usd = cost.of(self.cfg, provider, model, comp.tokens_in, comp.tokens_out,

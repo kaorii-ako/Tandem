@@ -244,6 +244,8 @@ async def run_task(ctx: Ctx, task_id: str) -> str:
                 task = tasks.get(ctx.conn, task_id)
             route = router.decide(ctx.cfg, task, rung, claude_unavailable=ctx.gw.claude_unavailable(task=task),
                                   local_capable=_local_capable(ctx), prior_signal=prior.signal if prior else None)
+            if route.provider == "claude":  # another person's task runs on their own account's model
+                route.model = ctx.gw.remote_model(task, route.model)
             if route.action != "run":
                 audit.log(ctx.conn, "router", "route", {"action": route.action, "rung": route.rung,
                                                         "reason": route.reason}, task_id=task_id)
