@@ -115,6 +115,30 @@ fetched once with `npm pack` into `scripts/.cache/` (or set `AXE_JS`). Screensho
    toolbox), `chmod +x`, double-click: the window opens, closing it leaves agents running, menu › Quit Tandem stops
    it. Then `./Tandem-*.AppImage app --install` and open it from the app menu.
 
+## This pass (after the independent review)
+
+- **Command cards are messages.** `POST /api/chat/card` runs `/stocks`, `/analyze`, `/compare`, `/watchlist` and
+  `/journal` through the same code as the GET routes (the numbers never come from a model) and saves the card in the
+  chat (`chat.kind` / `chat.data`); a reload shows it again. A card typed into a new chat starts its own chat.
+- **Today is never stale.** The 60 s cache now carries a revision built from the writes that can change the card
+  (relevant audit events, task state, approval state), so a decided approval, an applied diff or a finished agent
+  report shows on the next read — including writes made by the daemon or another process, not just the web API.
+- **Renaming a chat is not an event.** It still renames and is still in the audit log, but it no longer appears on the
+  `/api/events` stream.
+- **Spaces keep one order.** They are listed by creation time with `rowid` as the tie-break, so spaces created in the
+  same millisecond no longer swap places and Ctrl/Cmd+1..9 always picks the same one.
+- **Windows smoke test:** `tandem stop --port <port>` in `scripts/build_windows.ps1`; the daemon the test starts
+  listens on the test port, not the configured default, so the old call left it running and failed the build.
+- Tests: 279 passed, 1 skipped on Linux (`ci` run 46249273879: ubuntu-latest and windows-latest both green). UI
+  check: 156 screenshots, 0 axe issues, 0 errors. Release build (manual `workflow_dispatch` on 18beaba): Windows
+  installer + portable zip and the AppImage all green.
+
+### Review findings not fixed
+
+The independent review's full finding list is not in this repository (no file, note or commit carries it), so only
+its three backend findings — command cards, Today freshness, rename events — could be acted on. Everything else in
+the review still needs its finding text: put the report in this file and fix each item here.
+
 ## Windows: what CI checks, and what to check on a real Windows PC
 
 CI (`.github/workflows/ci.yml`) runs the whole suite on windows-latest on every push, including the measured kill
