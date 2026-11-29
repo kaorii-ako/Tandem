@@ -236,6 +236,46 @@ Do these after the layout works, only if they stay small:
 
 Do not build Linger's PolyStrata inference engine, its wiki, voice, desktop control, rooms or team.md protocol. Do not build LifeOS's hook system, its 97 skills, its Electron dashboard, its voice, its ISA file format or its self-modifying system prompt. They are out of scope.
 
+# Ship it as a Windows .exe and a Linux AppImage
+
+The owner wants people to download Tandem and double-click it, no Python or terminal needed. Two release artifacts:
+
+1. Windows: `Tandem-<version>-windows-x64-setup.exe`, an installer that adds a Start menu entry and an optional "start at login" checkbox, plus `Tandem-<version>-windows-x64-portable.zip` with a `Tandem.exe` inside.
+2. Linux: `Tandem-<version>-x86_64.AppImage`, a single file that runs after `chmod +x`. It must run on Bazzite (immutable Fedora, the owner's laptop and desktop) and on Ubuntu 22.04 or newer.
+
+## How to build them
+
+- Freeze the app with PyInstaller (one-folder mode) from a spec file checked into the repo at `packaging/tandem.spec`. Bundle `src/tandem/web/static/` (HTML, CSS, JS, fonts, icon), `src/tandem/schema.sql`, `src/tandem/system/catalog.yaml`, the agent prompts, and the sqlite-vec native extension (it is a compiled library, so check that `sqlite_vec.load()` works inside the frozen app; this is the most likely thing to break). Load every bundled file through one helper that works both from source and frozen (`sys._MEIPASS`), not through paths relative to `__file__` scattered across modules.
+- Windows installer: Inno Setup script at `packaging/windows/tandem.iss`, wrapping the PyInstaller folder. Per-user install (no admin rights needed) into `%LOCALAPPDATA%\Programs\Tandem`. Uninstall removes the program but keeps the user's data unless they tick a box.
+- AppImage: build the PyInstaller folder on Ubuntu 22.04 (older glibc, so it runs on newer distros), lay it out as an AppDir with `AppRun`, a `.desktop` file and the icon at 256 px, and pack it with `appimagetool`. If FUSE is missing, it must still start with `--appimage-extract-and-run`; say so in the README.
+- A GitHub Actions workflow `.github/workflows/release.yml`, triggered by tags `v*` and by hand (workflow_dispatch), with a matrix of `windows-latest` and `ubuntu-22.04`. Each job runs the test suite first, then builds, then smoke-tests the built app (start it headless, wait for `GET /api/status` to answer, stop it), then uploads the artifacts. Tags also create a GitHub Release with both files and their SHA-256 sums.
+- Local build scripts for when CI is not available: `scripts/build_appimage.sh` and `scripts/build_windows.ps1`. HANDOFF.md notes that GitHub Actions has never run on this repo (probably disabled or out of minutes), so these must work on their own.
+- Version comes from `pyproject.toml`; do not hard-code it in three places.
+
+## What the packaged app does when opened
+
+- Double-click starts the background daemon if it is not already running (single-instance lock in the data folder; a second launch only opens the window) and opens the app window. Reuse the existing chromeless-window logic in `src/tandem/system/desktop.py`; on Windows, Microsoft Edge is always installed, so prefer it in app mode.
+- First launch goes to onboarding, as today.
+- Data folder: `%APPDATA%\Tandem` on Windows, `~/.tandem` on Linux, `TANDEM_HOME` overrides both. Existing installs keep working.
+- Closing the window does not stop the daemon (agents keep running overnight). Quitting is a "Quit Tandem" item in the menu button, which stops the daemon cleanly. A tray icon is optional; skip it if it needs a heavy dependency.
+- The `tandem` CLI still works: on Linux the AppImage runs the CLI when given arguments (`./Tandem.AppImage doctor`); on Windows the install folder has `tandem.exe` as a console entry point next to the windowed `Tandem.exe`.
+
+## Make Tandem actually work on Windows
+
+Today several parts are Linux/macOS only. Fix them properly, do not just hide errors:
+
+- Kill switch (safety-critical): it signals the daemon with `SIGUSR1` (killswitch.py) and the daemon listens with `loop.add_signal_handler` (daemon.py). Neither exists on Windows. Replace it with a cross-platform mechanism, for example the existing local API plus a flag in the database that the agent loop checks between steps, and keep the guarantee that every agent halts in under one second. The existing kill switch tests and safety evals must pass on both platforms, and add a test that measures the halt time.
+- Stopping child processes: llamacpp.py uses `os.killpg` with SIGTERM/SIGKILL. On Windows, start children with `CREATE_NEW_PROCESS_GROUP` and stop them with `taskkill /T` (then `/F` after a timeout). Same for harness and shell subprocesses.
+- Managed llama.cpp: llamacpp.py refuses Windows. Add Windows prebuilts (llama.cpp releases ship CUDA, Vulkan and CPU zips for Windows x64); pick by GPU the same way as on Linux, keep SHA-256 verification.
+- Start at login: service.py only knows systemd and launchd. On Windows use a per-user Task Scheduler task that runs at logon (`schtasks`), created by the installer checkbox or `tandem service install`.
+- App menu entry: desktop.py writes a `#!/bin/sh` launcher. On Windows the installer creates the Start menu shortcut; `tandem app --install` on Windows creates a `.lnk` in the user's Start menu folder without extra dependencies, or explains that the installer already did it.
+- Claude sign-in: claude_auth.py installs Anthropic's `ant` CLI only for linux/darwin. If there is an official Windows build, support it with the same checksum check; if not, hide that sign-in option on Windows and keep API key and Google Cloud sign-in working.
+- Sandbox: git worktree sandboxes need `git`; detect it and fall back to the copy sandbox. Without podman, shell commands already need approval; keep that. Watchdog's systemd check is already skipped when `systemctl` is missing; add the equivalent Windows checks only for disk, memory and the model server.
+- Paths: use `pathlib` everywhere, no hard-coded `/` paths, no shell strings that assume `/bin/sh`.
+- Run the full test suite on `windows-latest` in CI (unit tests, routing evals, safety evals). Skip a test on Windows only when the feature truly does not exist there, with a reason in the skip marker.
+
+You cannot build or run the Windows exe inside a Linux cloud session (PyInstaller does not cross-compile). So: build and smoke-test the AppImage in the session yourself, make sure the Windows job in release.yml and `scripts/build_windows.ps1` are complete and correct, run the Windows-specific code paths through unit tests with the platform mocked where that is honest, and list in HANDOFF.md exactly what still has to be checked on a real Windows machine.
+
 # Things you must not change or break
 
 - Backend behavior: routing ladder, ask-first gate, autonomy levels, sandbox and approval flow, spend caps, kill switch semantics, audit log, public-mode ownership. The UI redesign changes presentation only, plus the additive endpoints listed above.
@@ -280,6 +320,7 @@ All of these are true:
 9. No code, CSS, assets, wording or color values were copied from Linger; Linger and LifeOS are credited in DESIGN.md only as inspirations for ideas, and none of LifeOS's invented terms appear in the UI.
 10. Each space kind (life, dev, stocks, general) has its own Today card, chips and slash commands from real data only; the "About you" profile, quick capture, "done when" criteria, /analyze, /compare, /watchlist, /journal and playbooks all work, all have tests, and none of them added a panel, tab or page.
 11. The About you profile is pin-local by default, can only be edited by the human, and is covered by a safety test showing that untrusted content (a file or web page that tells the agent to rewrite it) cannot change it.
-12. DESIGN.md, PRODUCT.md, README.md and HANDOFF.md are updated, and an independent review agent has checked items 1 to 11 and its findings are fixed.
+12. A Linux AppImage is built and smoke-tested in the session (starts, answers /api/status, serves the app, sqlite-vec loads, stops cleanly), and release.yml plus scripts/build_windows.ps1 build the Windows installer and portable exe. The kill switch, process stopping, managed llama.cpp and start-at-login work on Windows through the code paths described above, the test suite passes on windows-latest in CI (or, if Actions cannot run, the gap is stated in HANDOFF.md with the exact steps to verify on a Windows PC), and the README has download and install instructions for both.
+13. DESIGN.md, PRODUCT.md, README.md and HANDOFF.md are updated, and an independent review agent has checked items 1 to 12 and its findings are fixed.
 
-When all twelve are true, write a short summary of what changed, include 6 key screenshots (Life Today card, Dev chat with a changes card and criteria, Stocks /analyze card, Settings sheet, command palette, phone view), list anything you could not verify in the cloud (real local model, real Claude sign-in, real alerts), and stop.
+When all thirteen are true, write a short summary of what changed, include 6 key screenshots (Life Today card, Dev chat with a changes card and criteria, Stocks /analyze card, Settings sheet, command palette, phone view), list anything you could not verify in the cloud (real local model, real Claude sign-in, real alerts, the Windows exe on a real Windows PC, the AppImage on Bazzite), and stop.
