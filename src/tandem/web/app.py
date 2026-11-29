@@ -138,6 +138,7 @@ class NewUserIn(BaseModel):
 class ChatIn(BaseModel):
     text: str
     space: str | None = None
+    agent: str | None = None
     scope: str | None = None
     pin_local: bool = False
     team: bool = False
@@ -804,12 +805,18 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
                 "files": files, "applied": bool(applied), "approvals": apps,
                 "steps": {r["status"]: r["n"] for r in kids}, "updated_at": t["updated_at"]}
 
+    def _conv(w: str, a, space: str | None, agent: str | None):
+        """Narrow chat rows to one conversation: a direct message with an agent, a space's room, or the general chat."""
+        if agent:
+            return f"({w}) AND task_id IN (SELECT id FROM tasks WHERE agent_id=?)", (*a, agent)
+        if space:
+            return f"({w}) AND task_id IN (SELECT id FROM tasks WHERE space_id=? AND agent_id IS NULL)", (*a, space)
+        return f"({w}) AND task_id IN (SELECT id FROM tasks WHERE space_id IS NULL AND agent_id IS NULL)", tuple(a)
+
     @app.get("/api/chat")
-    def chat_list(request: Request, limit: int = 80, space: str = ""):
+    def chat_list(request: Request, limit: int = 80, space: str = "", agent: str = ""):
         u = me(request)
-        w, a = auth.visible(u)
-        if space:  # one conversation per space: only messages whose task ran in it
-            w, a = f"({w}) AND task_id IN (SELECT id FROM tasks WHERE space_id=?)", (*a, space)
+        w, a = _conv(*auth.visible(u), space, agent)
         msgs = [dict(r) for r in conn.execute(f"SELECT * FROM chat WHERE {w} ORDER BY id DESC LIMIT ?",
                                               (*a, min(limit, 500)))][::-1]
         esc = _can_escalate(u)
@@ -831,10 +838,13 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         if not text:
             raise HTTPException(400, "say something")
         _check_scope(u, b.scope)
-        space = spaces_mod.get_space(conn, b.space, u) if b.space else None
+        agent = spaces_mod.get_agent(conn, b.agent, u) if b.agent else None
+        if b.agent and not agent:
+            raise HTTPException(400, "no such agent")
+        space = spaces_mod.get_space(conn, agent["space_id"] if agent else b.space, u) if (agent or b.space) else None
         if b.space and not space:
             raise HTTPException(400, "no such space")
-        w, a = auth.visible(u, "c.owner_id")
+        w, a = _conv(*auth.visible(u, "c.owner_id"), space and space["id"], agent and agent["id"])
         prev = conn.execute("SELECT c.text, t.result FROM chat c LEFT JOIN tasks t ON c.task_id=t.id"
                             f" WHERE c.role='user' AND {w} ORDER BY c.id DESC LIMIT 4", a).fetchall()[::-1]
         spec = text
@@ -843,9 +853,14 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
                     + f"\n\nNow the user asks:\n{text}")
         inputs = [f"answer to the earlier request '{p['text'][:80]}':\n{p['result'][:1500]}" for p in prev if p["result"]]
         tags = (["team"] if b.team else []) + (["review"] if b.review else [])
+        if agent:  # a direct message: the agent's role and tool limits, the user's words as the task
+            spec = (f"You are {agent['name']}, an agent in the {space['name']} space. Your standing instructions:\n"
+                    f"{agent['instructions']}\n\nThe user is messaging you directly. Reply to them:\n\n{spec}")
         tid = tasks.create(conn, spec, title=text.splitlines()[0][:80], source="chat",
                            scope_dir=b.scope or (space["scope_dir"] if space else None), tags=tags,
-                           pin_local=b.pin_local, inputs=inputs, space_id=space["id"] if space else None,
+                           pin_local=b.pin_local or bool(agent and agent["pin_local"]), inputs=inputs,
+                           space_id=space["id"] if space else None, agent_id=agent and agent["id"],
+                           tools=(agent["tools"] or None) if agent else None,
                            owner_id=u.id, actor=f"human:{u.name if u.id else 'ui'}")
         cid = conn.execute("INSERT INTO chat (role, text, task_id, owner_id, created_at) VALUES ('user', ?, ?, ?, ?)",
                            (text, tid, u.id, now())).lastrowid

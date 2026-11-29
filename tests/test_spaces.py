@@ -194,7 +194,17 @@ def test_spaces_api(tmp_path):
     c.post("/api/chat", json={"text": "no space here"})
     in_space = [m["text"] for m in c.get(f"/api/chat?space={sid}").json()["messages"]]
     assert in_space == ["what's due this week?"]  # each space is its own conversation
-    assert "no space here" in [m["text"] for m in c.get("/api/chat").json()["messages"]]
+    assert [m["text"] for m in c.get("/api/chat").json()["messages"]] == ["no space here"]
+
+    # a direct message to an agent: its own thread, its role and tool limits, filed in its space
+    dm = c.post("/api/chat", json={"text": "plan tonight", "agent": aid}).json()
+    t = tasks.get(conn, dm["task_id"])
+    agent = spaces.get_agent(conn, aid)
+    assert t["agent_id"] == aid and t["space_id"] == sid and t["tools"] == agent["tools"]
+    assert "plan tonight" in t["spec"] and agent["instructions"][:40] in t["spec"]
+    assert [m["text"] for m in c.get(f"/api/chat?agent={aid}").json()["messages"]] == ["plan tonight"]
+    assert "plan tonight" not in [m["text"] for m in c.get(f"/api/chat?space={sid}").json()["messages"]]
+    assert c.post("/api/chat", json={"text": "x", "agent": "nobody-here"}).status_code == 400
     assert c.post("/api/memory", json={"content": "Exams are in March", "space": sid}).status_code == 200
     assert c.post("/api/memory", json={"content": "Global fact"}).status_code == 200
     only = c.get(f"/api/memory?space={sid}").json()
@@ -232,3 +242,13 @@ def test_every_space_has_a_starter_that_needs_no_account(sconn):
     sid = spaces.create_space(sconn, "Life", "human:test")
     spaces.create_agent(sconn, sid, "human:test", template="weekly_review")
     assert spaces.get_space(sconn, sid)["accounts"] == []  # a starter never asks for an account
+
+
+def test_dm_ui_assets_are_served_with_the_orb_license(tmp_path):
+    from tandem.web.app import create_app
+    config.save(make_cfg(tmp_path, {}))
+    c = TestClient(create_app(db.connect(embed_dim=4)))
+    for f in ("app.js", "avatars.js", "orb.js", "vendor/thinking-orbs.js"):
+        assert c.get(f"/static/{f}").status_code == 200, f
+    assert "MIT" in c.get("/static/vendor/thinking-orbs.js").text[:300]
+    assert "Permission is hereby granted" in c.get("/static/vendor/thinking-orbs.LICENSE").text

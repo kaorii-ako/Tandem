@@ -8,51 +8,41 @@
 }
 
 :root {
-  /* warm paper: quiet neutrals, near-black for actions, yellow only in the mark */
-  --frame: #f3f2ed;         /* window around the content card */
-  --ground: #fdfdfb;        /* content card */
-  --ground-2: #f4f3ee;      /* rows, panels, bubbles */
-  --ground-3: #eae8e1;      /* hover / pressed */
-  --rule: #e4e2db;
-  --ink: #1d1c19;
-  --ink-2: #57544c;         /* 7.4:1 on ground */
-  --ink-3: #736f65;         /* 4.9:1 on ground, metadata only */
-  --sign: #1d1c19;          /* primary action */
-  --sign-ink: #fdfdfb;
-  --sign-ink-2: #57544c;
-  --go: #23804c;
-  --go-ink: #17633a;
-  --warn: #8a5a00;
-  --stop: #c4372c;
-  --stop-ink: #a5261c;
-  --inset: #f1f0ea;         /* code, avatars, pictograms */
-  --shadow: 0 1px 2px rgb(30 28 20 / 0.06), 0 8px 24px -12px rgb(30 28 20 / 0.12);
+  /* night: near-black ground, soft greys, white for actions; color lives in the agents' faces */
+  --frame: #000;            /* window around the content card */
+  --ground: #0d0d0e;        /* content card */
+  --ground-2: #19191b;      /* rows, panels, bubbles */
+  --ground-3: #242427;      /* hover / pressed */
+  --rule: #26262a;
+  --ink: #f4f4f5;
+  --ink-2: #a8a8b0;         /* 8.6:1 on ground */
+  --ink-3: #85858e;         /* 5.6:1 on ground, metadata only */
+  --sign: #f4f4f5;          /* primary action */
+  --sign-ink: #0d0d0e;
+  --sign-ink-2: #a8a8b0;
+  --go: #4cc283;
+  --go-ink: #8ee0b2;
+  --warn: #f0c24a;
+  --stop: #ff6259;
+  --stop-ink: #ffa9a3;
+  --inset: #141416;         /* code, pictograms */
+  --shadow: 0 1px 0 rgb(255 255 255 / 0.04) inset, 0 12px 32px -16px rgb(0 0 0 / 0.8);
 
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --spring: cubic-bezier(0.32, 0.72, 0, 1);  /* critically damped feel, ~0.35 s */
 
   --gutter: clamp(16px, 4vw, 48px);
   --row: 56px;
-  --radius: 10px;
+  --radius: 12px;
   --font: "Atkinson Next", system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: ui-monospace, "SF Mono", "Cascadia Code", "JetBrains Mono", Menlo, monospace;
 
-  color-scheme: light;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --frame: #161614; --ground: #1e1e1b; --ground-2: #262623; --ground-3: #30302c; --rule: #363632;
-    --ink: #f1efe8; --ink-2: #bbb7ac; --ink-3: #959186;
-    --sign: #f1efe8; --sign-ink: #1a1a17; --sign-ink-2: #bbb7ac;
-    --go: #4cc283; --go-ink: #8ee0b2; --warn: #f0c24a; --stop: #ff6b5f; --stop-ink: #ffaaa3;
-    --inset: #191917; --shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 8px 24px -12px rgb(0 0 0 / 0.5);
-    color-scheme: dark;
-  }
+  color-scheme: dark;
 }
 
 @media (prefers-contrast: more) {
-  :root { --rule: #8a8a80; --ink-2: #33322d; --ink-3: #45433d; }
+  :root { --rule: #6b6b74; --ink-2: #d4d4d8; --ink-3: #b4b4bc; }
 }
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -70,7 +60,7 @@ body {
   min-height: 100dvh;
 }
 
-::selection { background: #ffe680; color: #1d1c19; }
+::selection { background: #3d5afe; color: #fff; }
 * { caret-color: var(--ink); }
 html { scrollbar-color: var(--rule) var(--ground); scrollbar-width: thin; }
 
@@ -371,7 +361,7 @@ pre.yaml {
 .tasks .title .meta { display: block; color: var(--ink-3); font-weight: 400; font-size: 0.875rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tasks .when { color: var(--ink-3); font-size: 0.875rem; text-align: right; white-space: nowrap; }
 .tasks .child .title { padding-left: 18px; }
-.status.run { background: color-mix(in srgb, #2f6fd6 12%, var(--ground)); color: #2459b3; }
+.status.run { background: color-mix(in srgb, #5b8cff 18%, var(--ground)); color: #a9c1ff; }
 
 .detail { background: var(--ground-2); margin: 0 -8px; padding: 6px 20px 22px; border-bottom: 1px solid var(--rule); }
 .ladder { list-style: none; margin: 0; padding: 0; }
@@ -776,3 +766,95 @@ h2 { font-weight: 650; }
 @media (min-width: 861px) { .composer-row .pick:has(#space) { display: none; } }  /* the chat list picks the space */
 @media (max-width: 1100px) { .composer-row { flex-wrap: wrap; } }
 .tasks .row .status, .board .row .status { justify-self: start; }
+
+/* ================= night look: DMs with agents, critter avatars, thinking orbs ================= */
+
+body.appbody { background: var(--frame); }
+.view { box-shadow: inset 0 0 0 1px var(--rule); border-radius: 20px; }
+.btn { border-radius: 999px; transition: transform 180ms var(--spring), background-color 160ms ease, opacity 160ms ease; }
+.btn:active:not([disabled]) { transform: scale(0.96); transition-duration: 80ms; }
+.btn.quiet { background: var(--ground-2); box-shadow: none; }
+@media (hover: hover) and (pointer: fine) { .btn.quiet:hover { background: var(--ground-3); } }
+h1, h2 { letter-spacing: -0.02em; }
+
+/* avatars */
+.chat-av, .avatar, .pill-av, .hero-av { display: inline-grid; flex: none; }
+.chat-av svg, .avatar svg, .pill-av svg, .hero-av svg { width: 100%; height: 100%; display: block; }
+.chat-av { width: 42px; height: 42px; border-radius: 13px; background: none; overflow: hidden; }
+.avatar { width: 34px; height: 34px; border-radius: 11px; overflow: hidden; background: none; }
+.pill-av { width: 24px; height: 24px; border-radius: 8px; overflow: hidden; }
+.hero-av { width: 88px; height: 88px; border-radius: 28px; overflow: hidden; margin: 0 auto;
+           box-shadow: 0 18px 40px -18px rgb(0 0 0 / 0.9); animation: hero-in 520ms var(--spring) both; }
+@keyframes hero-in { from { opacity: 0; transform: translateY(8px) scale(0.92); } }
+
+/* conversation list */
+.chats { width: 288px; padding: 14px 10px 24px; border-right: 1px solid var(--rule); }
+.chats-head h2 { color: var(--ink); font-size: 1.0625rem; }
+#chats { gap: 1px; }
+.chat-item { padding: 9px 10px; border-radius: 14px; transition: background-color 140ms ease, transform 180ms var(--spring); }
+.chat-item:active { transform: scale(0.98); transition-duration: 80ms; }
+.chat-item[aria-current="true"] { background: var(--ground-3); color: var(--ink); }
+.chat-item[aria-current="true"] small { color: var(--ink-2); }
+@media (hover: hover) and (pointer: fine) { .chat-item:not([aria-current="true"]):hover { background: var(--ground-2); } }
+.chat-txt b { font-size: 0.9375rem; font-weight: 600; letter-spacing: -0.005em; }
+.chat-group { margin: 14px 0 2px; }
+.chat-group button { appearance: none; border: 0; background: none; cursor: pointer; width: 100%; text-align: left;
+                     font: 700 0.6875rem/1 var(--font); letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-3);
+                     padding: 8px 10px; border-radius: 8px; }
+.chat-group button[aria-current="true"] { color: var(--ink); background: var(--ground-2); }
+@media (hover: hover) and (pointer: fine) { .chat-group button:hover { color: var(--ink); } }
+.chat-none a { display: block; padding: 6px 10px 6px 64px; color: var(--ink-3); font-size: 0.8125rem; text-decoration: none; }
+.chat-none a:hover { color: var(--ink); }
+
+/* thread header: frosted, content scrolls under it */
+.chatmain { position: relative; }
+.chat-title { position: absolute; inset: 0 0 auto 0; z-index: 3; padding: 12px 16px 18px;
+              background: linear-gradient(var(--ground) 40%, transparent); pointer-events: none; }
+.pill { pointer-events: auto; gap: 8px; padding: 5px 14px 5px 5px; background: color-mix(in srgb, var(--ground-2) 78%, transparent);
+        backdrop-filter: blur(16px) saturate(160%); -webkit-backdrop-filter: blur(16px) saturate(160%);
+        box-shadow: inset 0 0 0 1px var(--rule); font-size: 0.9375rem; }
+.pill small { color: var(--ink-3); font-weight: 500; }
+.online { width: 8px; height: 8px; border-radius: 50%; background: var(--go); box-shadow: 0 0 0 3px color-mix(in srgb, var(--go) 22%, transparent); }
+.convo { padding-top: 72px; }
+
+/* messages */
+.msg.user .bubble { background: var(--ground-3); border-radius: 20px 20px 6px 20px; padding: 10px 16px; }
+.agent .text { background: transparent; padding: 2px 0; border-radius: 0; }
+.agent .body > .md, .agent .body > .text:not(.muted) { line-height: 1.6; }
+.agent .who { font-weight: 650; }
+.thinking { display: inline-flex !important; align-items: center; gap: 10px; color: var(--ink-2); }
+.thinking .orb { flex: none; }
+.msg { animation: msg-in 360ms var(--spring) both; }
+@keyframes msg-in { from { opacity: 0; transform: translateY(6px); } }
+
+/* composer: one floating pill-ish block */
+.composer { padding: 6px clamp(16px, 4vw, 56px) 18px; }
+.composer textarea { background: var(--ground-2); border: 1px solid var(--rule); border-bottom: 0; border-radius: 24px 24px 0 0;
+                     padding: 16px 20px 6px; font-size: 1rem; }
+.composer-row { background: var(--ground-2); border-color: var(--rule); border-radius: 0 0 24px 24px; padding: 6px 8px 10px 12px; }
+.composer:focus-within textarea, .composer:focus-within .composer-row { border-color: #3a3a40; }
+.composer:has(textarea:focus-visible) { filter: drop-shadow(0 10px 30px rgb(0 0 0 / 0.6)); }
+.pick, .toggle span { border-radius: 999px; }
+.pick { background: var(--ground-3); }
+.toggle span { box-shadow: none; background: transparent; }
+@media (hover: hover) and (pointer: fine) { .toggle span:hover { background: var(--ground-3); } }
+.toggle input:checked + span { background: var(--ink); color: var(--ground); }
+.btn.send { width: 38px; min-height: 38px; padding: 0; gap: 0; }
+.btn.send span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+/* empty thread */
+.empty-chat h2 { font-size: 1.625rem; margin: 18px 0 6px; }
+.empty-chat p { max-width: 52ch; margin-inline: auto; }
+.suggest button { background: var(--ground-2); box-shadow: inset 0 0 0 1px var(--rule); border-radius: 999px; padding: 9px 16px; }
+
+/* rail */
+.nav a[aria-current="page"] { background: var(--ground-3); box-shadow: none; }
+.lbl { background: var(--ground-3); color: var(--ink); box-shadow: 0 8px 24px -8px rgb(0 0 0 / 0.8), inset 0 0 0 1px var(--rule); }
+.brand .mark { width: 34px; height: 34px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .msg, .hero-av { animation: none; }
+  .btn, .chat-item { transition: none; }
+}
+@media (prefers-reduced-transparency: reduce) { .pill { background: var(--ground-2); backdrop-filter: none; } }
+.btn.send { position: relative; }

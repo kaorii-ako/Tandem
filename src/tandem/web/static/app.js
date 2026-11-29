@@ -1,5 +1,7 @@
 // Tandem app: chat with your agents, watch them work, approve what matters. Vanilla JS, no build step.
 
+import { avatar, TANDEM } from "./avatars.js";
+import { orb } from "./orb.js";
 const TOKEN = document.querySelector('meta[name="tandem-token"]').content;
 const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
 const $ = (s, el = document) => el.querySelector(s);
@@ -166,7 +168,7 @@ async function loadChat() {
 async function fillSpaces() {
   const sel = $("#space");
   const d = await api("/api/spaces").catch(() => ({ spaces: [] }));
-  const keep = sel.value || (() => { try { return localStorage.getItem("tandem.space") || ""; } catch { return ""; } })();
+  const keep = conv.space;
   sel.replaceChildren(h("option", { value: "" }, "No space"), ...d.spaces.map((s) => h("option", { value: s.id }, s.name)));
   sel.value = d.spaces.some((s) => s.id === keep) ? keep : "";
   sel.closest("label").hidden = !d.spaces.length;
@@ -174,24 +176,47 @@ async function fillSpaces() {
   renderChats();
   if (!sel.dataset.wired) {
     sel.dataset.wired = "1";
-    sel.addEventListener("change", () => { try { localStorage.setItem("tandem.space", sel.value); } catch {} renderChats(); refreshChat(true); });
+    sel.addEventListener("change", () => { if (sel.value !== conv.space) openConv({ space: sel.value, agent: "" }); });
   }
 }
 
-// one conversation per space, plus the general one
+// conversations: Tandem (general), each space's room, and a direct message with each agent
 let spaceList = [];
+let conv = (() => { try { return JSON.parse(localStorage.getItem("tandem.conv")) || { space: "", agent: "" }; } catch { return { space: "", agent: "" }; } })();
+const sameConv = (c) => c.space === conv.space && c.agent === conv.agent;
+function persona() {
+  for (const s of spaceList) {
+    const a = s.agents.find((x) => x.id === conv.agent);
+    if (a) return { name: a.name, where: s.name, about: a.instructions, av: (cls) => avatar(a.id, cls), agent: a, space: s };
+  }
+  const s = spaceList.find((x) => x.id === conv.space);
+  if (s) return { name: s.name, where: "room", about: s.description, av: (cls) => avatar(s.id, cls), space: s };
+  return { name: "Tandem", where: "", about: "", av: (cls) => avatar("tandem", cls, TANDEM) };
+}
+function openConv(c) {
+  conv = c;
+  try { localStorage.setItem("tandem.conv", JSON.stringify(c)); } catch {}
+  $("#space").value = c.space;
+  renderChats(); refreshChat(true); $("#msg").focus();
+}
 function renderChats() {
-  const cur = $("#space").value;
-  const pick = (id) => { const sel = $("#space"); sel.value = id; sel.dispatchEvent(new Event("change")); $("#msg").focus(); };
-  const item = (id, name, sub, letter) => h("li", {}, h("button", { type: "button", class: "chat-item", "aria-current": id === cur ? "true" : null, onclick: () => pick(id) },
-    h("span", { class: `chat-av${id ? "" : " home"}`, "aria-hidden": "true" }, id ? letter : markSvg()),
-    h("span", { class: "chat-txt" }, h("b", {}, name), h("small", {}, sub))));
-  $("#chats").replaceChildren(
-    item("", "Tandem", "Everything, any folder", ""),
-    ...spaceList.map((s) => item(s.id, s.name, s.agents.length ? `${s.agents.length} agent${s.agents.length === 1 ? "" : "s"}` : (s.description || "No agents yet"), s.name[0].toUpperCase())));
-  const sp = spaceList.find((s) => s.id === cur);
-  $("#chat-title").replaceChildren(h("span", { class: "pill" }, sp ? sp.name : "Tandem"));
-  $("#msg").placeholder = sp ? `Message ${sp.name}…` : "Ask Tandem to do something…";
+  if (conv.agent && !spaceList.some((s) => s.agents.some((a) => a.id === conv.agent))) conv = { space: "", agent: "" };
+  if (conv.space && !spaceList.some((s) => s.id === conv.space)) conv = { space: "", agent: "" };
+  const firstLine = (t) => (t || "").split(/(?<=[.!?])\s|\n/)[0];
+  const item = (c, name, sub, av) => h("li", {}, h("button", { type: "button", class: "chat-item", "aria-current": sameConv(c) ? "true" : null, onclick: () => openConv(c) },
+    av, h("span", { class: "chat-txt" }, h("b", {}, name), h("small", {}, sub))));
+  const list = [item({ space: "", agent: "" }, "Tandem", "Your assistant for anything", avatar("tandem", "chat-av", TANDEM))];
+  for (const s of spaceList) {
+    list.push(h("li", { class: "chat-group" }, h("button", { type: "button", "aria-current": sameConv({ space: s.id, agent: "" }) ? "true" : null,
+      onclick: () => openConv({ space: s.id, agent: "" }), title: `${s.name} room: every agent's work in this space` }, s.name)));
+    for (const a of s.agents) list.push(item({ space: s.id, agent: a.id }, a.name, firstLine(a.instructions), avatar(a.id, "chat-av")));
+    if (!s.agents.length) list.push(h("li", { class: "chat-none" }, h("a", { href: "#spaces" }, "Add an agent")));
+  }
+  $("#chats").replaceChildren(...list);
+  const p = persona();
+  $("#chat-title").replaceChildren(h("span", { class: "pill" }, p.av("pill-av"), h("b", {}, p.name),
+    p.where ? h("small", {}, p.agent ? `in ${p.where}` : "room") : null, h("i", { class: "online", title: "Runs on your local model" })));
+  $("#msg").placeholder = `Message ${p.name}`;
 }
 
 function fillScopes() {
@@ -210,7 +235,7 @@ function fillScopes() {
 }
 
 async function refreshChat(force = false) {
-  const d = await api(`/api/chat?space=${encodeURIComponent($("#space").value)}`);
+  const d = await api(`/api/chat?space=${encodeURIComponent(conv.space)}&agent=${encodeURIComponent(conv.agent)}`);
   status = d.status; renderStatus();
   const sig = JSON.stringify([d.messages.map((m) => m.id), Object.values(d.tasks).map((t) => [t.status, t.updated_at, t.run?.steps]),
                               d.proposals.map((p) => p.id)]);
@@ -246,7 +271,7 @@ function emptyChat() {
     name ? `Add tests for the most important function in ${name}` : "Write a shell one-liner that finds the 10 largest files here",
     name ? `Find TODO comments in ${name} and list them by file` : "Draft a checklist for setting up a new laptop",
   ];
-  const sp = spaceList.find((s) => s.id === $("#space").value);
+  const per = persona(), sp = per.space;
   const byName = {
     school: ["Make a study plan for my exams this month", "Explain this topic like a patient tutor: photosynthesis", "Quiz me with 5 questions on what I'm studying"],
     dev: ["Check my repo: failing tests, TODOs, uncommitted work", "Review the last commit for bugs", "Write a README section on how to run this project"],
@@ -255,10 +280,13 @@ function emptyChat() {
   };
   const pickIdeas = sp && byName[sp.name.toLowerCase()];
   if (pickIdeas) ideas.splice(0, 3, ...pickIdeas);
+  if (per.agent) ideas.splice(0, 3, "Do your usual routine now", "What can you help me with?", ...(pickIdeas || ideas).slice(0, 1));
   return h("div", { class: "empty-chat" },
-    (() => { const m = markSvg(); m.setAttribute("class", "mark"); return m; })(),
-    h("h2", {}, sp ? `What should ${sp.name} do?` : "What should your agents do?"),
-    h("p", {}, "Your local model takes it first. If it can't finish, Tandem asks you before a cloud model is used. Changes land in a sandbox for you to review."),
+    per.av("hero-av"),
+    h("h2", {}, per.agent ? per.name : sp ? `${sp.name} room` : "What should we do?"),
+    h("p", {}, per.agent ? (per.about || "").split("\n")[0].slice(0, 220)
+      : sp ? `Everything you ask here is filed in ${sp.name}, with its memory and folder.`
+      : "Runs on your own computer first. Tandem asks before using a cloud model, and changes wait for your review."),
     h("div", { class: "suggest" }, ideas.map((t) => h("button", { type: "button", onclick: () => { $("#msg").value = t; grow(); $("#msg").focus(); } }, t))));
 }
 
@@ -275,14 +303,15 @@ function routeText(t) {
 
 function agentReply(t, m) {
   const body = h("div", { class: "body" });
-  const head = h("div", { class: "head" }, h("span", { class: "who" }, "Tandem"), statusChip(LIVE[t.status], KIND[t.status]),
+  const p = persona();
+  const head = h("div", { class: "head" }, h("span", { class: "who" }, p.name), statusChip(LIVE[t.status], KIND[t.status]),
     h("span", { class: "via" }, routeText(t)), t.pin_local ? h("span", { class: "via" }, "· private") : null);
   body.append(head);
   const steps = Object.entries(t.steps || {});
   if (t.status === "queued") body.append(h("div", { class: "text muted" }, "On it. Waiting for a free agent."));
   if (t.status === "running") {
-    body.append(h("div", { class: "text muted" }, h("span", { class: "working", "aria-label": "working" }, h("i"), h("i"), h("i")),
-      steps.length ? `  ${t.steps.done || 0} of ${steps.reduce((a, [, n]) => a + n, 0)} plan steps done` : ""));
+    body.append(h("div", { class: "text muted thinking" }, orb(t.run?.steps ? "working" : "composing", 20),
+      steps.length ? `${t.steps.done || 0} of ${steps.reduce((a, [, n]) => a + n, 0)} plan steps done` : t.run?.steps ? `Working · step ${t.run.steps}` : "Thinking"));
   }
   if (t.status === "waiting_approval") {
     body.append(h("div", { class: "text" }, "I need your OK before I do this:"));
@@ -301,7 +330,7 @@ function agentReply(t, m) {
     body.append(md(t.result || "Done."));
     if (t.files.length) body.append(changesCard(t));
   }
-  return h("div", { class: "msg agent" }, h("div", { class: "avatar" }, markSvg()), body);
+  return h("div", { class: "msg agent" }, p.av("avatar"), body);
 }
 
 // Model output is untrusted: build DOM nodes, never innerHTML. Handles **bold**, `code`, # headings,
@@ -392,7 +421,7 @@ function changesCard(t) {
 function proposalBubble(p) {
   const fb = h("input", { type: "text", placeholder: "Feedback (optional)", "aria-label": "Feedback" });
   const decide = (approve) => async () => { await api(`/api/proposals/${p.id}`, { approve, note: fb.value }); say(approve ? "Accepted" : "Declined"); chatSig = ""; refresh(); };
-  return h("div", { class: "msg agent" }, h("div", { class: "avatar" }, markSvg()), h("div", { class: "body" },
+  return h("div", { class: "msg agent" }, avatar("tandem", "avatar", TANDEM), h("div", { class: "body" },
     h("div", { class: "head" }, h("span", { class: "who" }, "Tandem"), statusChip("Idea", "warn")),
     h("div", { class: "text" }, `While things were quiet I thought of something: ${p.title}`),
     h("div", { class: "card needs-me" }, h("p", { class: "note", style: "margin-top:0" }, p.spec), h("p", { class: "note" }, `Why: ${p.why}`),
@@ -413,7 +442,7 @@ $("#composer").addEventListener("submit", async (e) => {
   const send = $("#send");
   send.disabled = true;
   try {
-    await api("/api/chat", { text, space: $("#space").value || null, scope: $("#scope").value || null, pin_local: $("#opt-private").checked,
+    await api("/api/chat", { text, agent: conv.agent || null, space: conv.agent ? null : conv.space || null, scope: $("#scope").value || null, pin_local: $("#opt-private").checked,
                              team: $("#opt-team").checked, review: $("#opt-review").checked });
     msg.value = ""; grow();
     await refreshChat(true);
@@ -422,7 +451,7 @@ $("#composer").addEventListener("submit", async (e) => {
 });
 function alert_(text) {
   const box = $("#convo");
-  box.append(h("div", { class: "msg agent" }, h("div", { class: "avatar" }, markSvg()), h("div", { class: "body" },
+  box.append(h("div", { class: "msg agent" }, avatar("tandem", "avatar", TANDEM), h("div", { class: "body" },
     h("div", { class: "text muted" }, `That didn't go through: ${text}`))));
   box.scrollTop = box.scrollHeight;
 }

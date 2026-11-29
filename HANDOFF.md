@@ -20,7 +20,7 @@ Read this first. It holds every decision the user made, so a fresh session (loca
   Composio, OpenAI/Anthropic for per-user accounts): they need the user's tokens. See "Test on the laptop".
 
 ## Desktop session (2026-11-28/29, Bazzite, Ryzen 5 9600X, 30 GB RAM, RX 6800 16 GB)
-Run it: `.venv/bin/pytest -q` (230 passed, 1 skipped), then `.venv/bin/tandem app`. The daemon now runs as a
+Run it: `.venv/bin/pytest -q` (231 passed, 1 skipped), then `.venv/bin/tandem app`. The daemon now runs as a
 systemd user service (`tandem service install`; logs `journalctl --user -u tandem` and `~/.tandem/tandem.log`).
 - **AMD GPUs**: `system/detect.py::_sysfs_gpus` reads VRAM from `/sys/class/drm` (no rocm-smi needed; skips iGPUs).
   The Models view re-reads hardware on every load, so an old cached profile can't hide the GPU.
@@ -44,6 +44,17 @@ systemd user service (`tandem service install`; logs `journalctl --user -u tande
   icon rail with hover labels, each view on a rounded content card, and a **Chats** list in Chat: "Tandem" is the
   general conversation and every space is its own (`GET /api/chat?space=<id>`; sending while a space is
   selected files the task in it). Empty chats suggest space-specific starters (School, Dev, Life, Stocks).
+- **Agents are DMs, night look (2026-11-29, replaces the light look above)**: the user wanted agents to work like
+  "bots" you message directly, each with a cute avatar, in a dark style. Chat's left list is now Tandem, then each
+  space's room (the small uppercase header) and its agents. Clicking an agent opens a direct-message thread
+  (`POST /api/chat {"agent": id}` gives a task with the agent's instructions, tool limits and space, and
+  `GET /api/chat?agent=<id>` returns only that thread). Rooms and the general chat no longer mix in DMs.
+  Avatars are Tandem's own critters (`web/static/avatars.js`, generated from the agent id, no outside art; the
+  reference avatar repo is AGPL, so nothing was taken from it). The "thinking" state shows a
+  [thinking-orbs](https://github.com/Jakubantalik/thinking-orbs) orb, vendored as a pre-built bundle in
+  `web/static/vendor/thinking-orbs.js` with its MIT license next to it (`orb.js` wraps it on a canvas; it holds
+  still under reduced motion). The theme is dark only (`:root` in `app.css`), with springy press feedback, a
+  frosted thread header, and the last CSS section is the "night look".
 - **Spaces for everything**: each preset (School, Dev, Life, Stocks) adds a starter agent that needs no account
   (`study_plan`, `repo_check`, `weekly_review`, `trade_plan`; stocks stays paper-only). Account agents (Google,
   GitHub) stay in the template list until you connect the account.
