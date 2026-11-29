@@ -128,7 +128,7 @@ def apply(sb: Sandbox, diff: str) -> None:
     git(sb.source_top, "apply", "--whitespace=nowarn", input=diff)
 
 
-from .system.procs import WINDOWS, kill_tree, shell_argv, spawn_kwargs  # noqa: E402  (re-exported: shell_argv)
+from .system.procs import WINDOWS, kill_tree_async, shell_argv, spawn_kwargs  # noqa: E402  (re-exported: shell_argv)
 from .system.procs import rmtree as _rmtree  # noqa: E402
 
 
@@ -148,7 +148,7 @@ async def run_cmd(argv: list[str], cwd: Path, timeout: float, max_chars: int = 2
     try:
         out, _ = await asyncio.wait_for(proc.communicate(), timeout)
     except (asyncio.TimeoutError, asyncio.CancelledError) as e:
-        kill_tree(proc.pid)  # the whole group: a test runner's children too
+        await kill_tree_async(proc.pid)  # the whole group: a test runner's children too
         try:
             proc.kill()
         except ProcessLookupError:

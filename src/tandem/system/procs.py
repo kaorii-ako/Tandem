@@ -7,6 +7,7 @@ check on Windows (it terminates the process), so pid_alive uses OpenProcess inst
 """
 from __future__ import annotations
 
+import asyncio
 import os
 import signal
 import subprocess
@@ -70,8 +71,9 @@ def terminate_tree(pid: int, wait: bool = False) -> None:
             pass
 
 
-def kill_tree(pid: int, wait: bool = False) -> None:
-    """Stop the process and its children now. Never blocks unless asked to (wait=True, outside the event loop)."""
+def kill_tree(pid: int, wait: bool = True) -> None:
+    """Stop the process and its children now. On Windows this waits for taskkill; from the event loop use
+    kill_tree_async, which waits in a worker thread."""
     if WINDOWS:
         _taskkill(pid, force=True, wait=wait)
         return
@@ -82,6 +84,16 @@ def kill_tree(pid: int, wait: bool = False) -> None:
             os.kill(pid, signal.SIGKILL)
         except OSError:
             pass
+
+
+async def kill_tree_async(pid: int) -> None:
+    """kill_tree for the event loop (kill switch, cancel). On Windows, taskkill /T must walk the tree before the
+    parent is killed, or the grandchildren are orphaned and keep the output pipe open; running it in a thread
+    keeps the loop free, so many stops run at once instead of queueing."""
+    if WINDOWS:
+        await asyncio.to_thread(_taskkill, pid, True, True)
+    else:
+        kill_tree(pid)  # killpg: instant
 
 
 def stop_tree(pid: int, grace_s: float = 5.0) -> None:

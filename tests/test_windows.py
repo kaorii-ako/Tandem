@@ -95,15 +95,33 @@ def test_spawn_and_stop_on_windows_use_process_groups_and_taskkill(monkeypatch):
     assert procs.shell_argv("pytest -q") == ["cmd.exe", "/d", "/s", "/c", "pytest -q"]
 
 
-def test_kill_tree_on_windows_never_blocks_the_event_loop(monkeypatch):
-    """Cancel handlers call kill_tree from the event loop: taskkill is started, not waited for."""
+def test_kill_tree_async_on_windows_runs_stops_side_by_side(monkeypatch):
+    """Cancel handlers stop children from the event loop: each taskkill waits in a thread, so four stops that
+    take 0.3 s each finish together, and the loop stays free meanwhile."""
     monkeypatch.setattr(procs, "WINDOWS", True)
-    started = []
-    monkeypatch.setattr(procs.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(AssertionError("blocking run")))
-    monkeypatch.setattr(procs.subprocess, "Popen", lambda argv, **k: started.append(argv))
-    for pid in (1, 2, 3):
-        procs.kill_tree(pid)
-    assert started == [["taskkill", "/PID", str(p), "/T", "/F"] for p in (1, 2, 3)]
+    calls = []
+
+    def slow_run(argv, **k):
+        time.sleep(0.3)
+        calls.append(argv)
+    monkeypatch.setattr(procs.subprocess, "run", slow_run)
+
+    async def go():
+        t0 = time.perf_counter()
+        ticks = 0
+
+        async def ticker():
+            nonlocal ticks
+            while True:
+                await asyncio.sleep(0.02)
+                ticks += 1
+        tk = asyncio.create_task(ticker())
+        await asyncio.gather(*(procs.kill_tree_async(p) for p in (1, 2, 3, 4)))
+        tk.cancel()
+        return time.perf_counter() - t0, ticks
+    took, ticks = asyncio.run(go())
+    assert took < 0.9 and ticks >= 5, (took, ticks)
+    assert sorted(calls) == sorted(["taskkill", "/PID", str(p), "/T", "/F"] for p in (1, 2, 3, 4))
 
 
 def test_kill_switch_halts_running_commands_in_under_a_second(tmp_path):
