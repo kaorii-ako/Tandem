@@ -814,7 +814,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
 
     @app.get("/dashboard")
     def dashboard():
-        return RedirectResponse("/app#tasks")
+        return RedirectResponse("/app#tasks")  # the app maps old hashes: #tasks opens Activity
 
     # ---------- the app: chat, models, memory, settings ----------
 
@@ -823,7 +823,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         t = tasks.get(conn, tid)
         if not t:
             return {}
-        run = conn.execute("SELECT provider, model, attempt, steps, status, fail_signal, fail_detail, diff, role"
+        run = conn.execute("SELECT provider, model, attempt, steps, status, fail_signal, fail_detail, diff, role, started_at"
                            " FROM runs WHERE task_id=? ORDER BY started_at DESC LIMIT 1", (tid,)).fetchone()
         done = conn.execute("SELECT diff FROM runs WHERE task_id=? AND status='succeeded' AND diff IS NOT NULL"
                             " AND diff != '' ORDER BY started_at DESC LIMIT 1", (tid,)).fetchone()

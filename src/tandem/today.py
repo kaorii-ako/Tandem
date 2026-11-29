@@ -46,7 +46,7 @@ async def _connector(cfg, conn, account: str, fn: str, args: dict, source: str, 
         text = await asyncio.wait_for(getattr(connectors, fn)(env, args), 20)
     except Exception as e:  # offline, expired token: say so, never fill in
         return _section([], source, error=f"{type(e).__name__}: {str(e)[:120]}")
-    items = [{"text": t, "send": send} if send else {"text": t} for t in _lines(text, n, keep)]
+    items = [{"text": t, "send": send} if send else {"text": t} for t in _lines(text, min(n, 3), keep)]
     return _section(items, source)
 
 
