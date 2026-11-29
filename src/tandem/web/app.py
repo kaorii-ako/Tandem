@@ -1803,9 +1803,10 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
 
     # ---------- live updates (Server-Sent Events); the app polls when this isn't available ----------
 
+    # Renaming a chat is not here on purpose: it is bookkeeping, not something that happened in the conversation.
     STREAM_EVENTS = ("task_created", "task_status", "approval_requested", "approval_decided", "approval_expired",
                      "claude_allowed", "kill_engaged", "kill_released", "proposal_created", "proposal_accepted",
-                     "proposal_rejected", "diff_applied", "sandbox_discarded", "task_cancelled", "thread_updated",
+                     "proposal_rejected", "diff_applied", "sandbox_discarded", "task_cancelled",
                      "reminder_saved")
 
     @app.get("/api/events")

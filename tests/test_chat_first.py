@@ -553,6 +553,16 @@ def test_an_approval_appears_on_the_event_stream(client, conn):
     assert "id: " in body and aid
 
 
+def test_renaming_a_chat_is_not_an_event_in_the_stream(client, conn):
+    """Renaming a chat still works, but it is not a message and not a live event in the conversation."""
+    th = client.post("/api/threads", json={"title": "First"}).json()["id"]
+    since = conn.execute("SELECT COALESCE(MAX(id), 0) FROM audit_log").fetchone()[0]
+    assert client.post(f"/api/threads/{th}", json={"title": "Second"}).json()["title"] == "Second"
+    body = client.get(f"/api/events?since={since}&max_s=0.4").text
+    assert "thread" not in body and "data: " not in body
+    assert client.get(f"/api/chat?thread={th}").json()["messages"] == []
+
+
 def test_event_stream_is_per_user(public):
     a, b = signed_in(public, "alice"), signed_in(public, "bob")
     since = public.execute("SELECT COALESCE(MAX(id), 0) FROM audit_log").fetchone()[0]
