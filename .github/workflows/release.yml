@@ -3,6 +3,7 @@ name: release
 on:
   push:
     tags: ["v*"]
+    branches: ["claude/minimal-ui"]  # TEMPORARY: build the final commit's downloads once; removed right after
   workflow_dispatch:
 
 permissions:
