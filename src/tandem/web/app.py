@@ -325,6 +325,8 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         resp.headers["X-Frame-Options"] = "DENY"
         resp.headers["Referrer-Policy"] = "no-referrer"
         resp.headers["X-Content-Type-Options"] = "nosniff"
+        if path.startswith("/static/"):  # re-check on every load (cheap 304 by ETag) so an update never mixes old CSS with new HTML
+            resp.headers["Cache-Control"] = "no-cache"
         if pub.enabled:
             resp.headers["Content-Security-Policy"] = CSP
             if path.startswith("/api/"):
@@ -333,6 +335,8 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
 
     def page(name: str, request: Request) -> HTMLResponse:
         html = (STATIC / name).read_text().replace("{{TOKEN}}", request.state.csrf)
+        for f in ("app.css", "app.js"):  # a new URL per edit, so a window that cached the old file still gets the new one
+            html = html.replace(f'/static/{f}"', f'/static/{f}?v={int((STATIC / f).stat().st_mtime)}"')
         return HTMLResponse(html, headers={"Cache-Control": "no-store"})
 
     def me(request: Request) -> auth.User:

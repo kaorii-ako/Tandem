@@ -252,3 +252,7 @@ def test_dm_ui_assets_are_served_with_the_orb_license(tmp_path):
         assert c.get(f"/static/{f}").status_code == 200, f
     assert "MIT" in c.get("/static/vendor/thinking-orbs.js").text[:300]
     assert "Permission is hereby granted" in c.get("/static/vendor/thinking-orbs.LICENSE").text
+    # after an update the browser must not keep old CSS under new HTML: re-check static files, version the main ones
+    assert c.get("/static/app.css").headers["cache-control"] == "no-cache"
+    page = c.get("/app").text
+    assert "/static/app.css?v=" in page and "/static/app.js?v=" in page
