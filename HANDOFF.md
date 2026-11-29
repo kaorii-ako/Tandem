@@ -217,6 +217,22 @@ A third agent that had not seen the work checked every item against the spec and
    (Inno Setup compiles this on windows-latest in the release workflow; not compiled in the cloud session.)
 10. Stale numbers in this file. **Fixed** below.
 
+### Later review rounds (after 4802b00)
+
+- Re-review of the fixes: CLI `tandem apply` now needs `--force` after a failed done-when command; playbook renames
+  can't duplicate a name; reloads can't race; the harness kills its direct child if taskkill fails; the changes card
+  updates itself after Apply/Discard (also in Activity); stale bars are refetched at most hourly.
+- Real-Windows checks in the release build (`scripts/windows_integration.ps1`, run 46268805143 and later): managed
+  llama.cpp installs (SHA-256 checked), serves a model, answers a completion and stops; start at login registers a
+  Task Scheduler logon task for `Tandem.exe up`, running it starts Tandem, and it unregisters cleanly.
+- Thread safety (found by the UI check and a review): the one SQLite connection is shared by the web thread pool and
+  the daemon. Every statement and transaction now holds the connection's re-entrant lock (`db.Conn`, `db.tx`), so the
+  audit hash chain stays intact under load and `lastrowid` is always right; name checks plus inserts for playbooks,
+  spaces and a space's chat are one transaction. Test: `test_the_shared_connection_is_safe_across_threads`.
+- At 658c9b1: 291 passed, 1 skipped; evals 42 passed; `ui_check.py` all checks passed (three clean runs in a row).
+  A final short review of the lock and the release build on 658c9b1 were still running when the session ended:
+  check the latest `release` run in Actions.
+
 ## Final verification (commit 3109b15, the code as shipped)
 
 - `ci` run 46266388657 on ubuntu-latest and windows-latest: green (unit tests, routing evals, safety evals).
