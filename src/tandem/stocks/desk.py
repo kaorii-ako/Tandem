@@ -53,6 +53,20 @@ def stale(conn, symbol: str, t: datetime | None = None) -> bool:
     return len(bars) < 2 or bars[-1]["day"] < last_session_day(t or ny_now())
 
 
+def refresh_due(conn, symbol: str, t: datetime | None = None, every_s: float = 3600) -> bool:
+    """Fetch now? Always when there is nothing to show; when the bars are only behind, at most once an hour,
+    so a market holiday or an offline machine doesn't make every /analyze wait on the network."""
+    if len(data.load(conn, symbol, 2)) < 2:
+        return True
+    if not stale(conn, symbol, t):
+        return False
+    last = float(kv_get(conn, f"stocks.refresh_tried.{symbol}") or 0)
+    if time.time() - last < every_s:
+        return False
+    kv_set(conn, f"stocks.refresh_tried.{symbol}", str(time.time()))
+    return True
+
+
 def watchlist(conn) -> list[str]:
     return [r[0] for r in conn.execute("SELECT symbol FROM stock_watchlist ORDER BY symbol")]
 

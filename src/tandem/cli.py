@@ -622,11 +622,17 @@ def cmd_diff(a) -> int:
 
 
 def cmd_apply(a) -> int:
-    from . import sandbox
+    from . import criteria, sandbox
     conn = _conn()
     tid, diff, ref = _last_diff(conn, a.task)
+    failed = [c["text"] for c in criteria.load(tasks.get(conn, tid))
+              if c.get("kind") == "command" and c.get("status") == "failed"]
+    if failed and not getattr(a, "force", False):  # same rule as the app: a failed done-when check needs --force
+        raise SystemExit(f"a done-when command failed ({failed[0][:80]}); review it, then tandem apply --force")
     sandbox.apply(sandbox.Sandbox.from_ref(ref), diff)
     audit.log(conn, "human:cli", "diff_applied", {"bytes": len(diff)}, task_id=tid)
+    if failed:
+        audit.log(conn, "human:cli", "applied_despite_failed_criteria", {"failed": failed[:5]}, task_id=tid)
     print("applied" if diff.strip() else "nothing to apply")
     return 0
 
@@ -1020,6 +1026,8 @@ def build_parser() -> argparse.ArgumentParser:
                         ("discard", cmd_discard, "delete a task's sandbox")):
         s = sub.add_parser(name, help=h)
         s.add_argument("task")
+        if name == "apply":
+            s.add_argument("--force", action="store_true", help="apply even though a done-when command failed")
         s.set_defaults(fn=fn)
 
     s = sub.add_parser("proposals", help="tasks the idle loop suggests")

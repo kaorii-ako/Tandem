@@ -1478,7 +1478,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         asks = (_can_escalate(me(request)) and cfg.claude.ask_first and not t["pin_local"] and t["status"] == "held_for_claude"
                 and any("claude_ok" not in x["tags"] for x in held))
         # the same view the chat card uses, so Activity can apply or discard changes too
-        return {"task": t, "runs": runs, "children": kids, "can_allow_claude": asks, "view": _task_view(task_id, asks)}
+        return {"task": t, "runs": runs, "children": kids, "can_allow_claude": asks, "view": _task_view(task_id, _can_escalate(me(request)))}
 
     @app.post("/api/tasks")
     def new_task(b: TaskIn, request: Request):
@@ -1729,7 +1729,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
             raise HTTPException(400, str(e))
         cfg = _cfg()
         bench = stock_data.clean_symbol(cfg.stocks.benchmark)
-        need = [x for x in (sym, bench) if desk_mod.stale(conn, x)]  # fetch when missing or behind the last close
+        need = [x for x in (sym, bench) if desk_mod.refresh_due(conn, x)]  # missing, or behind the last close (hourly)
         headlines, errors = [], {}
         if need or news:
             async with httpx.AsyncClient(timeout=15, follow_redirects=True) as http:

@@ -140,8 +140,10 @@ def new_id() -> str:
 def connect(path: Path | str | None = None, embed_dim: int = 768) -> Conn:
     path = Path(path) if path else home() / "tandem.db"
     path.parent.mkdir(parents=True, exist_ok=True)
+    # One connection serves the web thread pool and the daemon. sqlite3's statement cache would hand the same
+    # prepared statement to two threads running the same SQL ("bad parameter or other API misuse"), so it is off.
     conn = sqlite3.connect(path, timeout=10, isolation_level=None,
-                           check_same_thread=False, factory=Conn)
+                           check_same_thread=False, factory=Conn, cached_statements=0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")

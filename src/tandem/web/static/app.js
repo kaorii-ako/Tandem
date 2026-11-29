@@ -673,7 +673,9 @@ async function todayHere() { await stockCmd("today"); }  // saved like the stock
 // ---------- playbooks ----------
 
 async function loadPlaybooks() {
-  S.playbooks = (await api(`/api/playbooks${S.space ? `?space=${S.space}` : ""}`).catch(() => ({ playbooks: [] }))).playbooks;
+  const sp = S.space;  // a late answer for a space you already left must not overwrite the current one
+  const d = await api(`/api/playbooks${sp ? `?space=${sp}` : ""}`).catch(() => ({ playbooks: [] }));
+  if (S.space === sp) S.playbooks = d.playbooks;
 }
 
 async function runPlaybook(p) {
@@ -851,7 +853,9 @@ addEventListener("scroll", () => document.body.classList.toggle("scrolled", scro
 
 async function start() {
   wireSheet();
-  const who = await api("/api/auth/me").catch(() => ({ public: false, admin: true }));
+  let who = null;  // retry a hiccup; if it never answers, show the non-admin app rather than guess admin
+  for (let i = 0; i < 3 && !who; i++) who = await api("/api/auth/me").catch(() => null);
+  who ||= { public: true, admin: false };
   S.user = { ...S.user, public: who.public, admin: who.admin, name: who.user || "you" };
   if (S.user.admin) S.settings = await api("/api/settings").catch(() => null);
   const keepScope = store.get("scope");

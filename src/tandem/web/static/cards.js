@@ -179,17 +179,21 @@ export function changesCard(t, draft) {
   const holder = h("div", {});
   const failedCmd = (t.criteria || []).some((c) => c.kind === "command" && c.status === "failed");
   const tot = Object.values(stats).reduce((a, [p, m]) => [a[0] + p, a[1] + m], [0, 0]);
+  // the card updates itself, so it is right in Activity too (the chat re-renders on refresh anyway)
+  const settle = (line) => { actions?.replaceWith(line); fill(holder); warn?.remove(); hooks.refresh(true); };
+  const applied = () => h("p", { class: "decided go" }, icon("check"), "Applied to your folder");
   const apply = (force) => act(async () => {
     if (failedCmd && !force) return;
-    await api(`/api/tasks/${t.id}/apply`, {}); say("Applied to your folder"); hooks.refresh(true);
+    await api(`/api/tasks/${t.id}/apply`, force ? { force: true } : {}); say("Applied to your folder"); settle(applied());
   });
+  const discard = async () => { await api(`/api/tasks/${t.id}/discard`, {}); say("Discarded"); settle(h("p", { class: "decided" }, "Discarded")); };
   const head = h("p", { class: "card-title" }, icon("files"),
     `${files.length} file${files.length === 1 ? "" : "s"} changed${draft ? " in an unfinished attempt" : ""}`,
     h("span", { class: "fstat" }, h("span", { class: "plus" }, `+${tot[0]}`), " ", h("span", { class: "minus" }, `−${tot[1]}`)));
   const list = h("ul", { class: "files" }, files.slice(0, 20).map((f) => h("li", {}, h("code", {}, f),
     stats[f] ? h("span", { class: "fstat" }, h("span", { class: "plus" }, `+${stats[f][0]}`), " ", h("span", { class: "minus" }, `−${stats[f][1]}`)) : null)));
   let actions;
-  if (t.applied) actions = h("p", { class: "decided go" }, icon("check"), "Applied to your folder");
+  if (t.applied) actions = applied();
   else if (t.discarded) actions = h("p", { class: "decided" }, "Discarded");
   else {
     const review = btn("Review", "quiet", async (e) => {
@@ -203,16 +207,17 @@ export function changesCard(t, draft) {
     const applyBtn = btn("Apply to folder", "primary", apply(false), null,
       failedCmd ? { disabled: true, title: "A “done when” command failed" } : {});
     const more = iconBtn("more", "More actions", (e) => popover(e.currentTarget, (el, close) => menuItems(el, [
-      { label: "Apply anyway", icon: "warn", run: () => api(`/api/tasks/${t.id}/apply`, { force: true }).then(() => { say("Applied anyway"); hooks.refresh(true); }, (x) => say(x.message)) },
-      { label: "Discard changes", icon: "trash", run: () => api(`/api/tasks/${t.id}/discard`, {}).then(() => { say("Discarded"); hooks.refresh(true); }, (x) => say(x.message)) },
+      { label: "Apply anyway", icon: "warn", run: () => api(`/api/tasks/${t.id}/apply`, { force: true }).then(() => { say("Applied anyway"); settle(applied()); }, (x) => say(x.message)) },
+      { label: "Discard changes", icon: "trash", run: () => discard().catch((x) => say(x.message)) },
     ], close), { label: "More actions" }));
     actions = h("div", { class: "actions" }, review, applyBtn,
-      btn("Discard", "quiet", act(async () => { await api(`/api/tasks/${t.id}/discard`, {}); say("Discarded"); hooks.refresh(true); })),
+      btn("Discard", "quiet", act(discard)),
       failedCmd ? more : null);
   }
+  const warn = failedCmd && !t.applied && !t.discarded
+    ? h("p", { class: "warnline" }, icon("warn"), "A “done when” command failed, so Apply is off. Use More actions to apply anyway.") : null;
   return h("div", { class: "card changes" }, head, list,
-    t.criteria?.length ? criteriaList(t.criteria) : null,
-    failedCmd && !t.applied ? h("p", { class: "warnline" }, icon("warn"), "A “done when” command failed, so Apply is off. Use More actions to apply anyway.") : null,
+    t.criteria?.length ? criteriaList(t.criteria) : null, warn,
     holder, actions, h("p", { class: "err", role: "alert" }));
 }
 

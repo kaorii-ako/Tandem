@@ -175,6 +175,10 @@ async def run(ctx, task: dict, route, rid: str, sb, messages: list[dict]) -> dic
         code = proc.returncode
     except (asyncio.TimeoutError, asyncio.CancelledError) as e:
         await procs.kill_tree_async(proc.pid)
+        try:
+            proc.kill()  # if taskkill failed, the direct child still goes, so the cancel can finish
+        except ProcessLookupError:
+            pass
         await proc.wait()
         if argv[0] == "podman":
             await asyncio.to_thread(subprocess.run, ["podman", "rm", "-f", "-t", "0", container], capture_output=True)

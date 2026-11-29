@@ -706,3 +706,61 @@ def test_task_detail_carries_the_card_view_for_activity(client, conn):
     tid = tasks.create(conn, "a task")
     d = client.get(f"/api/tasks/{tid}").json()
     assert d["view"]["id"] == tid and "files" in d["view"] and "applied" in d["view"]
+
+
+def test_stale_bars_are_refetched_at_most_hourly(conn):
+    from datetime import datetime
+    from tandem.stocks import data, desk
+    fri = datetime(2026, 11, 27, 17, 0)
+    assert desk.refresh_due(conn, "AMD", fri)  # nothing stored: always
+    data.store(conn, "AMD", [{"day": d, "open": 1, "high": 1, "low": 1, "close": 1, "volume": 1}
+                             for d in ("2026-11-25", "2026-11-26")])
+    assert desk.refresh_due(conn, "AMD", fri)  # behind Friday's close: try once
+    assert not desk.refresh_due(conn, "AMD", fri)  # and not again within the hour
+    assert not desk.refresh_due(conn, "AMD", datetime(2026, 11, 27, 10, 0))  # up to date
+
+
+def test_playbook_rename_cannot_duplicate_a_name(client):
+    client.get("/api/playbooks")
+    r = client.post("/api/playbooks/standup", json={"name": "plan-day"})
+    assert r.status_code == 400 and "already" in r.json()["detail"]
+    names = [p["name"] for p in client.get("/api/playbooks").json()["playbooks"]]
+    assert len(names) == len(set(names))
+
+
+def test_cli_apply_needs_force_after_a_failed_done_when_command(conn, monkeypatch):
+    from types import SimpleNamespace as NS
+    from tandem import cli, sandbox
+    from tandem import criteria as criteria_mod
+    tid = tasks.create(conn, "change things")
+    criteria_mod.save(conn, tid, [{"text": "pytest -q", "kind": "command", "status": "failed"}])
+    monkeypatch.setattr(cli, "_conn", lambda: conn)
+    monkeypatch.setattr(cli, "_last_diff", lambda c, ref: (tid, "diff", "ref"))
+    applied = []
+    monkeypatch.setattr(sandbox, "apply", lambda sb, diff: applied.append(diff))
+    monkeypatch.setattr(sandbox.Sandbox, "from_ref", staticmethod(lambda ref: ref))
+    with pytest.raises(SystemExit, match="done-when"):
+        cli.cmd_apply(NS(task=tid, force=False))
+    assert applied == []
+    assert cli.cmd_apply(NS(task=tid, force=True)) == 0 and applied == ["diff"]
+    assert conn.execute("SELECT 1 FROM audit_log WHERE event='applied_despite_failed_criteria' AND task_id=?",
+                        (tid,)).fetchone()
+
+
+def test_concurrent_first_playbook_loads_seed_once_and_never_fail(conn):
+    """The app loads playbooks at start and on a space switch: two first requests can arrive together."""
+    import threading
+    who = auth.User(id=None, name="local", admin=True)
+    errs = []
+
+    def go():
+        try:
+            playbooks.listing(conn, who)
+        except Exception as e:  # noqa: BLE001
+            errs.append(repr(e))
+    ts = [threading.Thread(target=go) for _ in range(12)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    assert errs == [] and len(playbooks.listing(conn, who)) == 3

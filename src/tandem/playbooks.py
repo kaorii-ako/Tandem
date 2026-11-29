@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 
 from . import audit
 from .auth import User, can_see, visible
@@ -32,15 +33,21 @@ def _view(r) -> dict:
     return p
 
 
+_SEED_LOCK = threading.Lock()  # two first requests at once (the app loads playbooks on start and on a space switch)
+
+
 def seed_examples(conn, user: User) -> None:
     key = f"playbooks.seeded.{user.id or 'local'}"
     if kv_get(conn, key):
         return
-    ts = now()
-    for name, text in EXAMPLES:
-        conn.execute("INSERT INTO playbooks (id, owner_id, space_id, name, text, enabled, example, created_at, updated_at)"
-                     " VALUES (?,?,NULL,?,?,0,1,?,?)", (new_id(), user.id, name, text, ts, ts))
-    kv_set(conn, key, "1")
+    with _SEED_LOCK:
+        if kv_get(conn, key):
+            return
+        ts = now()
+        for name, text in EXAMPLES:
+            conn.execute("INSERT INTO playbooks (id, owner_id, space_id, name, text, enabled, example, created_at,"
+                         " updated_at) VALUES (?,?,NULL,?,?,0,1,?,?)", (new_id(), user.id, name, text, ts, ts))
+        kv_set(conn, key, "1")
 
 
 def listing(conn, user: User, space_id: str | None = None) -> list[dict]:
@@ -92,6 +99,9 @@ def update(conn, user: User, pid: str, *, actor: str, **fields) -> dict:
     sets = {}
     if fields.get("name") is not None:
         sets["name"] = _check_name(fields["name"])
+        w, a = visible(user)
+        if row(conn, f"SELECT 1 FROM playbooks WHERE name=? AND id<>? AND {w}", sets["name"], p["id"], *a):
+            raise ValueError(f"you already have a playbook called /{sets['name']}")
     if fields.get("text") is not None:
         if not fields["text"].strip() or len(fields["text"]) > 4000:
             raise ValueError("a playbook needs 1-4000 characters of text")

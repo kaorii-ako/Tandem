@@ -424,6 +424,9 @@ def flows(p, s: Server, pub: Server, axe: str):
     d = page.locator("#sheet[open] .detail .card.changes:has-text('unfinished attempt')")
     expect(d.locator("button:has-text('Discard')").count() == 1 and d.locator("button:has-text('Apply to folder')").is_disabled(),
            "Activity offers Discard, with Apply off while a done-when command fails")
+    d.locator("button:has-text('Discard')").click()
+    page.wait_for_selector("#sheet[open] .detail .card.changes .decided:has-text('Discarded')", timeout=5000)
+    expect(True, "Discard from Activity updates the card there")
     page.keyboard.press("Escape")
     # 14. a non-admin in public mode: no admin-only sections or controls
     label[0] = "flows-public"
