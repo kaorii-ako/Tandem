@@ -243,9 +243,9 @@ def tx(conn: sqlite3.Connection):
         try:
             yield conn
         except BaseException:
-            conn.execute("ROLLBACK")
+            _end(conn, "ROLLBACK")
             raise
-        conn.execute("COMMIT")
+        _commit(conn)
         return
     deadline = time.monotonic() + BUSY_WAIT_S
     while True:
@@ -267,12 +267,29 @@ def tx(conn: sqlite3.Connection):
     try:
         yield conn
     except BaseException:
-        sqlite3.Connection.execute(conn, "ROLLBACK")
+        _end(conn, "ROLLBACK")
         raise
     else:
-        sqlite3.Connection.execute(conn, "COMMIT")
+        _commit(conn)
     finally:
         lock.release()
+
+
+def _end(conn, sql: str) -> None:
+    """ROLLBACK only if a transaction is still open: SQLite ends it by itself after a full disk or an I/O
+    error, and a second ROLLBACK would hide the real error."""
+    if conn.in_transaction:
+        sqlite3.Connection.execute(conn, sql)
+
+
+def _commit(conn) -> None:
+    """A COMMIT that fails (a deferred foreign key, a full disk) must not leave the shared connection inside the
+    transaction: every later write would silently join it and never commit."""
+    try:
+        sqlite3.Connection.execute(conn, "COMMIT")
+    except BaseException:
+        _end(conn, "ROLLBACK")
+        raise
 
 
 def row(conn, sql: str, *args) -> sqlite3.Row | None:

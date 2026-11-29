@@ -93,7 +93,9 @@ function taskRow(t) {
   if (["running", "queued", "waiting_approval"].includes(t.status)) {
     wrap.append(h("div", { class: "trow-act" }, btn("Stop", "plain", async (e) => {
       e.currentTarget.disabled = true;
-      await api(`/api/tasks/${t.id}/cancel`, {}).catch((x) => say(x.message)); say("Task stopped"); hooks.refresh(true);
+      try { await api(`/api/tasks/${t.id}/cancel`, {}); say("Task stopped"); }
+      catch (x) { say(`Stop failed: ${x.message}`); e.currentTarget && (e.currentTarget.disabled = false); }
+      hooks.refresh(true);
     }, "stop")));
   }
   return wrap;

@@ -829,3 +829,18 @@ def test_another_process_holding_the_write_lock_never_stalls_other_threads(tmp_p
     w.join(5)
     assert read_s < 0.2, f"a read waited {read_s:.2f}s behind another process's lock"
     assert done and audit.verify(app_conn) == (True, None)
+
+
+def test_a_failed_commit_never_leaves_the_connection_inside_a_transaction(tmp_path):
+    c = db.connect(tmp_path / "fk.db", embed_dim=4)
+    c.execute("CREATE TABLE p (id INTEGER PRIMARY KEY)")
+    c.execute("CREATE TABLE ch (pid INTEGER REFERENCES p(id))")
+    with pytest.raises(sqlite3.IntegrityError):
+        with db.tx(c):
+            c.execute("PRAGMA defer_foreign_keys=ON")
+            c.execute("INSERT INTO ch VALUES (99)")  # fails only at COMMIT
+    assert not c.in_transaction
+    with db.tx(c):
+        c.execute("INSERT INTO p VALUES (1)")
+    assert not c.in_transaction and c.execute("SELECT COUNT(*) FROM p").fetchone()[0] == 1
+    assert c.execute("SELECT COUNT(*) FROM ch").fetchone()[0] == 0

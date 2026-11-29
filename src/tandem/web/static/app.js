@@ -103,7 +103,11 @@ function renderTop() {
 
 $("#brand").addEventListener("click", () => newChat());
 $("#stop-all").addEventListener("click", stopAll);
-$("#resume").addEventListener("click", async () => { await api("/api/kill/release", {}).catch((x) => say(x.message)); say("Agents resumed"); refresh(true); });
+$("#resume").addEventListener("click", async () => {
+  try { await api("/api/kill/release", {}); say("Agents resumed"); }
+  catch (x) { shout(`Resume failed: ${x.message}`); localNote(`Resume failed: ${x.message}. Agents are still stopped.`); }
+  refresh(true);
+});
 $("#needs").addEventListener("click", () => go("#activity"));
 $("#running").addEventListener("click", (e) => popover(e.currentTarget, (el) => {
   const s = S.status;
