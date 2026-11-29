@@ -28,7 +28,8 @@ from ..db import now
 from ..system import detect as detect_mod
 from ..system import probe as probe_mod
 
-STATIC = Path(__file__).parent / "static"
+from .. import resources
+STATIC = resources.path("web", "static")
 MODEL_NAME = re.compile(r"^[\w.\-:/]{1,128}$")
 
 
@@ -651,8 +652,9 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
                 return {"running": True, "started": False}
             except httpx.HTTPError:
                 pass
+            from ..system.procs import spawn_kwargs
             subprocess.Popen([exe, "serve"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                             stdin=subprocess.DEVNULL, start_new_session=True)
+                             stdin=subprocess.DEVNULL, **spawn_kwargs(detached=True))
             audit.log(conn, "human:ui", "ollama_started", {})
             for _ in range(40):
                 await asyncio.sleep(0.25)

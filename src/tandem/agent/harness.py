@@ -23,7 +23,9 @@ from ..db import new_id
 
 PI_FLAGS = ["-p", "--mode", "json", "--no-session", "--no-extensions", "--no-skills", "--no-prompt-templates",
             "--no-themes", "--no-context-files", "--no-approve", "--offline"]
-CONTAINERFILE = Path(__file__).with_name("pi.Containerfile")
+from .. import resources
+from ..system import procs
+CONTAINERFILE = resources.path("agent", "pi.Containerfile")
 
 
 def available(cfg) -> dict:
@@ -167,15 +169,12 @@ async def run(ctx, task: dict, route, rid: str, sb, messages: list[dict]) -> dic
     killswitch.check()
     proc = await asyncio.create_subprocess_exec(*argv, cwd=sb.root, env=env, stdin=asyncio.subprocess.DEVNULL,
                                                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-                                                start_new_session=True)
+                                                **procs.spawn_kwargs())
     try:
         out, err = await asyncio.wait_for(proc.communicate(), cfg.harness.timeout_s)
         code = proc.returncode
     except (asyncio.TimeoutError, asyncio.CancelledError) as e:
-        try:
-            os.killpg(proc.pid, 9)
-        except OSError:
-            pass
+        procs.kill_tree(proc.pid)
         await proc.wait()
         if argv[0] == "podman":
             await asyncio.to_thread(subprocess.run, ["podman", "rm", "-f", "-t", "0", container], capture_output=True)

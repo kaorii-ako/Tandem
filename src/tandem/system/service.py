@@ -1,4 +1,5 @@
-"""Run `tandem up` in the background at login: a systemd user unit on Linux, a launchd agent on macOS."""
+"""Run `tandem up` in the background at login: a systemd user unit on Linux, a launchd agent on macOS, and a
+per-user Task Scheduler task on Windows (falling back to the per-user Run key if scheduling is not allowed)."""
 from __future__ import annotations
 
 import platform
@@ -11,16 +12,43 @@ UNIT = Path("~/.config/systemd/user/tandem.service").expanduser()
 PLIST = Path("~/Library/LaunchAgents/ai.tandem.daemon.plist").expanduser()
 
 
+TASK = "Tandem"
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+
 def _exe() -> str:
     """The `tandem` of this install (its venv), not whichever one is first on PATH; menus and services have no venv."""
     from pathlib import Path
-    here = Path(sys.executable).parent / "tandem"
+    from .. import resources
+    if resources.frozen():
+        import os
+        if os.environ.get("APPIMAGE"):  # the AppImage file itself, not its temporary mount
+            return os.environ["APPIMAGE"]
+        if platform.system() == "Windows":  # the windowed Tandem.exe: starts the daemon without a console
+            return str(Path(sys.executable).with_name("Tandem.exe"))
+        return sys.executable
+    here = Path(sys.executable).parent / ("tandem.exe" if platform.system() == "Windows" else "tandem")
     if here.exists():
         return str(here)
     return shutil.which("tandem") or f"{sys.executable} -m tandem.cli"
 
 
+def _win_cmd() -> str:
+    exe = _exe()
+    return f'"{exe}" up' if " -m " not in exe else f"{exe} up"
+
+
 def install() -> str:
+    if platform.system() == "Windows":
+        r = subprocess.run(["schtasks", "/Create", "/F", "/TN", TASK, "/SC", "ONLOGON", "/RL", "LIMITED",
+                            "/TR", _win_cmd()], capture_output=True, text=True)
+        if r.returncode == 0:
+            return "Tandem starts when you sign in to Windows (Task Scheduler task \"Tandem\")"
+        import winreg  # scheduling a logon task can need admin rights; the per-user Run key never does
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
+            winreg.SetValueEx(k, TASK, 0, winreg.REG_SZ, _win_cmd())
+        return "Tandem starts when you sign in to Windows (per-user Run key; Task Scheduler said: " \
+               f"{(r.stderr or r.stdout).strip()[:120]})"
     if platform.system() == "Darwin":
         PLIST.parent.mkdir(parents=True, exist_ok=True)
         args = "".join(f"<string>{a}</string>" for a in _exe().split() + ["up"])
@@ -56,6 +84,15 @@ WantedBy=default.target
 
 
 def uninstall() -> str:
+    if platform.system() == "Windows":
+        subprocess.run(["schtasks", "/Delete", "/F", "/TN", TASK], capture_output=True)
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
+                winreg.DeleteValue(k, TASK)
+        except OSError:
+            pass
+        return "Tandem no longer starts at sign-in"
     if platform.system() == "Darwin":
         subprocess.run(["launchctl", "unload", "-w", str(PLIST)], check=False)
         PLIST.unlink(missing_ok=True)
@@ -67,6 +104,17 @@ def uninstall() -> str:
 
 
 def status() -> str:
+    if platform.system() == "Windows":
+        r = subprocess.run(["schtasks", "/Query", "/TN", TASK], capture_output=True, text=True)
+        if r.returncode == 0:
+            return "installed (Task Scheduler)"
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+                winreg.QueryValueEx(k, TASK)
+            return "installed (Run key)"
+        except OSError:
+            return "not installed (tandem service install)"
     if platform.system() == "Darwin":
         return "installed" if PLIST.exists() else "not installed"
     if not UNIT.exists():

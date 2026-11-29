@@ -3,6 +3,8 @@ external side effect, so each one waits in the approval queue for a human yes.""
 from __future__ import annotations
 
 import asyncio
+
+from ..system.procs import spawn_kwargs
 import os
 import shutil
 import struct
@@ -96,7 +98,7 @@ async def _ydotool(*args: str) -> str:
     if not sock.exists():  # our own daemon on our own socket; needs write access to /dev/uinput
         await asyncio.create_subprocess_exec("ydotoold", "-p", str(sock), "-P", "0600", stdin=asyncio.subprocess.DEVNULL,
                                              stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
-                                             start_new_session=True)
+                                             **spawn_kwargs())
         for _ in range(30):
             if sock.exists():
                 break

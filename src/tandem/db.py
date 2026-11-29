@@ -11,7 +11,9 @@ from pathlib import Path
 
 from .config import home
 
-SCHEMA = (Path(__file__).parent / "schema.sql").read_text()
+from . import resources
+
+SCHEMA = resources.path("schema.sql").read_text()
 VERSION = 9
 
 # Additive migrations, applied in order to databases created at an older version.

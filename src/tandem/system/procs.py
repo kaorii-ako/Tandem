@@ -1,0 +1,148 @@
+"""Starting, checking and stopping child processes the same way on Linux, macOS and Windows.
+
+POSIX: children start in their own session (process group) and are stopped with SIGTERM to the group, then SIGKILL.
+Windows: children start in a new process group (CREATE_NEW_PROCESS_GROUP, no console window) and are stopped with
+`taskkill /T` (the whole tree), then `taskkill /T /F` after the grace period. os.kill(pid, 0) is not a liveness
+check on Windows (it terminates the process), so pid_alive uses OpenProcess instead.
+"""
+from __future__ import annotations
+
+import os
+import signal
+import subprocess
+import time
+
+WINDOWS = os.name == "nt"
+CREATE_NEW_PROCESS_GROUP = 0x00000200
+CREATE_NO_WINDOW = 0x08000000
+DETACHED_PROCESS = 0x00000008
+
+
+def spawn_kwargs(detached: bool = False) -> dict:
+    """Popen / create_subprocess_exec keyword arguments that put the child in its own group."""
+    if WINDOWS:
+        flags = CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW | (DETACHED_PROCESS if detached else 0)
+        return {"creationflags": flags}
+    return {"start_new_session": True}
+
+
+def pid_alive(pid: int | None) -> bool:
+    if not pid or pid <= 0:
+        return False
+    if WINDOWS:
+        import ctypes
+        k32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+        h = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return False
+        code = ctypes.c_ulong()
+        ok = k32.GetExitCodeProcess(h, ctypes.byref(code))
+        k32.CloseHandle(h)
+        return bool(ok) and code.value == 259  # STILL_ACTIVE
+    try:
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _taskkill(pid: int, force: bool) -> None:
+    subprocess.run(["taskkill", "/PID", str(pid), "/T", *(["/F"] if force else [])],
+                   capture_output=True, creationflags=CREATE_NO_WINDOW)
+
+
+def terminate_tree(pid: int) -> None:
+    """Ask the process and its children to stop (no waiting)."""
+    if WINDOWS:
+        _taskkill(pid, force=False)
+        return
+    try:
+        os.killpg(pid, signal.SIGTERM)
+    except OSError:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+
+
+def kill_tree(pid: int) -> None:
+    """Stop the process and its children now."""
+    if WINDOWS:
+        _taskkill(pid, force=True)
+        return
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except OSError:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+
+
+def stop_tree(pid: int, grace_s: float = 5.0) -> None:
+    """Terminate politely, wait up to grace_s, then force."""
+    if not pid_alive(pid):
+        return
+    terminate_tree(pid)
+    deadline = time.monotonic() + grace_s
+    while time.monotonic() < deadline:
+        if not pid_alive(pid):
+            return
+        time.sleep(0.1)
+    kill_tree(pid)
+
+
+def shell_argv(command: str) -> list[str]:
+    """One shell command line on this OS (POSIX sh, or cmd.exe on Windows)."""
+    if WINDOWS:
+        return ["cmd.exe", "/d", "/s", "/c", command]
+    return ["sh", "-c", command]
+
+
+class InstanceLock:
+    """One Tandem daemon per data folder: an OS file lock that is released if the process dies."""
+
+    def __init__(self, path):
+        self.path, self.f = path, None
+
+    def acquire(self) -> bool:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.f = open(self.path, "a+")  # noqa: SIM115 (held for the daemon's lifetime)
+        try:
+            if WINDOWS:
+                import msvcrt
+                self.f.seek(0)
+                msvcrt.locking(self.f.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(self.f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except OSError:
+            self.f.close()
+            self.f = None
+            return False
+
+    def release(self) -> None:
+        if self.f:
+            self.f.close()
+            self.f = None
+
+
+def windows_memory() -> tuple[float, float] | None:
+    """(total GB, available GB) from GlobalMemoryStatusEx; None off Windows."""
+    if not WINDOWS:
+        return None
+    import ctypes
+
+    class MEMORYSTATUSEX(ctypes.Structure):
+        _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong), ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong), ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong), ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong), ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+    m = MEMORYSTATUSEX()
+    m.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
+    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):  # type: ignore[attr-defined]
+        return None
+    return m.ullTotalPhys / 1073741824, m.ullAvailPhys / 1073741824

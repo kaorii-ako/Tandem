@@ -145,9 +145,9 @@ class Daemon:
         pid.parent.mkdir(parents=True, exist_ok=True)
         pid.write_text(str(os.getpid()))
         try:
-            loop.add_signal_handler(signal.SIGUSR1, self._on_signal)
-        except (NotImplementedError, RuntimeError, ValueError):
-            pass  # not the main thread (tests) or not Unix: the file poll still works
+            loop.add_signal_handler(getattr(signal, "SIGUSR1"), self._on_signal)
+        except (AttributeError, NotImplementedError, RuntimeError, ValueError):
+            pass  # Windows (no SIGUSR1), or not the main thread (tests): the 0.1 s file poll does it
         self.recover()
         audit.log(self.conn, "daemon", "daemon_started", {"pid": os.getpid()})
         extras = [asyncio.create_task(c) for c in self.extras]

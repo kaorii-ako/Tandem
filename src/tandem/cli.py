@@ -263,10 +263,12 @@ def cmd_up(a) -> int:
     from .web.app import create_app
     cfg = config.load()
     port = a.port or cfg.daemon.port
-    conn = _conn(cfg)
-    if killswitch.daemon_pid():
-        print(f"a Tandem daemon is already running (pid {killswitch.daemon_pid()})")
+    from .system.procs import InstanceLock
+    lock = InstanceLock(config.home() / "daemon.lock")
+    if not lock.acquire() or killswitch.daemon_pid():
+        print(f"a Tandem daemon is already running (pid {killswitch.daemon_pid() or '?'})")
         return 1
+    conn = _conn(cfg)
     from .notify import Notifier
     from .proposals import Proposer
     from .scheduler import Scheduler
@@ -290,6 +292,7 @@ def cmd_up(a) -> int:
     app = create_app(conn, daemon=daemon, port=port)
     server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning",
                                            proxy_headers=cfg.public.enabled, forwarded_allow_ips="127.0.0.1"))
+    app.state.quit = lambda: setattr(server, "should_exit", True)  # "Quit Tandem" in the app's menu
     where = "" if cfg.configured else "/onboarding"
     print(f"Tandem at http://127.0.0.1:{port}{where}   (Ctrl+C stops; `tandem kill` halts agents)")
 
@@ -316,7 +319,10 @@ def cmd_up(a) -> int:
             await hub.close()
             if cfg.local.managed:
                 llamacpp.stop_all(daemon.cfg)
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    finally:
+        lock.release()
     return 0
 
 

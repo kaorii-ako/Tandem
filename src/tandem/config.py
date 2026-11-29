@@ -12,9 +12,18 @@ Level = Literal["L0", "L1"]
 Tier = Literal["read", "sandbox_write", "external"]
 
 
+def _on_windows() -> bool:
+    return os.name == "nt"
+
+
 def home() -> Path:
-    """Tandem's state dir. Read on every call so tests can point TANDEM_HOME elsewhere."""
-    return Path(os.environ.get("TANDEM_HOME", "~/.tandem")).expanduser()
+    """Tandem's state dir: TANDEM_HOME, else %APPDATA%\\Tandem on Windows, else ~/.tandem.
+    Read on every call so tests can point TANDEM_HOME elsewhere."""
+    if os.environ.get("TANDEM_HOME"):
+        return Path(os.environ["TANDEM_HOME"]).expanduser()
+    if _on_windows():
+        return Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming") / "Tandem"
+    return Path("~/.tandem").expanduser()
 
 
 class Strict(BaseModel):
