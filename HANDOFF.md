@@ -156,6 +156,15 @@ A separate agent that had not seen the work checked items 1-11 of the goal. Verd
 10. Temporary branch trigger in `release.yml`. **Removed.**
 11. Chat renames reached admins on the event stream. **Fixed** (renames are no longer stream events).
 
+## Final verification (commit 5df732e, the code as shipped)
+
+- `ci` on ubuntu-latest and windows-latest: green (unit tests, routing evals, safety evals).
+- `release` run 46260396438: the Windows installer, the portable zip and the AppImage built and smoke-tested, all green.
+  (The branch trigger used to run it was removed in the next commit; tags `v*` and Run workflow build releases.)
+- `scripts/ui_check.py`: 156 screenshots at 1440, 1024 and 390 px in dark and light, all reviewed; 0 serious or critical
+  axe issues, 0 console errors, 0 failed `/api` calls, no horizontal overflow, every phone control at least 44x44.
+- `.venv/bin/pytest -q`: 279 passed, 1 skipped (baseline 227 passed, 1 skipped).
+
 ## Windows: what CI checks, and what to check on a real Windows PC
 
 CI (`.github/workflows/ci.yml`) runs the whole suite on windows-latest on every push, including the measured kill
