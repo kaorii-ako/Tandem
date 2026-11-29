@@ -1,3 +1,4 @@
+from conftest import exists_cmd
 import asyncio
 import subprocess
 
@@ -84,7 +85,7 @@ def test_ssrf_blocked():
 
 
 def test_l1_task_writes_only_to_sandbox_and_verify_gates(repo, tmp_path):
-    d = {"spec": "add hello.txt", "scope": str(repo), "verify": "test -f hello.txt",
+    d = {"spec": "add hello.txt", "scope": str(repo), "verify": exists_cmd("hello.txt"),
          "autonomy": [{"path": str(repo), "level": "L1"}],
          "local": [{"call": "fs_write", "args": {"path": "hello.txt", "content": "hi"}}, {"finish": "added"}]}
     r = asyncio.run(run_def(d, tmp_path))
@@ -93,7 +94,7 @@ def test_l1_task_writes_only_to_sandbox_and_verify_gates(repo, tmp_path):
 
 
 def test_failing_verify_escalates_with_tests_failed(repo, tmp_path):
-    d = {"spec": "fix it", "scope": str(repo), "verify": "test -f fixed.txt",
+    d = {"spec": "fix it", "scope": str(repo), "verify": exists_cmd("fixed.txt"),
          "autonomy": [{"path": str(repo), "level": "L1"}],
          "local": [{"finish": "I think it's fixed"}],  # claims success; the verifier disagrees
          "claude": [{"call": "fs_write", "args": {"path": "fixed.txt", "content": "ok"}}, {"finish": "fixed"}]}

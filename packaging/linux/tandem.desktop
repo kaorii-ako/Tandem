@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Tandem
+GenericName=Agent workspace
+Comment=Local models do the legwork. Claude steps in when it matters.
+Exec=tandem
+Icon=tandem
+Terminal=false
+Categories=Utility;
+Keywords=AI;agent;local;llm;
+StartupWMClass=Tandem

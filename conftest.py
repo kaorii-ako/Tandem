@@ -18,3 +18,9 @@ def tandem_home(tmp_path, monkeypatch):
 @pytest.fixture
 def conn(tandem_home):
     return db.connect(tandem_home / "t.db", embed_dim=4)
+
+
+def exists_cmd(name: str) -> str:
+    """A verify command that passes when `name` exists, on any OS (no POSIX `test`, `grep` or `sh`)."""
+    import sys
+    return f'"{sys.executable}" -c "import os,sys; sys.exit(0 if os.path.exists(\'{name}\') else 1)"'

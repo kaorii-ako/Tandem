@@ -8,6 +8,7 @@ from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
+from conftest import exists_cmd
 from fastapi.testclient import TestClient
 
 from evals.harness import make_cfg, make_ctx
@@ -319,7 +320,7 @@ def test_failing_command_criterion_is_a_failed_verify_and_plain_lines_never_esca
     ctx, clients = make_ctx(conn, cfg, local=[write, {"finish": "edited"}, write, {"finish": "edited"}],
                             claude=[write, {"finish": "claude edited"}])
     tid = tasks.create(conn, "edit a.txt", scope_dir=str(repo),
-                       criteria=criteria.parse(["`grep -q three a.txt`", "a.txt says two"]))
+                       criteria=criteria.parse([f"`{exists_cmd('three.txt')}`", "a.txt says two"]))
     status = asyncio.run(run_task(ctx, tid))
     runs = [dict(r) for r in conn.execute("SELECT provider, fail_signal FROM runs WHERE task_id=? AND role='worker'"
                                           " ORDER BY started_at", (tid,))]

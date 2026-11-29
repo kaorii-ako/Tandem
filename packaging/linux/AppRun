@@ -1,0 +1,5 @@
+#!/bin/sh
+# Tandem AppImage entry. No arguments: open the app (starts the background service if needed).
+# With arguments: the `tandem` command line, e.g. ./Tandem.AppImage doctor
+HERE="$(dirname "$(readlink -f "$0")")"
+exec "$HERE/usr/lib/tandem/tandem" "$@"

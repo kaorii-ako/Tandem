@@ -1,5 +1,6 @@
 """Settings the app can edit: alert and account config (names only), the encrypted secret store, stock rules."""
 import asyncio
+import sys
 import os
 
 import pytest
@@ -67,7 +68,7 @@ def test_host_commands_never_see_tokens(tmp_path, monkeypatch):
     monkeypatch.setenv("MY_SERVICE_PASSWORD", "hunter2")
     monkeypatch.setenv("HARMLESS", "yes")
     vault.set_secret("CUSTOM_STORED", "stored-value")
-    code, out = asyncio.run(sandbox.run_cmd(["sh", "-c", "env"], tmp_path, timeout=10))
+    code, out = asyncio.run(sandbox.run_cmd([sys.executable, "-c", "import os; print(chr(10).join(f'{k}={v}' for k, v in os.environ.items()))"], tmp_path, timeout=10))
     assert code == 0 and "HARMLESS=yes" in out
     for leak in ("ghp_leak", "hunter2", "stored-value"):
         assert leak not in out

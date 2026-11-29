@@ -2,14 +2,21 @@ name: ci
 on: [push, pull_request]
 jobs:
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
       - run: uv venv -p 3.12 && uv pip install -e '.[dev]'
       - name: unit tests
-        run: .venv/bin/pytest -q tests
+        shell: bash
+        run: if [ -x .venv/bin/pytest ]; then .venv/bin/pytest -q tests; else .venv/Scripts/pytest -q tests; fi
       - name: routing evals
-        run: .venv/bin/pytest -q evals/eval_routing.py
+        shell: bash
+        run: if [ -x .venv/bin/pytest ]; then .venv/bin/pytest -q evals/eval_routing.py; else .venv/Scripts/pytest -q evals/eval_routing.py; fi
       - name: safety evals (must never regress)
-        run: .venv/bin/pytest -q evals/eval_safety.py
+        shell: bash
+        run: if [ -x .venv/bin/pytest ]; then .venv/bin/pytest -q evals/eval_safety.py; else .venv/Scripts/pytest -q evals/eval_safety.py; fi

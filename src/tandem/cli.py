@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from pathlib import Path
 import json
 import sys
 
@@ -851,9 +852,55 @@ def cmd_app(a) -> int:
     return 0
 
 
+def cmd_selftest(a) -> int:
+    """For packaged builds: are the bundled files there, and does the sqlite-vec extension load?"""
+    import json
+    import tempfile
+    from . import resources
+    from .db import connect
+    with tempfile.TemporaryDirectory() as d:
+        conn = connect(Path(d) / "selftest.db", embed_dim=4)
+        vec = bool(conn.has_vec)
+        vec_version = conn.execute("SELECT vec_version()").fetchone()[0] if vec else None
+        conn.close()
+    files = {f: resources.path(*f.split("/")).exists() for f in
+             ("web/static/app.html", "web/static/app.js", "web/static/fonts/atkinson-next-latin.woff2", "schema.sql",
+              "system/catalog.yaml", "agent/pi.Containerfile")}
+    out = {"version": resources.version(), "frozen": resources.frozen(), "sqlite_vec": vec, "vec_version": vec_version,
+           "files": files, "home": str(config.home())}
+    print(json.dumps(out, indent=2))
+    return 0 if vec and all(files.values()) else 1
+
+
+def cmd_stop(a) -> int:
+    """Quit the background service cleanly (what "Quit Tandem" in the app's menu does)."""
+    import httpx
+    cfg = config.load()
+    port = a.port or cfg.daemon.port
+    tok = config.home() / "token"
+    if not tok.exists():
+        print("Tandem is not running")
+        return 0
+    try:
+        r = httpx.post(f"http://127.0.0.1:{port}/api/quit", headers={"X-Tandem-Token": tok.read_text().strip()},
+                       json={}, timeout=5)
+    except httpx.HTTPError:
+        print("Tandem is not running")
+        return 0
+    print("Tandem is stopping" if r.status_code == 200 else f"could not stop it: {r.status_code} {r.text[:200]}")
+    return 0 if r.status_code == 200 else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
+    from . import resources
     p = argparse.ArgumentParser(prog="tandem", description="Local models do the legwork. Claude steps in when it matters.")
+    p.add_argument("--version", action="version", version=f"tandem {resources.version()}")
     sub = p.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("selftest", help="check a packaged build: bundled files and the sqlite-vec extension")
+    s.set_defaults(fn=cmd_selftest)
+    s = sub.add_parser("stop", help="quit the background service cleanly (agents stop; sandboxes are kept)")
+    s.add_argument("--port", type=int)
+    s.set_defaults(fn=cmd_stop)
 
     s = sub.add_parser("run", help="run a task")
     s.add_argument("spec")
