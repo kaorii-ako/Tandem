@@ -254,6 +254,9 @@ release runs; it could not run Windows itself). Its findings, fixed in c758fd4:
 
 ## Final verification (commit c758fd4, the code as shipped)
 
+- A last independent reviewer checked goal items 1-10 against the spec on the final code (c758fd4): all ten PASS, no
+  bugs against the spec; 293 passed, 1 skipped; evals 42 passed; every color token meets AA in both themes.
+
 - c758fd4 itself was re-reviewed by an independent agent: no bugs (COMMIT/ROLLBACK handling correct in both branches,
   lock always released, busy retry unaffected). One small note left as is: after a failed Stop in Activity the
   button stays disabled until the row refreshes (sheets.js: capture `e.currentTarget` before the await).
