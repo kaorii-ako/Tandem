@@ -38,3 +38,10 @@ def test_portal_refusal_says_what_to_do():
     assert "permission-remove screenshot" in portal_refusal("code 1")
     assert "Allow" in portal_refusal("timeout")
     assert "locked" in portal_refusal("code 2")
+
+
+def test_portal_script_runs_its_loop():
+    import ast
+    from tandem.tools.desktop import PORTAL_SHOT
+    calls = {ast.unparse(n.func) for n in ast.walk(ast.parse(PORTAL_SHOT)) if isinstance(n, ast.Call)}
+    assert "loop.run" in calls  # a stray comment once swallowed it and every screenshot timed out
