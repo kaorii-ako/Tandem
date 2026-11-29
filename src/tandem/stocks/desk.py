@@ -37,6 +37,22 @@ def market_open(t: datetime) -> bool:
     return t.weekday() < 5 and (9, 30) <= (t.hour, t.minute) < (16, 0)
 
 
+def last_session_day(t: datetime) -> str:
+    """The latest weekday whose close (16:00 New York) has passed. Holidays are not known, so on one a
+    refresh is simply tried and finds nothing new."""
+    from datetime import timedelta
+    d = t.date() if (t.weekday() < 5 and (t.hour, t.minute) >= (16, 0)) else t.date() - timedelta(days=1)
+    while d.weekday() >= 5:
+        d -= timedelta(days=1)
+    return d.isoformat()
+
+
+def stale(conn, symbol: str, t: datetime | None = None) -> bool:
+    """Fewer than two bars stored, or none from the latest finished session."""
+    bars = data.load(conn, symbol, 2)
+    return len(bars) < 2 or bars[-1]["day"] < last_session_day(t or ny_now())
+
+
 def watchlist(conn) -> list[str]:
     return [r[0] for r in conn.execute("SELECT symbol FROM stock_watchlist ORDER BY symbol")]
 

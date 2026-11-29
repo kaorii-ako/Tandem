@@ -148,6 +148,10 @@ class ChatIn(BaseModel):
     new_thread: bool = False  # start a new chat with this message
     criteria: list[str] = []  # "done when" lines
 
+class ApplyIn(BaseModel):
+    force: bool = False  # apply even though a "done when" command failed
+
+
 class CardIn(BaseModel):
     """A chat command whose result is a card: /today, /stocks, /analyze, /compare, /watchlist, /journal."""
     command: str
@@ -1473,7 +1477,8 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         held = [t] + [tasks.get(conn, k["id"]) for k in kids if k["status"] == "held_for_claude"]
         asks = (_can_escalate(me(request)) and cfg.claude.ask_first and not t["pin_local"] and t["status"] == "held_for_claude"
                 and any("claude_ok" not in x["tags"] for x in held))
-        return {"task": t, "runs": runs, "children": kids, "can_allow_claude": asks}
+        # the same view the chat card uses, so Activity can apply or discard changes too
+        return {"task": t, "runs": runs, "children": kids, "can_allow_claude": asks, "view": _task_view(task_id, asks)}
 
     @app.post("/api/tasks")
     def new_task(b: TaskIn, request: Request):
@@ -1505,14 +1510,20 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         return r
 
     @app.post("/api/tasks/{task_id}/apply")
-    def apply_diff(task_id: str, request: Request):
-        _task(request, task_id)
+    def apply_diff(task_id: str, request: Request, b: ApplyIn | None = None):
+        t = _task(request, task_id)
+        from .. import criteria as criteria_mod
+        failed = [c["text"] for c in criteria_mod.load(t) if c.get("kind") == "command" and c.get("status") == "failed"]
+        if failed and not (b and b.force):  # a failed "done when" command: only an explicit "apply anyway"
+            raise HTTPException(409, f"a done-when command failed ({failed[0][:80]}); apply anyway to override")
         r = _sandboxed_run(task_id)
         try:
             sandbox_mod.apply(sandbox_mod.Sandbox.from_ref(r["sandbox_ref"]), r["diff"] or "")
         except sandbox_mod.SandboxError as e:
             raise HTTPException(409, str(e))
         audit.log(conn, "human:ui", "diff_applied", {"bytes": len(r["diff"] or "")}, task_id=task_id)
+        if failed:
+            audit.log(conn, "human:ui", "applied_despite_failed_criteria", {"failed": failed[:5]}, task_id=task_id)
         return {"applied": True}
 
     @app.post("/api/tasks/{task_id}/discard")
@@ -1718,7 +1729,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
             raise HTTPException(400, str(e))
         cfg = _cfg()
         bench = stock_data.clean_symbol(cfg.stocks.benchmark)
-        need = [x for x in (sym, bench) if len(stock_data.load(conn, x, 2)) < 2]
+        need = [x for x in (sym, bench) if desk_mod.stale(conn, x)]  # fetch when missing or behind the last close
         headlines, errors = [], {}
         if need or news:
             async with httpx.AsyncClient(timeout=15, follow_redirects=True) as http:

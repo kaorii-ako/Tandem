@@ -32,7 +32,7 @@ applyTheme();
 Object.assign(cards.hooks, {
   refresh: (force) => refresh(force), prefill, send: (t) => sendText(t), openActivity: () => go("#activity"),
   openSettings: (sec) => go(`#settings/${sec || "general"}`), status: () => S.status, settings: () => S.settings, user: () => S.user,
-  setSettings: (s) => { if (s) { S.settings = s; renderPills(); } }, setTheme, closeSheet: () => closeSheet(), startInterview,
+  setSettings: (s) => { if (s) { S.settings = s; renderPills(); } }, setTheme, closeSheet: () => closeSheet(), startInterview, reloadPlaybooks: () => loadPlaybooks(),
   reloadSpaces: loadSpaces, reloadFolders: async () => { S.settings = await api("/api/settings").catch(() => S.settings); },
   onSheetClose: ({ fromRoute } = {}) => {
     if (fromRoute) return;
@@ -164,6 +164,7 @@ function setSpace(id, { quiet = false } = {}) {
   S.space = id || "";
   store.set("space", S.space || null);
   renderTop(); renderPills();
+  loadPlaybooks().then(() => { if (!S.thread) renderChat(true); });  // /names belong to their space
   if (!S.thread) renderChat(true);
   if (!quiet) say(`Space: ${S.spaces.find((x) => x.id === S.space)?.name || "none"}`);
 }
@@ -256,6 +257,11 @@ async function refresh(force = false) {
     renderChat(false);
   } catch (e) {
     if (e.message === "signed out") return;
+    if (e.status === 404 && S.thread) {  // a chat you can't see (or that's gone): start fresh, don't retry forever
+      newChat();
+      localNote("That chat isn't available. This is a new one.");
+      return;
+    }
     $("#conn-note").hidden = false;
     $("#conn-note").textContent = `Tandem isn't responding (${e.message}). Retrying…`;
     return;

@@ -403,6 +403,27 @@ def flows(p, s: Server, pub: Server, axe: str):
     page.keyboard.press("Enter")
     page.wait_for_selector("#set-memory")
     expect(True, "palette jumps to Settings › Memory")
+    # 13b. playbooks are managed from Settings › Memory: the example /weekly-review can be turned on
+    page.wait_for_selector(".pbrow")
+    row = page.locator(".pbrow", has=page.locator("code", has_text="/offline-check"))
+    expect(row.count() == 1, "Settings › Memory lists your playbooks")
+    off = page.locator(".pbrow:has(.chip-s:text-is('Off'))").first
+    name = off.locator("code").inner_text()
+    off.locator("button:has-text('Turn on')").click()
+    page.wait_for_selector(f".pbrow:has(code:text-is('{name}')) button:has-text('Turn off')")
+    expect(True, f"an example playbook ({name}) can be turned on in Settings")
+    page.keyboard.press("Escape")
+    # 13c. Activity: a finished task's changes can be applied or discarded there too
+    page.goto(f"{s.url}/app#activity")
+    page.wait_for_selector("#sheet[open] .trow")
+    page.click("#sheet[open] .trow:has-text('Add a --fast flag')")
+    page.wait_for_selector("#sheet[open] .detail .card.changes .decided:has-text('Applied')")
+    expect(True, "Activity shows the applied changes as applied")
+    page.click("#sheet[open] .trow:has-text('Python 3.13')")
+    page.wait_for_selector("#sheet[open] .detail .card.changes:has-text('unfinished attempt')")
+    d = page.locator("#sheet[open] .detail .card.changes:has-text('unfinished attempt')")
+    expect(d.locator("button:has-text('Discard')").count() == 1 and d.locator("button:has-text('Apply to folder')").is_disabled(),
+           "Activity offers Discard, with Apply off while a done-when command fails")
     page.keyboard.press("Escape")
     # 14. a non-admin in public mode: no admin-only sections or controls
     label[0] = "flows-public"

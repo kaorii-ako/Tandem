@@ -65,6 +65,30 @@ begin
   Result := Pos(';' + Uppercase(Dir) + ';', ';' + Uppercase(Paths) + ';') = 0;
 end;
 
+{ Take {app} back out of the per-user PATH if the "addtopath" task put it there. }
+procedure RemoveFromPath(Dir: string);
+var
+  Paths, Padded: string;
+begin
+  if not RegQueryStringValue(HKEY_CURRENT_USER, 'Environment', 'Path', Paths) then
+    exit;
+  Padded := ';' + Paths + ';';
+  if Pos(';' + Uppercase(Dir) + ';', Uppercase(Padded)) = 0 then
+    exit;
+  StringChangeEx(Padded, ';' + Dir + ';', ';', True);
+  Paths := Copy(Padded, 2, Length(Padded) - 2);
+  RegWriteExpandStringValue(HKEY_CURRENT_USER, 'Environment', 'Path', Paths);
+end;
+
+{ Where Tandem keeps its data: TANDEM_HOME if you set one, else %APPDATA%\Tandem (as config.home() does). }
+function DataDir(): string;
+begin
+  if not RegQueryStringValue(HKEY_CURRENT_USER, 'Environment', 'TANDEM_HOME', Result) or (Result = '') then
+    Result := GetEnv('TANDEM_HOME');
+  if Result = '' then
+    Result := ExpandConstant('{userappdata}\Tandem');
+end;
+
 { Uninstalling keeps your data (chats, settings, models, sandboxes) unless you say otherwise. }
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
@@ -72,8 +96,10 @@ var
 begin
   if CurUninstallStep = usPostUninstall then
   begin
-    Data := ExpandConstant('{userappdata}\Tandem');
-    if DirExists(Data) then
+    RemoveFromPath(ExpandConstant('{app}'));
+    Data := DataDir();
+    { only a folder that really is Tandem's: never a TANDEM_HOME that points at, say, Documents }
+    if DirExists(Data) and FileExists(AddBackslash(Data) + 'tandem.db') then
       if MsgBox('Also delete your Tandem data (chats, settings, downloaded models) in ' + Data + '?' + #13#10 +
                 'Choose No to keep it for a later install.', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
         DelTree(Data, True, True, True);

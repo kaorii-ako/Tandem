@@ -54,8 +54,10 @@ def listing(conn, user: User, space_id: str | None = None) -> list[dict]:
 
 
 def get(conn, user: User, pid: str) -> dict | None:
-    r = row(conn, "SELECT * FROM playbooks WHERE id=? OR name=? ORDER BY owner_id IS NULL LIMIT 1", pid, pid)
-    return _view(r) if r and can_see(user, r["owner_id"]) else None
+    w, a = visible(user)  # by name, yours: two people can each have a "standup"
+    r = row(conn, f"SELECT * FROM playbooks WHERE (id=? OR name=?) AND {w} ORDER BY owner_id IS ? DESC LIMIT 1",
+            pid, pid, *a, user.id)
+    return _view(r) if r else None
 
 
 def _check_name(name: str) -> str:

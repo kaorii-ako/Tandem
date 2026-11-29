@@ -300,7 +300,31 @@ async function fillMemory(box, s, reload, q = "") {
   const teach = h("input", { type: "text", placeholder: "e.g. Always run the tests before finishing", "aria-label": "Standing instruction" });
   const priv = h("input", { type: "checkbox", id: "mem-priv" });
   const items = await api(`/api/memory?q=${encodeURIComponent(q)}`);
-  fill(box, head(box, "Memory"), about,
+  const pbs = (await api("/api/playbooks").catch(() => ({ playbooks: [] }))).playbooks;
+  const playbooks = h("div", { class: "about" },
+    h("p", { class: "label" }, "Playbooks"),
+    note("Saved prompts you run as /name. Save one from any message you sent (its … menu). Examples start off."),
+    pbs.length ? h("ul", { class: "plainlist" }, pbs.map((p) => {
+      const name = h("input", { type: "text", value: p.name, "aria-label": `Name of /${p.name}`, class: "short" });
+      return h("li", { class: "pbrow" },
+        h("p", {}, h("code", {}, `/${p.name}`), " ", p.example ? chip("Example") : null, p.space_id ? chip("One space") : null,
+          p.enabled ? null : chip("Off", "warn")),
+        h("p", { class: "muted small" }, p.text.slice(0, 160)),
+        h("div", { class: "actions" },
+          btn(p.enabled ? "Turn off" : "Turn on", "quiet", guard(box, async () => {
+            await api(`/api/playbooks/${p.id}`, { enabled: !p.enabled }); await hooks.reloadPlaybooks?.(); reload();
+          })),
+          inline(name, btn("Rename", "quiet", guard(box, async () => {
+            if (name.value.trim() && name.value.trim() !== p.name) {
+              await api(`/api/playbooks/${p.id}`, { name: name.value }); await hooks.reloadPlaybooks?.(); reload();
+            }
+          }))),
+          btn("Delete", "plain", guard(box, async () => {
+            if (!confirm(`Delete /${p.name}?`)) return;
+            await api(`/api/playbooks/${p.id}/delete`, {}); await hooks.reloadPlaybooks?.(); reload();
+          }))));
+    })) : note("No playbooks yet."));
+  fill(box, head(box, "Memory"), about, playbooks,
     h("p", { class: "label" }, "Teach a standing instruction"),
     note("Agents follow these on every task. Only you can add them."),
     inline(teach, btn("Save", "quiet", guard(box, async () => {

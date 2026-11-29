@@ -48,15 +48,18 @@ def pid_alive(pid: int | None) -> bool:
         return False
 
 
-def _taskkill(pid: int, force: bool) -> None:
-    subprocess.run(["taskkill", "/PID", str(pid), "/T", *(["/F"] if force else [])],
-                   capture_output=True, creationflags=CREATE_NO_WINDOW)
+def _taskkill(pid: int, force: bool, wait: bool) -> None:
+    argv = ["taskkill", "/PID", str(pid), "/T", *(["/F"] if force else [])]
+    if wait:
+        subprocess.run(argv, capture_output=True, creationflags=CREATE_NO_WINDOW)
+    else:  # from the event loop (kill switch, cancel): start it and move on, so many stops never queue up
+        subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=CREATE_NO_WINDOW)
 
 
-def terminate_tree(pid: int) -> None:
-    """Ask the process and its children to stop (no waiting)."""
+def terminate_tree(pid: int, wait: bool = False) -> None:
+    """Ask the process and its children to stop."""
     if WINDOWS:
-        _taskkill(pid, force=False)
+        _taskkill(pid, force=False, wait=wait)
         return
     try:
         os.killpg(pid, signal.SIGTERM)
@@ -67,10 +70,10 @@ def terminate_tree(pid: int) -> None:
             pass
 
 
-def kill_tree(pid: int) -> None:
-    """Stop the process and its children now."""
+def kill_tree(pid: int, wait: bool = False) -> None:
+    """Stop the process and its children now. Never blocks unless asked to (wait=True, outside the event loop)."""
     if WINDOWS:
-        _taskkill(pid, force=True)
+        _taskkill(pid, force=True, wait=wait)
         return
     try:
         os.killpg(pid, signal.SIGKILL)
@@ -85,13 +88,13 @@ def stop_tree(pid: int, grace_s: float = 5.0) -> None:
     """Terminate politely, wait up to grace_s, then force."""
     if not pid_alive(pid):
         return
-    terminate_tree(pid)
+    terminate_tree(pid, wait=True)
     deadline = time.monotonic() + grace_s
     while time.monotonic() < deadline:
         if not pid_alive(pid):
             return
         time.sleep(0.1)
-    kill_tree(pid)
+    kill_tree(pid, wait=True)
 
 
 def shell_argv(command: str) -> list[str]:

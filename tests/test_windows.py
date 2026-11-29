@@ -95,6 +95,35 @@ def test_spawn_and_stop_on_windows_use_process_groups_and_taskkill(monkeypatch):
     assert procs.shell_argv("pytest -q") == ["cmd.exe", "/d", "/s", "/c", "pytest -q"]
 
 
+def test_kill_tree_on_windows_never_blocks_the_event_loop(monkeypatch):
+    """Cancel handlers call kill_tree from the event loop: taskkill is started, not waited for."""
+    monkeypatch.setattr(procs, "WINDOWS", True)
+    started = []
+    monkeypatch.setattr(procs.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(AssertionError("blocking run")))
+    monkeypatch.setattr(procs.subprocess, "Popen", lambda argv, **k: started.append(argv))
+    for pid in (1, 2, 3):
+        procs.kill_tree(pid)
+    assert started == [["taskkill", "/PID", str(p), "/T", "/F"] for p in (1, 2, 3)]
+
+
+def test_kill_switch_halts_running_commands_in_under_a_second(tmp_path):
+    """Several agents each running a long shell command: the halt still takes well under a second."""
+    from tandem import sandbox
+
+    async def go():
+        cmd = procs.shell_argv(f'"{sys.executable}" -c "import time; time.sleep(60)"')
+        jobs = [asyncio.create_task(sandbox.run_cmd(cmd, tmp_path, 120)) for _ in range(4)]
+        await asyncio.sleep(1.0)  # all four are running
+        t0 = time.perf_counter()
+        for j in jobs:
+            j.cancel()
+        res = await asyncio.gather(*jobs, return_exceptions=True)
+        return time.perf_counter() - t0, res
+    took, res = asyncio.run(go())
+    assert all(isinstance(r, asyncio.CancelledError) for r in res)
+    assert took < 1.0, f"halt took {took:.3f}s"
+
+
 def test_posix_stop_tree_really_stops_a_process_group():
     import subprocess
     p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], **procs.spawn_kwargs())

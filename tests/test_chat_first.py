@@ -403,6 +403,14 @@ def test_playbooks_crud_examples_and_isolation(client, public):
     assert "diary" not in [x["name"] for x in b.get("/api/playbooks").json()["playbooks"]]
     assert b.post(f"/api/playbooks/{pa['id']}", json={"text": "hijack"}).status_code == 404
     assert b.post(f"/api/playbooks/{pa['id']}/delete").status_code == 404
+    # by name, each person reaches their own copy of an example, never someone else's
+    a.get("/api/playbooks"), b.get("/api/playbooks")  # seeds both
+    assert a.post("/api/playbooks/standup", json={"enabled": True}).status_code == 200
+    assert b.post("/api/playbooks/standup", json={"enabled": True}).status_code == 200
+    on = {x["name"]: x["enabled"] for x in b.get("/api/playbooks").json()["playbooks"]}
+    assert on["standup"] is True
+    assert a.post("/api/playbooks/diary", json={"enabled": False}).status_code == 200
+    assert b.post("/api/playbooks/diary", json={"enabled": False}).status_code == 404
 
 
 # ---------- About you ----------
@@ -657,3 +665,34 @@ def test_weekly_goal_checkin_is_off_until_switched_on(client, conn):
     assert aid not in [x["id"] for x in spaces.due_agents(conn, datetime(2026, 11, 29, 18, 0))]  # a Sunday, 18:00
     client.post(f"/api/agents/{aid}", json={"enabled": True})
     assert aid in [x["id"] for x in spaces.due_agents(conn, datetime(2026, 11, 29, 18, 0))]
+
+
+def test_analysis_refreshes_bars_that_are_behind_the_last_close(conn):
+    from datetime import datetime
+    from tandem.stocks import data, desk
+    data.store(conn, "NVDA", [{"day": "2026-11-25", "open": 1, "high": 1, "low": 1, "close": 1, "volume": 1},
+                              {"day": "2026-11-26", "open": 1, "high": 1, "low": 1, "close": 1, "volume": 1}])
+    fri_evening = datetime(2026, 11, 27, 17, 0)
+    assert desk.last_session_day(fri_evening) == "2026-11-27"
+    assert desk.last_session_day(datetime(2026, 11, 29, 12, 0)) == "2026-11-27"  # Sunday: Friday's close
+    assert desk.last_session_day(datetime(2026, 11, 30, 10, 0)) == "2026-11-27"  # Monday before the close
+    assert desk.stale(conn, "NVDA", fri_evening)
+    assert not desk.stale(conn, "NVDA", datetime(2026, 11, 27, 10, 0))  # Thursday's bar is the latest close
+    assert desk.stale(conn, "MSFT", fri_evening)  # nothing stored
+
+
+def test_apply_refuses_when_a_done_when_command_failed_unless_forced(client, conn):
+    """The CLI, Telegram or a stale page can't apply past a failed check by accident; "Apply anyway" can."""
+    from tandem import criteria as criteria_mod
+    tid = tasks.create(conn, "change things")
+    criteria_mod.save(conn, tid, [{"text": "pytest -q", "kind": "command", "status": "failed"}])
+    r = client.post(f"/api/tasks/{tid}/apply", json={})
+    assert r.status_code == 409 and "done-when" in r.json()["detail"]
+    r = client.post(f"/api/tasks/{tid}/apply", json={"force": True})
+    assert r.status_code != 409 or "done-when" not in r.json()["detail"]  # past the check (no sandbox here)
+
+
+def test_task_detail_carries_the_card_view_for_activity(client, conn):
+    tid = tasks.create(conn, "a task")
+    d = client.get(f"/api/tasks/{tid}").json()
+    assert d["view"]["id"] == tid and "files" in d["view"] and "applied" in d["view"]

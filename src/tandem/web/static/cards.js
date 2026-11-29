@@ -96,12 +96,14 @@ export async function taskDetail(id) {
     h("p", { class: "why" }, `${r.route_reason}${r.fail_detail ? ` · ${r.fail_detail.slice(0, 240)}` : ""}${r.tainted ? " · read untrusted content" : ""}`),
     h("p", { class: "fit" }, `${r.steps} steps · $${r.cost_usd.toFixed(4)} · ${r.status}`)))));
   const withDiff = [...d.runs].reverse().find((r) => r.has_sandbox && r.diff);
+  const v = d.view;  // finished changes get the same Review / Apply / Discard card as in the chat
+  const changes = v && (v.files?.length || v.draft_files?.length) ? changesCard(v, !v.files?.length) : null;
   return h("div", { class: "detail" },
     h("p", { class: "muted spec" }, t.spec.slice(0, 600)),
     d.runs.length ? ladder : h("p", { class: "muted" }, "No attempts yet."),
     d.children.length ? h("ol", { class: "steps" }, d.children.map((c) => h("li", {}, chip(LIVE[c.status] || c.status, KIND[c.status]), " ", c.title))) : null,
     d.can_allow_claude ? h("div", { class: "actions" }, allowBtn(id)) : null,
-    withDiff ? h("details", { class: "dfile-wrap" }, h("summary", {}, "Last diff"), diffView(withDiff.diff)) : null);
+    changes || (withDiff ? h("details", { class: "dfile-wrap" }, h("summary", {}, "Last diff"), diffView(withDiff.diff)) : null));
 }
 
 // ---------- approvals (L2: always a person) ----------
@@ -201,7 +203,7 @@ export function changesCard(t, draft) {
     const applyBtn = btn("Apply to folder", "primary", apply(false), null,
       failedCmd ? { disabled: true, title: "A “done when” command failed" } : {});
     const more = iconBtn("more", "More actions", (e) => popover(e.currentTarget, (el, close) => menuItems(el, [
-      { label: "Apply anyway", icon: "warn", run: () => api(`/api/tasks/${t.id}/apply`, {}).then(() => { say("Applied anyway"); hooks.refresh(true); }, (x) => say(x.message)) },
+      { label: "Apply anyway", icon: "warn", run: () => api(`/api/tasks/${t.id}/apply`, { force: true }).then(() => { say("Applied anyway"); hooks.refresh(true); }, (x) => say(x.message)) },
       { label: "Discard changes", icon: "trash", run: () => api(`/api/tasks/${t.id}/discard`, {}).then(() => { say("Discarded"); hooks.refresh(true); }, (x) => say(x.message)) },
     ], close), { label: "More actions" }));
     actions = h("div", { class: "actions" }, review, applyBtn,
