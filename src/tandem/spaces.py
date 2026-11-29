@@ -66,6 +66,48 @@ TEMPLATES = {
             "with its R and the next exit rule that applies, and what to watch tomorrow. Paper trading only; say "
             "that this is not investment advice."),
     },
+    # Starters below need no connected account, so a fresh space works right away.
+    "study_plan": {
+        "name": "Study planner", "space": "School", "schedule": "0 18 * * 0", "pin_local": True, "accounts": [],
+        "tools": ["fs_list", "fs_read", "grep", *MEMORY_TOOLS],
+        "instructions": (
+            "Plan my study week.\n"
+            "1. Search memory for exams, deadlines, subjects and anything I said I find hard.\n"
+            "2. If this space has a folder, skim my notes there (newest first) for the topics in play.\n"
+            "3. Make a day-by-day plan for the next 7 days: short sessions, hardest subject first, spaced review of "
+            "earlier topics, and a 5-question self-quiz for each subject from my notes.\n"
+            "If you find no exams or deadlines, say so and ask me to tell you them in chat, which you remember. "
+            "Save a one-line memory note of the plan. Read only: do not change my files."),
+    },
+    "repo_check": {
+        "name": "Repo health check", "space": "Dev", "schedule": "0 9 * * 1-5", "pin_local": True, "accounts": [],
+        "tools": ["fs_list", "fs_read", "grep", "shell", *MEMORY_TOOLS],
+        "instructions": (
+            "Check the project in this space's folder. If the space has no folder, say: give the Dev space a "
+            "project folder in Spaces, and stop.\n"
+            "1. Run `git status --short` and `git log --oneline -5` to see what changed.\n"
+            "2. Find the test command (pyproject, package.json, Makefile, Cargo.toml) and run it once.\n"
+            "3. grep for TODO and FIXME added in recent work.\n"
+            "Report failing tests with the most likely cause, uncommitted work, and the next three things worth "
+            "doing. Compare with your last memory note and save a new one-line note. Do not edit, commit or push."),
+    },
+    "weekly_review": {
+        "name": "Weekly review", "space": "Life", "schedule": "0 19 * * 0", "pin_local": True, "accounts": [],
+        "tools": [*MEMORY_TOOLS],
+        "instructions": (
+            "Run my weekly review from memory: what I got done this week, what slipped, open commitments and "
+            "habits I mentioned, and anything I said I was worried about. End with the three things that matter "
+            "most next week and one small thing to drop. Keep it short and kind. Save a one-line memory note."),
+    },
+    "trade_plan": {
+        "name": "Pre-market plan", "space": "Stocks", "schedule": "", "pin_local": True, "accounts": [],
+        "tools": ["stocks_snapshot", *MEMORY_TOOLS],
+        "instructions": (
+            "Prepare today's paper-trading plan before the US open. Read the screen and paper account with "
+            "stocks_snapshot. Give the market regime, at most three setups with entry, stop, size by the account's "
+            "risk rule and the reason each qualifies, which open positions are near their stop or target, and one "
+            "rule from my past notes I tend to break. Paper trading only; say that this is not investment advice."),
+    },
 }
 
 

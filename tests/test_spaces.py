@@ -220,3 +220,11 @@ def test_spaces_cli(tmp_path, capsys):
     assert "CI and PR watcher" in out and "off" in out and "school_brief" in out
     assert cli.main(["agent", "remove", aid]) == 0
     assert cli.main(["space", "archive", "Dev"]) == 0
+
+
+def test_every_space_has_a_starter_that_needs_no_account(sconn):
+    starters = {t["space"] for t in spaces.TEMPLATES.values() if not t["accounts"]}
+    assert {"School", "Dev", "Life", "Stocks"} <= starters
+    sid = spaces.create_space(sconn, "Life", "human:test")
+    spaces.create_agent(sconn, sid, "human:test", template="weekly_review")
+    assert spaces.get_space(sconn, sid)["accounts"] == []  # a starter never asks for an account

@@ -583,10 +583,11 @@ async function loadMemory(q = "") {
 // ---------- spaces and agents ----------
 
 const PRESETS = [
-  ["School", "school_brief", "Classroom, Gmail and Calendar deadlines every weekday morning"],
-  ["Dev", "dev_watcher", "Failing CI and pull requests waiting for you"],
-  ["Life", "life_brief", "A short brief of today's calendar, email and issues"],
-  ["Stocks", "stocks_screener", "A note on the paper desk's setups after the close"],
+  // the first template works with no account; the rest join once you connect one
+  ["School", ["study_plan", "school_brief"], "A weekly study plan and quizzes from your notes; add the Classroom brief after connecting Google"],
+  ["Dev", ["repo_check", "dev_watcher"], "Tests, git state and TODOs in your project; add the CI watcher after connecting GitHub"],
+  ["Life", ["weekly_review", "life_brief"], "A Sunday review of your week; add the daily brief after connecting Google"],
+  ["Stocks", ["trade_plan", "stocks_screener"], "A pre-market paper-trading plan and an after-close note on setups"],
 ];
 
 async function loadSpaces() {
@@ -603,10 +604,11 @@ async function loadSpaces() {
 
   box.replaceChildren(
     h("p", { class: "note", style: "margin:0 0 18px" }, "A space keeps its own agents, memory, accounts and alert rules. Agents run on the local model with only the tools you give them; anything that sends or changes something still asks you first."),
-    presets.length ? h("div", { class: "choice", style: "margin-bottom:18px" }, presets.map(([n, tpl, why]) =>
+    presets.length ? h("div", { class: "choice", style: "margin-bottom:18px" }, presets.map(([n, tpls, why]) =>
       h("button", { type: "button", class: "preset", onclick: act(async () => {
         const { id } = await api("/api/spaces", { name: n });
-        await api(`/api/spaces/${id}/agents`, { template: tpl });
+        // account-based agents would fail on schedule until connected; they stay one pick away in the template list
+        for (const template of tpls.filter((t) => !d.templates[t].accounts.length)) await api(`/api/spaces/${id}/agents`, { template });
         say(`${n} space created`);
       }) }, h("b", {}, `Add ${n}`), h("span", {}, why)))) : null,
     h("div", { class: "searchbar" }, name, btn("Create space", "quiet", act(async () => {
