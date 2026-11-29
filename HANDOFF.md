@@ -48,7 +48,7 @@ asking again.
   SHA-256 `5babe1771dcdf79d5414716d0e0a2c18d272e0c6a46bb45019ba886d787bd131`. Smoke test: `selftest` (bundled files,
   sqlite-vec v0.1.9 loads), `up` answers `/api/status`, serves `/onboarding` and every static file, **Quit**
   stops it with exit 0 and `daemon_stopped` last in the audit log; `--appimage-extract-and-run` works without FUSE.
-- **Tests**: 272 passed, 1 skipped (podman) on Linux (baseline was 227 passed, 1 skipped). GitHub Actions does run
+- **Tests** (at the time): 272 passed, 1 skipped (podman) on Linux (baseline was 227 passed, 1 skipped). GitHub Actions does run
   on this repository now (runs 29-33+), on ubuntu-latest and windows-latest; the first Windows run found 15
   failures, fixed in commit 22f6a9f (see "Windows" below for the current state).
 - **UI check**: `scripts/ui_check.py` passes at 1440, 1024 and 390 px in dark and light: no console errors, no
@@ -180,14 +180,44 @@ command cards and playbooks partial. Its findings and what was done:
 After these fixes: 281 passed, 1 skipped; routing and safety evals 42 passed; `ui_check.py` all checks passed
 (156 screenshots, all viewed uncropped, including the full-height onboarding pages).
 
-## Final verification (commit 5df732e, the code as shipped)
+### The final review: items 1-10 against the spec, at 4802b00
+
+A third agent that had not seen the work checked every item against the spec and the code. Verdicts: 1, 2, 3, 5, 7,
+8, 9 and 10 pass; 4 and 6 partial. It measured every color token in both themes (all AA). Findings and what was done:
+
+1. Changes could not be applied or discarded from Activity. **Fixed**: `GET /api/tasks/{id}` adds a `view` field
+   (the chat card's data) and the task detail in Activity shows the same Review / Apply / Discard card. Flow in
+   `ui_check.py`; test `test_task_detail_carries_the_card_view_for_activity`.
+2. The example playbooks could never be turned on in the app. **Fixed**: Settings › Memory lists your playbooks with
+   Turn on/off, Rename and Delete. Flow in `ui_check.py` turns an example on.
+3. Playbooks were not reloaded when you switched space. **Fixed** (`setSpace` reloads them).
+4. A playbook name could resolve to someone else's copy, so `/api/playbooks/standup` 404ed for most people in public
+   mode. **Fixed**: the lookup filters by visibility and prefers your own; covered in
+   `test_playbooks_crud_examples_and_isolation`.
+5. On Windows, stopping child processes ran `taskkill` synchronously from the event loop, so several stops queued up.
+   **Fixed**: `kill_tree` starts `taskkill` and moves on (`stop_tree`, used outside the loop, still waits). Tests:
+   `test_kill_tree_on_windows_never_blocks_the_event_loop`, and
+   `test_kill_switch_halts_running_commands_in_under_a_second`, which cancels four running shell commands and measures
+   the halt (it runs on windows-latest in CI too).
+6. The server applied changes even when a done-when command had failed. **Fixed**: `POST /api/tasks/{id}/apply`
+   answers 409 unless `{"force": true}` ("Apply anyway" sends it), and logs `applied_despite_failed_criteria`.
+   `tandem apply` on the command line is unchanged: you are looking at the diff there yourself.
+7. A `#chat/<id>` link you can't see retried forever. **Fixed**: a 404 starts a new chat with a note.
+8. `/analyze` used stored bars however old. **Fixed**: it refreshes when the last bar is older than the latest
+   finished session (`desk.stale`, `desk.last_session_day`; test `test_analysis_refreshes_bars_that_are_behind_the_last_close`).
+9. Uninstall left `{app}` on the per-user PATH and ignored `TANDEM_HOME`. **Fixed** in `tandem.iss`: PATH is cleaned
+   up; the data folder is `TANDEM_HOME` if set, and is only offered for deletion when it holds `tandem.db`.
+   (Inno Setup compiles this on windows-latest in the release workflow; not compiled in the cloud session.)
+10. Stale numbers in this file. **Fixed** below.
+
+## Final verification (commit 8027336, the code as shipped)
 
 - `ci` on ubuntu-latest and windows-latest: green (unit tests, routing evals, safety evals).
-- `release` run 46260396438: the Windows installer, the portable zip and the AppImage built and smoke-tested, all green.
-  (The branch trigger used to run it was removed in the next commit; tags `v*` and Run workflow build releases.)
-- `scripts/ui_check.py`: 156 screenshots at 1440, 1024 and 390 px in dark and light, all reviewed; 0 serious or critical
+- `release` run 46260396438 (on 5df732e): the Windows installer, the portable zip and the AppImage built and
+  smoke-tested, all green. Tags `v*` and Run workflow build releases; the branch trigger used for that run is gone.
+- `scripts/ui_check.py`: 156 screenshots at 1440, 1024 and 390 px in dark and light, all viewed uncropped; 0 serious or critical
   axe issues, 0 console errors, 0 failed `/api` calls, no horizontal overflow, every phone control at least 44x44.
-- `.venv/bin/pytest -q`: 279 passed, 1 skipped (baseline 227 passed, 1 skipped).
+- `.venv/bin/pytest -q`: 286 passed, 1 skipped (baseline 227 passed, 1 skipped); routing and safety evals 42 passed.
 
 ## Windows: what CI checks, and what to check on a real Windows PC
 
