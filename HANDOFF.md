@@ -199,9 +199,16 @@ A third agent that had not seen the work checked every item against the spec and
    `test_kill_tree_on_windows_never_blocks_the_event_loop`, and
    `test_kill_switch_halts_running_commands_in_under_a_second`, which cancels four running shell commands and measures
    the halt (it runs on windows-latest in CI too).
+   That measured test caught a real problem on windows-latest: starting `taskkill` without waiting and then killing
+   the shell orphaned the grandchild, which kept the output pipe open, so the halt took 59 s. Now
+   `procs.kill_tree_async` runs `taskkill /T /F` in a worker thread before the parent is killed: the event loop stays
+   free, stops run side by side (`test_kill_tree_async_on_windows_runs_stops_side_by_side`), and the measured halt
+   passes on windows-latest.
 6. The server applied changes even when a done-when command had failed. **Fixed**: `POST /api/tasks/{id}/apply`
    answers 409 unless `{"force": true}` ("Apply anyway" sends it), and logs `applied_despite_failed_criteria`.
    `tandem apply` on the command line is unchanged: you are looking at the diff there yourself.
+   Tests and the demo server now never fetch live market data (CI has network access, so the stale-bar refresh in
+   item 8 pulled real prices into a test).
 7. A `#chat/<id>` link you can't see retried forever. **Fixed**: a 404 starts a new chat with a note.
 8. `/analyze` used stored bars however old. **Fixed**: it refreshes when the last bar is older than the latest
    finished session (`desk.stale`, `desk.last_session_day`; test `test_analysis_refreshes_bars_that_are_behind_the_last_close`).
@@ -210,15 +217,15 @@ A third agent that had not seen the work checked every item against the spec and
    (Inno Setup compiles this on windows-latest in the release workflow; not compiled in the cloud session.)
 10. Stale numbers in this file. **Fixed** below.
 
-## Final verification (commit 8027336, the code as shipped)
+## Final verification (commit 0d85f37, the code as shipped)
 
-- `ci` on ubuntu-latest and windows-latest: green (unit tests, routing evals, safety evals).
+- `ci` run 46266388657 on ubuntu-latest and windows-latest: green (unit tests, routing evals, safety evals).
 - `release` run 46260396438 (on 5df732e): the Windows installer, the portable zip and the AppImage built and
   smoke-tested, all green. Tags `v*` and Run workflow build releases; the branch trigger used for that run is gone.
 - `scripts/ui_check.py`: 156 screenshots at 1440, 1024 and 390 px in dark and light, all viewed uncropped; 0 serious or critical
   axe issues, 0 console errors, 0 failed `/api` calls, no horizontal overflow, every phone control at least 44x44.
-- AppImage rebuilt and smoke-tested in the cloud session on 8027336: `Tandem-0.2.0-x86_64.AppImage`, 31,644,152 bytes,
-  SHA-256 `2b35f68f8e2c9c57e7f14718a73b71322c47c6816ed28c7096c8c1764bd659f5`; selftest (sqlite-vec v0.1.9), `/api/status`,
+- AppImage rebuilt and smoke-tested in the cloud session on 0d85f37: `Tandem-0.2.0-x86_64.AppImage`, 31,640,056 bytes,
+  SHA-256 `a664a9ca0c21aae7a4a3213cb7248e72dab70c1cc1bc744d57b9e84d4806e74a`; selftest (sqlite-vec v0.1.9), `/api/status`,
   serves the app, Quit stops it cleanly (`daemon_started` ... `daemon_stopped`). SMOKE OK.
 - `.venv/bin/pytest -q`: 286 passed, 1 skipped (baseline 227 passed, 1 skipped); routing and safety evals 42 passed.
 
