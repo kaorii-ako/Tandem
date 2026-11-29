@@ -65,7 +65,7 @@ begin
   Result := Pos(';' + Uppercase(Dir) + ';', ';' + Uppercase(Paths) + ';') = 0;
 end;
 
-{ Take {app} back out of the per-user PATH if the "addtopath" task put it there. }
+// Take the app folder back out of the per-user PATH if the "addtopath" task put it there.
 procedure RemoveFromPath(Dir: string);
 var
   Paths, Padded: string;
