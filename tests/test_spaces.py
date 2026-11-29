@@ -191,6 +191,10 @@ def test_spaces_api(tmp_path):
     r = c.post("/api/chat", json={"text": "what's due this week?", "space": "School"}).json()
     assert tasks.get(conn, r["task_id"])["space_id"] == sid
     assert c.post("/api/chat", json={"text": "x", "space": "Nowhere"}).status_code == 400
+    c.post("/api/chat", json={"text": "no space here"})
+    in_space = [m["text"] for m in c.get(f"/api/chat?space={sid}").json()["messages"]]
+    assert in_space == ["what's due this week?"]  # each space is its own conversation
+    assert "no space here" in [m["text"] for m in c.get("/api/chat").json()["messages"]]
     assert c.post("/api/memory", json={"content": "Exams are in March", "space": sid}).status_code == 200
     assert c.post("/api/memory", json={"content": "Global fact"}).status_code == 200
     only = c.get(f"/api/memory?space={sid}").json()

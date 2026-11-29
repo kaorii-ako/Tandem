@@ -805,9 +805,11 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
                 "steps": {r["status"]: r["n"] for r in kids}, "updated_at": t["updated_at"]}
 
     @app.get("/api/chat")
-    def chat_list(request: Request, limit: int = 80):
+    def chat_list(request: Request, limit: int = 80, space: str = ""):
         u = me(request)
         w, a = auth.visible(u)
+        if space:  # one conversation per space: only messages whose task ran in it
+            w, a = f"({w}) AND task_id IN (SELECT id FROM tasks WHERE space_id=?)", (*a, space)
         msgs = [dict(r) for r in conn.execute(f"SELECT * FROM chat WHERE {w} ORDER BY id DESC LIMIT ?",
                                               (*a, min(limit, 500)))][::-1]
         esc = _can_escalate(u)

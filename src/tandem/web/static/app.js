@@ -57,22 +57,7 @@ async function waitJob(job, onTick) {
   }
 }
 
-function flap(el, text) {
-  text = String(text);
-  el.dataset.target = text;
-  if (el.textContent === text || el.dataset.flipping) return;
-  if (reduceMotion.matches) { el.textContent = text; return; }
-  el.dataset.flipping = "1";
-  el.animate([{ transform: "rotateX(0deg)", opacity: 1 }, { transform: "rotateX(-88deg)", opacity: 0.3 }],
-    { duration: 90, easing: "cubic-bezier(0.55, 0, 1, 0.45)" }).onfinish = () => {
-    el.textContent = el.dataset.target;
-    el.animate([{ transform: "rotateX(88deg)", opacity: 0.3 }, { transform: "rotateX(0deg)", opacity: 1 }],
-      { duration: 150, easing: "cubic-bezier(0.23, 1, 0.32, 1)" }).onfinish = () => {
-      delete el.dataset.flipping;
-      if (el.textContent !== el.dataset.target) flap(el, el.dataset.target);
-    };
-  };
-}
+function flap(el, text) { el.textContent = String(text); }
 
 function diffView(diff) {
   const pre = h("pre", { class: "diff mono" });
@@ -115,6 +100,7 @@ function renderStatus() {
   const via = { account: "Anthropic account", google_cloud: "Google Cloud", vertex: "Vertex AI", api_key: "API key" }[s.claude_auth];
   $("#engine-text").textContent = `${s.local_model} on ${s.managed ? "Tandem's llama.cpp" : s.provider}` +
     (s.harness !== "builtin" ? ` via ${s.harness}` : "") + (s.claude_model ? ` · Claude via ${via}` : " · local-only");
+  $("#engine").title = $("#engine-text").textContent;
   $("#dot").className = `dot${s.killed ? " stop" : s.daemon ? "" : " off"}`;
   $("#spend").textContent = s.spent_today == null ? "" : `$${s.spent_today.toFixed(2)} of $${s.daily_cap.toFixed(2)} Claude spend today`;
   const k = $("#kill");
@@ -184,10 +170,28 @@ async function fillSpaces() {
   sel.replaceChildren(h("option", { value: "" }, "No space"), ...d.spaces.map((s) => h("option", { value: s.id }, s.name)));
   sel.value = d.spaces.some((s) => s.id === keep) ? keep : "";
   sel.closest("label").hidden = !d.spaces.length;
+  spaceList = d.spaces;
+  renderChats();
   if (!sel.dataset.wired) {
     sel.dataset.wired = "1";
-    sel.addEventListener("change", () => { try { localStorage.setItem("tandem.space", sel.value); } catch {} });
+    sel.addEventListener("change", () => { try { localStorage.setItem("tandem.space", sel.value); } catch {} renderChats(); refreshChat(true); });
   }
+}
+
+// one conversation per space, plus the general one
+let spaceList = [];
+function renderChats() {
+  const cur = $("#space").value;
+  const pick = (id) => { const sel = $("#space"); sel.value = id; sel.dispatchEvent(new Event("change")); $("#msg").focus(); };
+  const item = (id, name, sub, letter) => h("li", {}, h("button", { type: "button", class: "chat-item", "aria-current": id === cur ? "true" : null, onclick: () => pick(id) },
+    h("span", { class: `chat-av${id ? "" : " home"}`, "aria-hidden": "true" }, id ? letter : markSvg()),
+    h("span", { class: "chat-txt" }, h("b", {}, name), h("small", {}, sub))));
+  $("#chats").replaceChildren(
+    item("", "Tandem", "Everything, any folder", ""),
+    ...spaceList.map((s) => item(s.id, s.name, s.agents.length ? `${s.agents.length} agent${s.agents.length === 1 ? "" : "s"}` : (s.description || "No agents yet"), s.name[0].toUpperCase())));
+  const sp = spaceList.find((s) => s.id === cur);
+  $("#chat-title").replaceChildren(h("span", { class: "pill" }, sp ? sp.name : "Tandem"));
+  $("#msg").placeholder = sp ? `Message ${sp.name}…` : "Ask Tandem to do something…";
 }
 
 function fillScopes() {
@@ -206,7 +210,7 @@ function fillScopes() {
 }
 
 async function refreshChat(force = false) {
-  const d = await api("/api/chat");
+  const d = await api(`/api/chat?space=${encodeURIComponent($("#space").value)}`);
   status = d.status; renderStatus();
   const sig = JSON.stringify([d.messages.map((m) => m.id), Object.values(d.tasks).map((t) => [t.status, t.updated_at, t.run?.steps]),
                               d.proposals.map((p) => p.id)]);
@@ -242,9 +246,18 @@ function emptyChat() {
     name ? `Add tests for the most important function in ${name}` : "Write a shell one-liner that finds the 10 largest files here",
     name ? `Find TODO comments in ${name} and list them by file` : "Draft a checklist for setting up a new laptop",
   ];
+  const sp = spaceList.find((s) => s.id === $("#space").value);
+  const byName = {
+    school: ["Make a study plan for my exams this month", "Explain this topic like a patient tutor: photosynthesis", "Quiz me with 5 questions on what I'm studying"],
+    dev: ["Check my repo: failing tests, TODOs, uncommitted work", "Review the last commit for bugs", "Write a README section on how to run this project"],
+    life: ["Plan my week around what I told you matters", "Make a grocery list for 5 simple dinners", "Help me draft a polite reply declining an invite"],
+    stocks: ["Pre-market plan for my watchlist (paper only)", "Explain what a stop loss is and how to size one", "Summarize my paper positions and their risk"],
+  };
+  const pickIdeas = sp && byName[sp.name.toLowerCase()];
+  if (pickIdeas) ideas.splice(0, 3, ...pickIdeas);
   return h("div", { class: "empty-chat" },
     (() => { const m = markSvg(); m.setAttribute("class", "mark"); return m; })(),
-    h("h2", {}, "What should your agents do?"),
+    h("h2", {}, sp ? `What should ${sp.name} do?` : "What should your agents do?"),
     h("p", {}, "Your local model takes it first. If it can't finish, Tandem asks you before a cloud model is used. Changes land in a sandbox for you to review."),
     h("div", { class: "suggest" }, ideas.map((t) => h("button", { type: "button", onclick: () => { $("#msg").value = t; grow(); $("#msg").focus(); } }, t))));
 }
@@ -610,7 +623,7 @@ async function loadSpaces() {
         // account-based agents would fail on schedule until connected; they stay one pick away in the template list
         for (const template of tpls.filter((t) => !d.templates[t].accounts.length)) await api(`/api/spaces/${id}/agents`, { template });
         say(`${n} space created`);
-      }) }, h("b", {}, `Add ${n}`), h("span", {}, why)))) : null,
+      }) }, h("b", {}, `Add ${n}`), h("span", {}, why)))) : "",
     h("div", { class: "searchbar" }, name, btn("Create space", "quiet", act(async () => {
       if (!name.value.trim()) throw new Error("name the space first");
       await api("/api/spaces", { name: name.value });
