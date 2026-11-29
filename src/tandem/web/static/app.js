@@ -119,8 +119,14 @@ $("#running").addEventListener("click", (e) => popover(e.currentTarget, (el) => 
 
 async function stopAll() {
   const t0 = performance.now();
-  await api("/api/kill", {}).catch(() => {});
-  shout(`All agents stopped in ${Math.round(performance.now() - t0)} ms`);
+  try {
+    await api("/api/kill", {});
+    shout(`All agents stopped in ${Math.round(performance.now() - t0)} ms`);
+  } catch (x) {
+    shout(`Stop failed: ${x.message}. Try again, or run tandem kill.`);  // never claim agents stopped when they didn't
+    $("#conn-note").hidden = false;
+    $("#conn-note").textContent = `Stop all agents failed: ${x.message}`;
+  }
   refresh(true);
 }
 
@@ -277,7 +283,8 @@ function renderChat(resetScroll) {
     const t = m.task_id && d.tasks[m.task_id];
     if (t && (m.role === "user" || m.role === "agent")) out.push(h("div", { class: "msg agent", id: `t-${t.id}` }, cards.taskReply(t, m)));
   }
-  for (const p of d.proposals) out.push(h("div", { class: "msg agent" }, cards.proposalCard(p)));
+  // ideas are not about any one chat: show them in your newest chat only (they always wait in Activity too)
+  if (!S.threads.length || S.threads[0].id === S.thread) for (const p of d.proposals) out.push(h("div", { class: "msg agent" }, cards.proposalCard(p)));
   fill(box, ...out);
   watchReplies();
   renderTray();
@@ -380,12 +387,23 @@ function todayAction(it) {
 async function suggestionChips(sp) {
   const out = [];
   const [apps, board] = await Promise.all([api("/api/approvals").catch(() => []), api("/api/board").catch(() => null)]);
-  if (apps.length) { const a = apps[apps.length - 1]; out.push({ label: `Review: ${a.tool.replaceAll("_", " ")} for “${a.title.slice(0, 40)}”`, run: () => go("#activity") }); }
-  const held = board?.held_for_claude?.find((t) => !t.parent_id);
+  // only this space's state (all of it when no space is chosen), and only actions that fit the space's kind
+  const kind = sp?.kind || "general";
+  const inSpace = (taskSpace) => !sp || taskSpace === sp.id;
+  const spaceOf = new Map(Object.values(board || {}).flat().map((t) => [t.id, t.space_id]));
+  const a = [...apps].reverse().find((x) => inSpace(spaceOf.get(x.task_id)));
+  if (a) out.push({ label: `Review: ${a.tool.replaceAll("_", " ")} for “${a.title.slice(0, 40)}”`, run: () => go(`#activity/${a.task_id}`) });
+  const held = board?.held_for_claude?.find((t) => !t.parent_id && inSpace(t.space_id));
   if (held) out.push({ label: `Decide on Claude for “${held.title.slice(0, 40)}”`, run: () => go(`#activity/${held.id}`) });
-  const dev = S.spaces.flatMap((s) => s.agents.map((a) => ({ a, s }))).find(({ a }) => a.template === "dev_watcher");
-  if (dev && (!sp || sp.kind !== "stocks")) out.push({ label: "Run the Dev watcher", run: async () => { await api(`/api/agents/${dev.a.id}/run`, {}); say("Dev watcher queued; its report arrives in the Dev chat"); } });
-  if (S.user.admin && S.settings?.stocks_enabled !== false) {
+  if (kind === "dev") {
+    const dev = (sp?.agents || []).find((x) => x.template === "dev_watcher");
+    if (dev) out.push({ label: "Run the Dev watcher", run: async () => { await api(`/api/agents/${dev.id}/run`, {}); say("Dev watcher queued; its report arrives in this space's chat"); } });
+  }
+  if (kind === "life") {
+    const brief = (sp?.agents || []).find((x) => x.template === "life_brief" || x.template === "school_brief");
+    if (brief) out.push({ label: `Run ${brief.name}`, run: async () => { await api(`/api/agents/${brief.id}/run`, {}); say(`${brief.name} queued`); } });
+  }
+  if (kind === "stocks" && S.user.admin) {
     const st = S.stocksCache || (S.stocksCache = await api("/api/stocks").catch(() => null));
     if (st?.enabled && st.watchlist.length) out.push({ label: "Check my watchlist", run: () => sendText("/watchlist") });
   }
@@ -661,7 +679,9 @@ async function runPlaybook(p) {
   if (p.scope_dir && S.user.admin) o.scope = p.scope_dir;
   if (p.criteria?.length) o.criteria = [...p.criteria];
   await sendText(p.text);
-  if (p.scope_dir) o.scope = keep.scope;
+  o.scope = keep.scope;  // the playbook's folder and done-when lines were for that one message
+  o.criteria = keep.criteria;
+  renderPills();
 }
 
 function savePlaybook(text) {

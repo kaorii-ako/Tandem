@@ -496,8 +496,20 @@ kbd { background: var(--surface-2); border-radius: 6px; padding: 2px 7px; margin
   .space-btn, .model-line, .needs-l { display: none; }
   .topbar .brand span:not(.visually-hidden) { display: none; }
   .ibtn { width: 44px; height: 44px; }
+  .brand, .needs, .running { min-height: 44px; min-width: 44px; justify-content: center; }
+  .schip, .titem, .tchip, .mitem, .linkish, .tray-toggle, .popt, .slash li { min-height: 44px; }
+  .reply-tools .btn, .btn.onred, .btn.plain { min-height: 44px; }
+  .pill { height: 44px; }
+  .pill-main { min-width: 44px; }
+  .pill-x { width: 44px; height: 44px; margin-right: 0; }
+  input[type="text"], input[type="search"], input[type="password"], input[type="number"], input[type="url"], select { min-height: 44px; }
+  .check { min-height: 44px; }
+  .tint { width: 44px; height: 44px; }
+  .dfile summary, details.more > summary, .dfile-wrap > summary { min-height: 44px; display: flex; align-items: center; }
+  .wordmark, .signin .brand { min-height: 44px; }
+  .popt { align-items: center; }
   .btn { min-height: 44px; }
-  .reply-tools .btn { min-height: 40px; }
+  .reply-tools .btn { min-height: 44px; }
   .running, .needs { height: 36px; }
   .compare { grid-template-columns: 1fr; }
   .wl .opt { display: none; }
@@ -513,8 +525,8 @@ kbd { background: var(--surface-2); border-radius: 6px; padding: 2px 7px; margin
   .criteria .cstate { grid-column: 2; text-align: left; }
   .send { width: 44px; height: 44px; }
   .plusbtn { width: 44px; height: 44px; }
-  .pill { height: 34px; }
-  .pill-x { width: 32px; height: 32px; }
+  .pill { height: 44px; }
+  .pill-x { width: 44px; height: 44px; }
 }
 @keyframes sheet-up { from { transform: translateY(40px); opacity: 0.6; } to { transform: none; opacity: 1; } }
 

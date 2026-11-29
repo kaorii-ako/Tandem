@@ -147,7 +147,7 @@ def board(conn, user=None) -> dict[str, list[dict]]:
     cols = {"queued": [], "running": [], "waiting_approval": [], "held_for_claude": [], "done": [], "failed": [],
             "cancelled": []}
     where, args = ("1=1", []) if user is None else visible(user)
-    for r in conn.execute(f"SELECT id, title, status, source, parent_id, tags, updated_at FROM tasks WHERE {where}"
+    for r in conn.execute(f"SELECT id, title, status, source, parent_id, tags, updated_at, space_id FROM tasks WHERE {where}"
                           " ORDER BY updated_at DESC LIMIT 300", args):
         cols[r["status"]].append(dict(r))
     for k in ("done", "failed", "cancelled"):

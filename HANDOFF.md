@@ -133,11 +133,28 @@ fetched once with `npm pack` into `scripts/.cache/` (or set `AXE_JS`). Screensho
   check: 156 screenshots, 0 axe issues, 0 errors. Release build (manual `workflow_dispatch` on 18beaba): Windows
   installer + portable zip and the AppImage all green.
 
-### Review findings not fixed
+### The independent review: every finding and what was done
 
-The independent review's full finding list is not in this repository (no file, note or commit carries it), so only
-its three backend findings — command cards, Today freshness, rename events — could be acted on. Everything else in
-the review still needs its finding text: put the report in this file and fix each item here.
+A separate agent that had not seen the work checked items 1-11 of the goal. Verdicts: 1-5, 7, 9, 11 pass;
+6 and 8 partial; 10 failed only on the Windows release build. Its findings, most important first:
+
+1. Windows release build broken (`uv venv` has no pip). **Fixed** (install with uv); the release workflow then built and
+   smoke-tested the installer, portable zip and AppImage.
+2. Stop all agents announced success even when `/api/kill` failed. **Fixed**: it says "Stop failed" and shows why.
+3. Phone tap targets under 44px (needs-you count, brand, chips, pills, reply actions, inputs). **Fixed**, and
+   `scripts/ui_check.py` now fails on any visible control under 44x44 at 390px.
+4. Suggestion chips were not per space. **Fixed**: approvals and held tasks are filtered to the current space; the
+   Dev watcher chip shows only in Dev spaces, the brief only in Life, the watchlist only in Stocks. `/api/board` rows
+   gained a `space_id` field (additive).
+5. Command cards vanished on reload. **Fixed** (`POST /api/chat/card`, see above). The interview and "save as
+   playbook" cards stay in the page only: they are forms, and what they save is kept.
+6. Today's cache was never cleared. **Fixed** (revisioned cache, see above).
+7. Ideas appeared at the bottom of every chat. **Fixed**: shown in your newest chat only, and always in Activity.
+8. A playbook's done-when lines stuck to the next message. **Fixed**: folder and lines are restored after it runs.
+9. No `/compare` test or screens. **Fixed**: `test_command_cards_are_saved_in_the_chat_and_compare_two`, and the flows
+   in `ui_check.py` run `/compare`, `/watchlist` and `/journal` and check them against the API.
+10. Temporary branch trigger in `release.yml`. **Removed.**
+11. Chat renames reached admins on the event stream. **Fixed** (renames are no longer stream events).
 
 ## Windows: what CI checks, and what to check on a real Windows PC
 

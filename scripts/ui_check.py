@@ -103,6 +103,17 @@ def check(page: Page, name: str, axe: str, full: bool = False):
           && !e.closest('pre, .audit, .chart, table, .slash, .mdpre, .diff') }).slice(0,3).map(e => e.tagName + '.' + e.className)""")
     if wide:
         problem(f"[{name}] content wider than the screen: {wide}")
+    if page.viewport_size["width"] <= 400:  # phones: every visible control is at least 44x44 (WCAG 2.5.5)
+        small = page.evaluate("""[...document.querySelectorAll('button, a[href], select, input:not([type=hidden]), summary, [role=option]')]
+            .filter(e => { const r = e.getBoundingClientRect(); const cs = getComputedStyle(e);
+              return r.width && r.height && cs.visibility !== 'hidden' && r.bottom > 0 && r.top < innerHeight
+                && !e.closest('pre, .md, .wl, .audit, .sindex, .route, .legend, .criteria, .ladder, .news, .dated')
+                && !(e.matches('input[type=checkbox], input[type=radio]') && e.closest('label') && e.closest('label').getBoundingClientRect().height >= 43.5)
+                && (r.height < 43.5 || r.width < 43.5) && !(e.matches('.linkish, input, select') && r.height >= 43.5) })
+            .slice(0, 4).map(e => (e.getAttribute('aria-label') || e.textContent || e.tagName).trim().slice(0, 30) + ' ' +
+              Math.round(e.getBoundingClientRect().width) + 'x' + Math.round(e.getBoundingClientRect().height))""")
+        if small:
+            problem(f"[{name}] tap targets under 44px: {small}")
     page.evaluate(axe)
     res = page.evaluate("""async () => (await axe.run(document, {runOnly: {type: 'tag', values: ['wcag2a','wcag2aa','wcag21a','wcag21aa']}}))
         .violations.filter(v => ['serious','critical'].includes(v.impact)).map(v => v.id + ': ' + v.help + ' -> ' + v.nodes.slice(0,3).map(n => n.target.join(' ')).join(' | '))""")
