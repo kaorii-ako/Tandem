@@ -29,13 +29,13 @@ bus = Gio.bus_get_sync(Gio.BusType.SESSION); loop = GLib.MainLoop(); out = {}
 tok = "tandem%d" % __import__("os").getpid()
 path = "/org/freedesktop/portal/desktop/request/%s/%s" % (bus.get_unique_name()[1:].replace(".", "_"), tok)
 def done(c, s, p, i, sig, params, _):
-    code, res = params.unpack(); out["uri"] = res.get("uri") if code == 0 else None; loop.quit()
+    code, res = params.unpack(); out["uri"] = res.get("uri") if code == 0 else "code %d" % code; loop.quit()
 bus.signal_subscribe("org.freedesktop.portal.Desktop", "org.freedesktop.portal.Request", "Response", path, None, 0, done, None)
 bus.call_sync("org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Screenshot",
               "Screenshot", GLib.Variant("(sa{sv})", ("", {"handle_token": GLib.Variant("s", tok),
               "interactive": GLib.Variant("b", False)})), None, 0, -1, None)
-GLib.timeout_add_seconds(20, loop.quit); loop.run()
-print(out.get("uri") or "", end="")
+GLib.timeout_add_seconds(110, loop.quit); loop.run()  # GNOME asks the person once; give them time to answer
+print(out.get("uri") or "timeout", end="")
 '''
 
 
@@ -58,6 +58,17 @@ def png_size(p: Path) -> tuple[int, int]:
     return struct.unpack(">II", head[16:24]) if head[:8] == b"\x89PNG\r\n\x1a\n" else (0, 0)
 
 
+def portal_refusal(answer: str) -> str:
+    """Say what to do about a portal screenshot that didn't happen."""
+    a = answer.strip()
+    if a == "code 1":  # GNOME asks once per app; a dismissed or denied prompt is remembered as "no"
+        return ("the desktop said no to the screenshot. Answer Allow when it asks, or reset the choice with: "
+                "flatpak permission-remove screenshot screenshot (then try again)")
+    if a == "timeout":
+        return "nobody answered the desktop's screenshot prompt in time; try again and click Allow"
+    return f"the desktop could not take the screenshot ({a or 'no answer'}); is the screen locked?"
+
+
 async def _run(*cmd: str, env: dict | None = None, timeout: float = 30) -> str:
     p = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
                                              stdin=asyncio.subprocess.DEVNULL, env=env)
@@ -72,9 +83,9 @@ async def screenshot(env: Env, a: dict) -> str:
     d.mkdir(parents=True, exist_ok=True)
     dest = d / f"{time.strftime('%Y%m%d-%H%M%S')}-{env.run_id[:8]}.png"
     if os.environ.get("WAYLAND_DISPLAY") and Path("/usr/bin/python3").exists():
-        uri = await _run("/usr/bin/python3", "-I", "-c", PORTAL_SHOT, timeout=30)
+        uri = await _run("/usr/bin/python3", "-I", "-c", PORTAL_SHOT, timeout=120)
         if not uri.startswith("file://"):
-            raise RuntimeError("the desktop declined the screenshot")
+            raise RuntimeError(portal_refusal(uri))
         shutil.move(uri[7:], dest)  # the portal saves into ~/Pictures; keep it with Tandem instead
     elif shutil.which("import"):
         await _run("import", "-window", "root", str(dest))

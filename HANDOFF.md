@@ -1,6 +1,6 @@
 # Handoff: Tandem → fully autonomous personal agent
-updated: 2026-11-28
-status: build plan and polish pass done on branch `claude/vibrant-bohr-6g3vc0`; next is testing on the laptop
+updated: 2026-11-29
+status: runs end to end on the Bazzite desktop (RX 6800, local Qwen3.6-35B-A3B); Linger-inspired features done
 
 Read this first. It holds every decision the user made, so a fresh session (local or cloud) can continue without asking again.
 
@@ -18,6 +18,26 @@ Read this first. It holds every decision the user made, so a fresh session (loca
   spaces, connectors, stocks and public mode). Real Claude sign-in is still untested (needs the user's account).
 - Every other external service is tested against mocks only (Discord, Telegram, ntfy, Google, Linear, Notion,
   Composio, OpenAI/Anthropic for per-user accounts): they need the user's tokens. See "Test on the laptop".
+
+## Desktop session (2026-11-28/29, Bazzite, Ryzen 5 9600X, 30 GB RAM, RX 6800 16 GB)
+Run it: `.venv/bin/pytest -q` (228 passed, 1 skipped), then `.venv/bin/tandem app`. The daemon now runs as a
+systemd user service (`tandem service install`; logs `journalctl --user -u tandem` and `~/.tandem/tandem.log`).
+- **AMD GPUs**: `system/detect.py::_sysfs_gpus` reads VRAM from `/sys/class/drm` (no rocm-smi needed; skips iGPUs).
+  The Models view re-reads hardware on every load, so an old cached profile can't hide the GPU.
+- **Local model**: `tandem llama install` gives the Vulkan build (b12811); Qwen3.6-35B-A3B UD-Q4_K_M with ctx 32768
+  and llama.cpp's automatic fit puts the dense layers on the GPU and spills experts to RAM: 14.8 of 16 GB VRAM,
+  38-43 tok/s, probe passes JSON and tool calls. Real chat and folder tasks were answered by it.
+- **Folder access** (Settings > Folder access): each folder read-only (L0) or read-write on a sandbox copy (L1).
+  Tasks pointed at a folder without a rule are refused (`permissions.no_access`, API and CLI); `decide()` denies
+  every tool for an ungranted scope. Changes stay in the sandbox until you review (`tandem diff`) and apply.
+- **Model manager** (Models view): download, switch, start, stop, plus live video memory and RAM use.
+- **Keep awake** (`system/awake.py`, Settings toggle, on by default): `systemd-inhibit` (or `caffeinate`) while a task runs.
+- **Desktop control** (`tools/desktop.py`, Settings toggle, off by default): screenshot via xdg-desktop-portal
+  (saved to `~/.tandem/screens/`), mouse/keyboard/scroll via ydotool with Tandem's own ydotoold socket. Every
+  action waits in Approvals; guests never get these tools. A screenshot fails while the screen is locked (the
+  error says so). The model gets the path and size, not pixels yet (no vision projector wired).
+- **Claude**: off unless turned on, and asks first per task by default (unchanged).
+- Linger was used for ideas only; no code, names or look copied.
 
 ## Decisions (from the user, 2026-11-28)
 - **Reference:** Linger (github.com/simplexai-labs/linger, installed at ~/Linger). Use it for ideas only. Its frontend license is restrictive: do not copy its code, branding or look.

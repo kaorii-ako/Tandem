@@ -4,7 +4,7 @@ import pytest
 from evals.harness import make_cfg
 from tandem import permissions
 from tandem.tools.builtin import default_registry
-from tandem.tools.desktop import key_args, png_size
+from tandem.tools.desktop import key_args, png_size, portal_refusal
 
 
 def test_desktop_tools_off_by_default_and_ask_first(tmp_path):
@@ -31,3 +31,10 @@ def test_png_size(tmp_path):
     p = tmp_path / "x.png"
     p.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\0\0\0\rIHDR" + (1920).to_bytes(4, "big") + (1080).to_bytes(4, "big"))
     assert png_size(p) == (1920, 1080)
+
+
+def test_portal_refusal_says_what_to_do():
+
+    assert "permission-remove screenshot" in portal_refusal("code 1")
+    assert "Allow" in portal_refusal("timeout")
+    assert "locked" in portal_refusal("code 2")
