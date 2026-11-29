@@ -2,147 +2,195 @@
 name: Tandem
 description: Local models do the legwork. Claude steps in when it matters.
 colors:
-  ground: "#1a1916"
-  ground-2: "#22211d"
-  ground-3: "#2c2a25"
-  rule: "#3b3933"
-  ink: "#f3f0e7"
-  ink-2: "#bdb8aa"
-  ink-3: "#8f8a7d"
-  sign: "#ffcf00"
-  sign-ink: "#121110"
-  sign-ink-2: "#3d3400"
-  go: "#2fb36b"
-  stop: "#ff5a4e"
-  inset: "#0c0c0b"
+  dark:
+    bg: "#0e0e0f"
+    surface: "#18181a"
+    surface-2: "#222225"
+    line: "#2a2a2d"
+    line-strong: "#6e6e76"
+    text: "#ececec"
+    text-2: "#a1a1a6"
+    text-3: "#8c8c92"
+    accent: "#8ab4ff"
+    on-accent: "#0e0e0f"
+    go: "#5fd38d"
+    stop: "#ff7b72"
+    warn: "#e8b55a"
+    strip: "#b3261e"
+  light:
+    bg: "#ffffff"
+    surface: "#f3f3f4"
+    surface-2: "#e9e9eb"
+    line: "#dedee2"
+    line-strong: "#80808a"
+    text: "#16161a"
+    text-2: "#55555c"
+    text-3: "#67676e"
+    accent: "#1f56d4"
+    on-accent: "#ffffff"
+    go: "#17773f"
+    stop: "#c22a2f"
+    warn: "#8a5a00"
+    strip: "#b3261e"
 typography:
-  band-title:
-    fontFamily: "Atkinson Next, system-ui, sans-serif"
-    fontSize: "clamp(1.75rem, 3.6vw, 3rem)"
-    fontWeight: 700
-    lineHeight: 1.05
-    letterSpacing: "-0.025em"
-  gate-numeral:
-    fontFamily: "Atkinson Next, system-ui, sans-serif"
-    fontSize: "4.5rem"
-    fontWeight: 800
-    lineHeight: 1
-    letterSpacing: "-0.04em"
-  body:
-    fontFamily: "Atkinson Next, system-ui, sans-serif"
-    fontSize: "1rem"
-    fontWeight: 400
-    lineHeight: 1.5
-    letterSpacing: "normal"
-  status:
-    fontFamily: "Atkinson Next, system-ui, sans-serif"
-    fontSize: "0.8125rem"
-    fontWeight: 700
-    lineHeight: 1
-    letterSpacing: "0.04em"
-  mono:
-    fontFamily: "ui-monospace, SF Mono, Cascadia Code, Menlo, monospace"
-    fontSize: "0.875em"
-    fontWeight: 400
-    lineHeight: 1.5
-    letterSpacing: "normal"
+  body: { fontFamily: "Atkinson Next, system-ui, sans-serif", fontSize: "1rem", lineHeight: 1.6, fontWeight: 400 }
+  greeting: { fontFamily: "Atkinson Next", fontSize: "clamp(1.5rem, 3vw, 1.875rem)", fontWeight: 700, letterSpacing: "-0.02em" }
+  label: { fontFamily: "Atkinson Next", fontSize: "0.8125rem", fontWeight: 700 }
+  meta: { fontFamily: "Atkinson Next", fontSize: "0.8125rem", fontWeight: 400 }
+  mono: { fontFamily: "ui-monospace, SF Mono, Cascadia Code, Menlo, Consolas, monospace", fontSize: "0.875em" }
 rounded:
-  sm: "2px"
-  md: "3px"
+  card: "12px"
+  composer: "22px"
+  pill: "999px"
 spacing:
-  gutter: "clamp(16px, 4vw, 48px)"
-  row: "56px"
-components:
-  button-sign:
-    backgroundColor: "{colors.sign-ink}"
-    textColor: "{colors.sign}"
-    rounded: "{rounded.md}"
-    padding: "0 18px 0 20px"
-    height: "48px"
-  button-on-ground:
-    backgroundColor: "{colors.sign}"
-    textColor: "{colors.sign-ink}"
-    rounded: "{rounded.md}"
-    height: "48px"
-  button-stop:
-    backgroundColor: "{colors.stop}"
-    textColor: "#1a0503"
-    rounded: "{rounded.md}"
-    height: "38px"
-  status-chip:
-    backgroundColor: "{colors.ground-3}"
-    textColor: "{colors.ink-2}"
-    typography: "{typography.status}"
-    rounded: "{rounded.sm}"
-    padding: "7px 10px"
-  input:
-    backgroundColor: "{colors.ground}"
-    textColor: "{colors.ink}"
-    rounded: "{rounded.md}"
-    padding: "12px 14px"
-    height: "48px"
+  column: "760px"
+  topbar: "52px"
+  gutter: "16px"
 ---
 
-# Design System: Tandem
+# Design system: Tandem
 
 ## Overview
 
-Tandem's screens are a concourse. The page ground is a warm near-black ceiling; the one thing that matters right now hangs across the top as a yellow sign band, with a monumental numeral in a black inset square at its left edge and the next action at its right edge, the arrow pointing past the edge it sits on. Below it, tasks and machine readings sit on a departures board: hairline-ruled rows, white pictograms on black squares, tabular numerals, and status chips that flip like split-flap letters when they change.
+Tandem is one calm conversation. Open it and there is a thin top bar, a single centered column of messages and a
+composer. Everything else (approvals, diffs, stock charts, the Today card) arrives as a compact card inside the
+agent's reply, and everything rarely needed lives one step away: the "+" menu, a slash command, the command palette,
+the menu button, or one of two sheets (Activity and Settings). There is no sidebar, no tab bar and no status band
+at any width.
 
-It is an Operate surface. Expression lives in exactly three places (the band, the flap, the pictograms); everything else is quiet so the decision in the band is unmissable.
+It is quiet and monochrome so the content carries the page. Color carries meaning and nothing else.
 
 ## Colors
 
-### Primary
-`sign` (#ffcf00) means "the way forward" and nothing else: the active band, the primary action, the current step, the selected radio. Text on it is `sign-ink`.
+Dark is the default; a light theme follows `prefers-color-scheme`, and Settings › General can force either one
+(saved in the browser). The tokens are in `app.css` on `:root` and are redefined for light under
+`@media (prefers-color-scheme: light)` and `[data-theme="light"]`.
 
-### Neutral
-`ground`, `ground-2`, `ground-3` step up for rows, panels and hover. `ink` is primary text; `ink-2` secondary (9.4:1); `ink-3` metadata only (5.3:1). `rule` draws hairlines. `inset` is the pictogram square and code wells.
+- One accent (`accent`): the send button, primary buttons, focus rings and the current selection. Nothing else.
+- `go` (green) means done or applied. `stop` (red) means an error. `warn` (amber) means something needs you.
+- The only red fill is the stopped strip under the top bar.
+- A space can carry one of six preset tints (blue, violet, green, amber, rose, teal). The tint colors the space pill
+  and the focus ring only, so you can tell which space you are in without any new surface.
+- `line` is decoration (hairlines). Anything you interact with (inputs, the composer, quiet buttons) is outlined
+  with `line-strong`, which keeps 3:1 against its background.
+- `prefers-contrast: more` raises secondary text and lines to near-full contrast.
 
-### Named Rules
-**One hue, one meaning.** Yellow is wayfinding; green (`go`) is ready / done; red (`stop`) is halt and error. The band turns red only when every agent is halted.
+### Contrast (WCAG 2.1 AA: 4.5:1 for text, 3:1 for large text and UI)
+
+| Pair | Use | Dark | Light |
+|---|---|---|---|
+| `text` on `bg` | body text | 16.3:1 | 18.0:1 |
+| `text` on `surface` | text on cards and the composer | 15.0:1 | 16.3:1 |
+| `text-2` on `bg` | secondary text | 7.5:1 | 7.4:1 |
+| `text-2` on `surface-2` | secondary on raised items | 6.2:1 | 6.1:1 |
+| `text-3` on `bg` | metadata | 5.8:1 | 5.6:1 |
+| `text-3` on `surface` | metadata on cards | 5.3:1 | 5.1:1 |
+| `accent` on `bg` | focus ring, links | 9.2:1 | 6.3:1 |
+| `on-accent` on `accent` | send button, primary buttons | 9.2:1 | 6.3:1 |
+| `go` on `surface` | done / applied | 9.4:1 | 5.1:1 |
+| `stop` on `surface` | errors | 7.0:1 | 5.2:1 |
+| `warn` on `surface` | warnings, the needs-you count | 9.4:1 | 5.3:1 |
+| `line-strong` on `bg` | input and control borders | 3.8:1 | 3.9:1 |
+| `line-strong` on `surface` | borders inside cards | 3.5:1 | 3.5:1 |
+| white on `strip` | the stopped strip | 6.5:1 | 6.5:1 |
+
+| Tint | Dark | on `surface-2` (the pill) | Light | on `surface-2` (the pill) |
+|---|---|---|---|---|
+| blue | `#8ab4ff` | 7.6:1 | `#1f56d4` | 5.2:1 |
+| violet | `#c3a6ff` | 7.7:1 | `#6a3ed0` | 5.4:1 |
+| green | `#6fd99a` | 9.1:1 | `#17773f` | 4.6:1 |
+| amber | `#f0c060` | 9.4:1 | `#865600` | 5.2:1 |
+| rose | `#ff9cb4` | 8.1:1 | `#b42f57` | 5.0:1 |
+| teal | `#5ed3cf` | 8.8:1 | `#0b7571` | 4.6:1 |
+
+`scripts/ui_check.py` runs axe-core on every screen in both themes at 1440, 1024 and 390 px and fails on any serious
+or critical issue, contrast included.
 
 ## Typography
 
-One face, Atkinson Hyperlegible Next (self-hosted, variable 200 to 800), chosen for signage-grade legibility. Hierarchy comes from weight and size: band titles 700 at up to 3rem with -0.025em tracking, gate numerals 800 at 4.5rem, body 400 at 1rem/1.5. Status chips are 700 uppercase at 0.8125rem with +0.04em tracking. Monospace appears only for code, diffs, arguments and the audit log. All numerals are tabular.
+One face, Atkinson Hyperlegible Next (self-hosted in `static/fonts`, variable 200 to 800). Body text is 16px with
+1.6 line height in replies. Hierarchy comes from weight and size, never from colored blocks: the greeting is 700 at
+about 30px, card titles 700 at body size, labels 700 at 13px, metadata 400 at 13px. Monospace appears only for
+code, diffs, approval arguments, paths and the audit log. Numerals are tabular.
 
-## Layout
+## Shapes, depth and motion
 
-A single gutter token (`clamp(16px, 4vw, 48px)`). Board rows are at least 56px tall with a 1px `rule` between them. The dashboard is a two-column grid (tasks, then a 400px "Needs you" column) that stacks below 1100px with decisions first. Under 720px the band stops being sticky and keeps only the next decision.
-
-## Elevation & Depth
-
-Flat. The only shadow is under the sticky band (`0 10px 24px -12px rgb(0 0 0 / 0.6)`), so content visibly passes beneath the sign.
-
-## Shapes
-
-Nearly square: 2px on chips and pictograms, 3px on buttons, panels and inputs. No pills, no cards inside cards.
+- Radius: 12px on cards and sheets, 22px on the composer, 999px on pills, chips and buttons.
+- Flat. The only shadows are under sheets, popovers and the palette. No gradients, no glass, no emoji.
+- Motion is 150 to 260ms ease-out: popovers and sheets fade and rise a few pixels; the composer glides from the
+  middle of an empty chat to the bottom on the first message. The one repeating motion is the working dot.
+  Everything honors `prefers-reduced-motion` (no pulse, no glide) and `prefers-reduced-transparency`.
 
 ## Components
 
-### Buttons
-Sign buttons are black panels with yellow type and a trailing arrow (`button-sign`); on the dark ground the primary flips to yellow with black type (`button-on-ground`). Quiet buttons are a 1px inset rule. Every button scales to 0.97 on press over 140ms. Disabled band buttons become an outlined ghost on the yellow rather than a muddy translucent fill.
+### Top bar (52px)
+Left: the mark and "Tandem" (a new chat). Center, from 640px up: the current space as a quiet text button that
+opens the space switcher. Right: the running indicator (a pulsing dot and "Working", only while something runs; it
+opens a popover with the model, Claude sign-in and today's spend), **Stop all agents** (an icon button that never
+hides), the needs-you count (only above zero; opens Activity) and the menu button. A hairline appears only once
+content scrolls under the bar.
 
-### Chips
-Status chips name the state in one or two words (Found, Running, Held, Needs you). Their text flips like a split-flap when the state changes.
+### Stopped strip
+When the kill switch is engaged, a full-width red strip under the top bar says "All agents stopped" with
+**Resume** (admins; others are told an admin can resume).
 
-### Inputs / Fields
-48px tall, `ground` fill, 1px `rule` border, yellow caret and focus ring.
+### Conversation
+One column, at most 760px. Your messages are a filled bubble on the right with a "⋯" menu (copy, edit and send
+again, save as playbook). Replies are plain text on the background, full width, Markdown rendered from text nodes
+only (fenced code stays code, so a `# comment` is never a heading). Under each reply: one quiet route line (who
+did the work and why: "Local · Qwen3.6 35B-A3B", "Claude · after tests failed") and small actions (Stop, Try
+again, Details).
 
-### Navigation
-The route strip under the band lists the decisions ahead as numbered squares: yellow for the current step, green with a check for completed steps, muted for steps ahead.
+### Inline cards
+One level only, never a card inside a card. The approval card shows the exact arguments in monospace with Approve
+and Reject, and collapses to one line once decided. The Claude card says why the local model stopped and what it
+may cost, with **Use Claude for this** and **Keep it local**. The changes card lists files with +/− counts, the
+"done when" checklist (passed, failed, not checked, each with a one-line reason), a per-file diff with plain-CSS
+syntax colors, and Apply/Discard; Apply is off while a "done when" command fails, with "Apply anyway" in the "⋯"
+menu. The idea card has Accept and Not now (which asks for one optional line of feedback). Stock cards (snapshot,
+analysis with an inline SVG chart, compare, watchlist, journal, the daily summary) always end with "Paper trading
+and education only. Not investment advice." Agent reports with dates render as a dated list.
 
-### Signature: the sign band
-Gate numeral, title, one-line status, and one action. On the dashboard it reports what needs you; it turns red with "All agents halted" and a Resume action when the kill switch is engaged.
+### Today (empty chat)
+A greeting, one Today card built only from real data for the current space (a source that isn't connected is
+left out, never filled in), the composer, and at most four suggestion chips drawn from real state.
 
-## Do's and Don'ts
+### Composer
+One rounded container: an auto-growing textarea ("Ask Tandem anything", up to 40% of the screen), then a row with
+"+", removable pills for whatever is set (space, folder, Private, Plan first, Claude reviews, Done when), the
+model in small text, and the round send button, which becomes a stop button while a task in this chat runs and
+the box is empty. Enter sends; Shift+Enter is a new line; "/" at the start opens the command list above it.
+Above the composer, a slim tray lists this chat's running tasks whose replies are scrolled away, each with a
+jump link, elapsed time and Cancel.
 
-### Do:
-- Put the single next decision in the band, and nothing else.
-- State reasons in numbers ("fits fully in your 8 GB GPU", "147 tok/s").
-- Respect `prefers-reduced-motion` (flaps become instant swaps; step changes cross-fade).
+### Popover and menu
+Small, anchored to their control, 14px radius, soft shadow, arrow-key navigation, Esc closes and returns focus.
+Used for the "+" menu, the space switcher, the folder picker, the menu button, Chats and the running indicator.
 
-### Don't:
-- Use yellow for decoration, emphasis, or anything that isn't the way forward.
-- Add cards, gradients, glass, or eyebrow labels.
-- Animate anything repeated many times a day beyond the flap.
+### Sheet
+The only overlay for bigger things: a native `<dialog>`, centered on desktop (up to 720px wide, 85vh tall,
+scrolling inside), a bottom sheet with a drag handle under 640px. It dims the chat, traps focus and gives it back on
+close (Esc, the scrim, or the close button). Two sheets exist: **Activity** (Needs you, Running, Recent with a
+filter; each row expands to its attempts) and **Settings** (one scrolling page with a row of jump links: General,
+Models, Memory, Spaces and agents, Stocks, Alerts, Connected accounts, Folders, Account, People, Advanced, Keyboard
+shortcuts). Hash links (`#settings/models`, `#activity`) open them, and the back button closes them.
+
+### Command palette
+Ctrl/Cmd+K: one search across commands, playbooks, chats, tasks, spaces and settings sections.
+
+## Accessibility
+
+WCAG 2.1 AA. Every control is a real button or link with a name; icon-only buttons have `aria-label` and the same
+words as a tooltip. Focus rings are always visible. The conversation is a polite live region; approvals and the
+kill switch are announced assertively. Tab order is top bar, conversation, composer, with a skip link to the
+message box. Shortcuts: Ctrl/Cmd+K palette, Ctrl/Cmd+Shift+O new chat, Ctrl/Cmd+, settings, Ctrl/Cmd+Shift+. stop
+all agents, Ctrl/Cmd+1 to 9 spaces, Esc closes the top overlay, "/" focuses the composer. On phones (390px) tap
+targets are at least 44px and nothing scrolls sideways; diffs and code scroll inside their own box.
+
+## Credits for ideas
+
+Two projects inspired ideas here, and nothing else came from them: no code, styles, assets, wording or colors.
+Linger (github.com/simplexai-labs/linger) for showing long work running in the background beside a chat, with a
+list of running tasks above the composer. LifeOS (github.com/danielmiessler/LifeOS) for writing down who you are
+and what you are working toward so agents aim at it (Tandem's "About you"), testable "done when" criteria, and saved
+prompts (Tandem's playbooks). Tandem's versions are written from scratch in plain words.

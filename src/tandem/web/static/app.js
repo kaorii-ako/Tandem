@@ -1,1110 +1,882 @@
-// Tandem app: chat with your agents, watch them work, approve what matters. Vanilla JS, no build step.
+// Tandem app: one calm conversation and a composer. Everything else is a card, a popover, the palette or a sheet.
 
-const TOKEN = document.querySelector('meta[name="tandem-token"]').content;
-const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
-const $ = (s, el = document) => el.querySelector(s);
+import { $, $$, api, btn, chip, elapsed, h, icon, iconBtn, mark, md, reduceMotion, say, short, shout, store, fill } from "./core.js";
+import * as cards from "./cards.js";
+import { closePopover, closeSheet, menuItems, popover, sheetOpen, trap, wireSheet } from "./overlay.js";
+import { SECTIONS, SHORTCUTS, openActivity, openSettings, visibleSections } from "./sheets.js";
 
-// ---------- helpers ----------
-
-async function api(path, body) {
-  const r = await fetch(path, {
-    method: body === undefined ? "GET" : "POST",
-    headers: { "Content-Type": "application/json", "X-Tandem-Token": TOKEN },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  const data = await r.json().catch(() => ({}));
-  if (r.status === 401) { location.href = "/login"; throw new Error("signed out"); }
-  if (!r.ok) throw new Error(typeof data.detail === "string" ? data.detail : data.error || r.statusText);
-  return data;
-}
-function h(tag, attrs = {}, ...kids) {
-  const el = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs)) {
-    if (v == null || v === false) continue;
-    if (k === "class") el.className = v;
-    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
-    else el.setAttribute(k, v === true ? "" : v);
-  }
-  for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid);
-  return el;
-}
-const icon = (id) => {
-  const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  s.setAttribute("aria-hidden", "true");
-  const u = document.createElementNS("http://www.w3.org/2000/svg", "use");
-  u.setAttribute("href", `#i-${id}`);
-  s.append(u);
-  return s;
+const S = {
+  status: null, user: { admin: true, public: false, name: "you" }, settings: null, spaces: [], playbooks: [],
+  thread: null, threads: [], data: null, space: store.get("space") || "", sig: "",
+  opts: { scope: null, private: false, team: false, review: false, criteria: [] },
+  local: new Map(),  // thread id (or "new") -> cards this browser added (stock cards, the interview); not saved
+  sse: false, pushedSheet: false,
 };
-const say = (m) => { $("#live").textContent = m; };
-const short = (id) => (id ? id.slice(-8) : "");
-const btn = (label, cls, onclick, ic) => h("button", { class: `btn small ${cls || ""}`, type: "button", onclick }, ic ? icon(ic) : null, label);
-function ago(iso) {
-  const s = (Date.now() - new Date(iso).getTime()) / 1000;
-  if (s < 60) return "just now";
-  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
-  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
-  return new Date(iso).toLocaleDateString();
+const KEY = (t) => t || "new";
+
+// ---------- theme ----------
+
+function setTheme(v) {
+  store.set("theme", v === "system" ? null : v);
+  applyTheme();
 }
-function statusChip(text, kind = "") { return h("span", { class: `status ${kind}` }, text); }
-async function waitJob(job, onTick) {
-  for (;;) {
-    const j = await api(`/api/jobs/${job.id}`);
-    onTick?.(j);
-    if (j.status === "done") return j.result;
-    if (j.status === "error") throw new Error(j.error || j.message || "failed");
-    await new Promise((r) => setTimeout(r, 600));
-  }
+function applyTheme() {
+  const v = store.get("theme");
+  if (v === "light" || v === "dark") document.documentElement.dataset.theme = v;
+  else delete document.documentElement.dataset.theme;
 }
+applyTheme();
 
-function flap(el, text) {
-  text = String(text);
-  el.dataset.target = text;
-  if (el.textContent === text || el.dataset.flipping) return;
-  if (reduceMotion.matches) { el.textContent = text; return; }
-  el.dataset.flipping = "1";
-  el.animate([{ transform: "rotateX(0deg)", opacity: 1 }, { transform: "rotateX(-88deg)", opacity: 0.3 }],
-    { duration: 90, easing: "cubic-bezier(0.55, 0, 1, 0.45)" }).onfinish = () => {
-    el.textContent = el.dataset.target;
-    el.animate([{ transform: "rotateX(88deg)", opacity: 0.3 }, { transform: "rotateX(0deg)", opacity: 1 }],
-      { duration: 150, easing: "cubic-bezier(0.23, 1, 0.32, 1)" }).onfinish = () => {
-      delete el.dataset.flipping;
-      if (el.textContent !== el.dataset.target) flap(el, el.dataset.target);
-    };
-  };
-}
+// ---------- hooks the cards and sheets use ----------
 
-function diffView(diff) {
-  const pre = h("pre", { class: "diff mono" });
-  for (const line of diff.split("\n").slice(0, 1500)) {
-    const cls = line.startsWith("+") && !line.startsWith("+++") ? "add" : line.startsWith("-") && !line.startsWith("---") ? "del" : line.startsWith("@@") ? "hunk" : "";
-    pre.append(cls ? h("span", { class: cls }, line) : line, "\n");
-  }
-  return pre;
-}
-
-// ---------- shell: status, kill switch, navigation ----------
-
-let status = null, settings = null;
-const VIEWS = { chat: "Chat", tasks: "Tasks", spaces: "Spaces", stocks: "Stocks", account: "Account", models: "Models", memory: "Memory", settings: "Settings" };
-let view = "chat";
-
-// Public mode: non-admins don't see the machine's models, settings or the shared paper desk.
-const ADMIN_VIEWS = ["stocks", "models", "settings"];
-function applyUser(u) {
-  if (!u) return;
-  for (const v of ADMIN_VIEWS) $(`.nav a[data-view="${v}"]`).closest("li").hidden = !u.admin;
-  $(`.nav a[data-view="account"]`).closest("li").hidden = !u.public;
-  $("#scope").closest("label").hidden = !u.admin;  // folders on this machine are the admin's
-  $("#opt-review").closest("label").hidden = !(u.admin || u.own_model);  // a review needs a model account
-  if (!u.public && view === "account") location.hash = "#chat";
-  let who = $("#who");
-  if (u.public && !who) {
-    who = h("div", { class: "who", id: "who" }, h("span", {}, `Signed in as ${u.name}`),
-      h("button", { type: "button", class: "linkish", onclick: async () => { await api("/api/auth/logout", {}).catch(() => {}); location.href = "/login"; } }, "Sign out"));
-    $(".side-foot").prepend(who);
-  }
-  if (!u.admin && ADMIN_VIEWS.includes(view)) location.hash = "#chat";
-}
-
-function renderStatus() {
-  const s = status;
-  if (!s) return;
-  applyUser(s.user);
-  const need = s.approvals + s.proposals;
-  const via = { account: "Anthropic account", google_cloud: "Google Cloud", vertex: "Vertex AI", api_key: "API key" }[s.claude_auth];
-  $("#engine-text").textContent = `${s.local_model} on ${s.managed ? "Tandem's llama.cpp" : s.provider}` +
-    (s.harness !== "builtin" ? ` via ${s.harness}` : "") + (s.claude_model ? ` · Claude via ${via}` : " · local-only");
-  $("#dot").className = `dot${s.killed ? " stop" : s.daemon ? "" : " off"}`;
-  $("#spend").textContent = s.spent_today == null ? "" : `$${s.spent_today.toFixed(2)} of $${s.daily_cap.toFixed(2)} Claude spend today`;
-  const k = $("#kill");
-  k.disabled = s.killed;
-  k.lastChild.textContent = s.killed ? "Halted" : "Stop all agents";
-  const bt = $("#b-tasks");
-  bt.hidden = !need; bt.textContent = need;
-  // the band: what needs you, or which view you're in
-  const band = $("#band");
-  band.classList.toggle("halted", s.killed);
-  band.classList.toggle("calm", !s.killed && need === 0);
-  const running = s.counts.running || 0;
-  band.classList.toggle("nogate", !s.killed && !need && !running);
-  flap($("#gate"), s.killed ? "!" : need || running || "");
-  flap($("#band-title"), s.killed ? "All agents halted" : need ? `${need} decision${need === 1 ? "" : "s"} need${need === 1 ? "s" : ""} you` : VIEWS[view]);
-  $("#band-sub").textContent = s.killed ? "Nothing runs until you resume. Sandboxes are kept."
-    : [running ? `${running} working` : "Idle", s.counts.queued ? `${s.counts.queued} queued` : null,
-       s.counts.held_for_claude ? `${s.counts.held_for_claude} held` : null].filter(Boolean).join(" · ");
-  const act = $("#band-action");
-  act.hidden = !((s.killed && s.user?.admin !== false) || need);
-  $("#band-action-label").textContent = s.killed ? "Resume agents" : "Review";
-}
-
-$("#kill").addEventListener("click", async () => {
-  const t0 = performance.now();
-  await api("/api/kill", {}).catch(() => {});
-  say(`All agents halted in ${Math.round(performance.now() - t0)} ms`);
-  refresh();
-});
-$("#band-action").addEventListener("click", async () => {
-  if (status?.killed) { await api("/api/kill/release", {}); say("Agents resumed"); return refresh(); }
-  location.hash = view === "chat" ? "#chat" : "#tasks";
-  if (view === "chat") $(".needs-me")?.scrollIntoView({ behavior: reduceMotion.matches ? "auto" : "smooth" });
+Object.assign(cards.hooks, {
+  refresh: (force) => refresh(force), prefill, send: (t) => sendText(t), openActivity: () => go("#activity"),
+  openSettings: (sec) => go(`#settings/${sec || "general"}`), status: () => S.status, settings: () => S.settings, user: () => S.user,
+  setSettings: (s) => { if (s) { S.settings = s; renderPills(); } }, setTheme, closeSheet: () => closeSheet(), startInterview, reloadPlaybooks: () => loadPlaybooks(),
+  reloadSpaces: loadSpaces, reloadFolders: async () => { S.settings = await api("/api/settings").catch(() => S.settings); },
+  onSheetClose: ({ fromRoute } = {}) => {
+    if (fromRoute) return;
+    if (S.pushedSheet) { S.pushedSheet = false; history.back(); }
+    else history.replaceState(null, "", chatHash());
+  },
 });
 
-function route() {
-  const v = (location.hash || "#chat").slice(1);
-  view = VIEWS[v] ? v : "chat";
-  for (const k of Object.keys(VIEWS)) {
-    $(`#v-${k}`).hidden = k !== view;
-    const a = $(`.nav a[data-view="${k}"]`);
-    if (k === view) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+// ---------- routing: #chat/<id>, #activity, #settings[/section]; old links still land ----------
+
+const OLD = { tasks: "#activity", approvals: "#activity", spaces: "#settings/spaces", stocks: "#settings/stocks", models: "#settings/models",
+  memory: "#settings/memory", account: "#settings/account", settings: "#settings", dashboard: "#activity" };
+const chatHash = () => (S.thread ? `#chat/${S.thread}` : "#chat");
+
+function go(hash) {
+  if (location.hash === hash) { route(); return; }
+  if (/^#(settings|activity)/.test(hash) && !/^#(settings|activity)/.test(location.hash)) S.pushedSheet = true;
+  location.hash = hash;
+}
+
+async function route() {
+  let hs = location.hash.slice(1) || "chat";
+  if (OLD[hs]) { history.replaceState(null, "", OLD[hs]); hs = OLD[hs].slice(1); }
+  const [head, arg] = hs.split("/");
+  if (head === "activity") { await openActivity(arg); return; }
+  if (head === "settings") {
+    if (sheetOpen() && $("#sheet .sindex")) { $(`#set-${arg}`)?.scrollIntoView({ block: "start" }); return; }
+    await openSettings(arg); return;
   }
-  renderStatus();
-  ({ chat: loadChat, tasks: loadTasks, spaces: loadSpaces, stocks: loadStocks, account: loadAccount, models: loadModels, memory: loadMemory, settings: loadSettings })[view]();
-  if (view === "chat") $("#msg").focus();
+  if (sheetOpen()) closeSheet({ fromRoute: true });
+  S.pushedSheet = false;
+  if (head === "chat") {
+    if (arg && arg !== S.thread) await openThread(arg);
+    else if (!arg && S.thread && !location.hash) await openThread(S.thread);
+  }
 }
 addEventListener("hashchange", route);
 
-// ---------- chat ----------
+// ---------- top bar ----------
 
-let chatSig = "", chatData = null;
-
-let whoami = null;
-async function loadChat() {
-  if (!whoami) whoami = await api("/api/auth/me").catch(() => ({ admin: true }));
-  if (!settings && (!whoami.public || whoami.admin)) settings = await api("/api/settings").catch(() => null);
-  fillScopes();
-  await fillSpaces();
-  await refreshChat(true);
+function renderTop() {
+  const s = S.status;
+  if (!s) return;
+  const running = s.running || s.counts?.running || 0;
+  const need = (s.approvals || 0) + (s.proposals || 0) + (s.counts?.held_for_claude || 0);
+  const rb = $("#running");
+  rb.hidden = !running;
+  $("#running-text").textContent = running > 1 ? `Working · ${running}` : "Working";
+  const nb = $("#needs");
+  nb.hidden = !need;
+  $("#needs-n").textContent = String(need);
+  nb.setAttribute("aria-label", `${need} ${need === 1 ? "thing needs" : "things need"} you`);
+  const k = $("#stop-all");
+  k.classList.toggle("hot", !!running);
+  k.setAttribute("aria-pressed", s.killed ? "true" : "false");
+  $("#killstrip").hidden = !s.killed;
+  $("#resume").hidden = !S.user.admin;
+  $("#resume-note").hidden = S.user.admin;
+  document.body.classList.toggle("killed", !!s.killed);
+  const sp = S.spaces.find((x) => x.id === S.space);
+  $("#space-name").textContent = sp ? sp.name : "No space";
+  document.body.dataset.tint = sp?.tint || "";
+  document.body.dataset.kind = sp?.kind || "general";
+  $("#model-line").textContent = s.local_model ? `${s.local_model}${s.claude_model ? (s.user?.admin ? " · Claude asks first" : "") : " · local only"}` : "";
+  const mb = $("#menu-btn");
+  if (S.user.public && S.user.name) { fill(mb, h("span", { class: "initial", "aria-hidden": "true" }, S.user.name[0].toUpperCase())); }
 }
 
-async function fillSpaces() {
-  const sel = $("#space");
-  const d = await api("/api/spaces").catch(() => ({ spaces: [] }));
-  const keep = sel.value || (() => { try { return localStorage.getItem("tandem.space") || ""; } catch { return ""; } })();
-  sel.replaceChildren(h("option", { value: "" }, "No space"), ...d.spaces.map((s) => h("option", { value: s.id }, s.name)));
-  sel.value = d.spaces.some((s) => s.id === keep) ? keep : "";
-  sel.closest("label").hidden = !d.spaces.length;
-  if (!sel.dataset.wired) {
-    sel.dataset.wired = "1";
-    sel.addEventListener("change", () => { try { localStorage.setItem("tandem.space", sel.value); } catch {} });
+$("#brand").addEventListener("click", () => newChat());
+$("#stop-all").addEventListener("click", stopAll);
+$("#resume").addEventListener("click", async () => {
+  try { await api("/api/kill/release", {}); say("Agents resumed"); }
+  catch (x) { shout(`Resume failed: ${x.message}`); localNote(`Resume failed: ${x.message}. Agents are still stopped.`); }
+  refresh(true);
+});
+$("#needs").addEventListener("click", () => go("#activity"));
+$("#running").addEventListener("click", (e) => popover(e.currentTarget, (el) => {
+  const s = S.status;
+  const via = { account: "Anthropic account", google_cloud: "Google Cloud", vertex: "Vertex AI", api_key: "API key" }[s.claude_auth];
+  el.append(h("div", { class: "pad" },
+    h("p", { class: "engine" }, h("span", { class: `dot ${s.killed ? "stop" : s.daemon ? "" : "off"}`, "aria-hidden": "true" }),
+      `${s.local_model || "No model"} on ${s.managed ? "Tandem's llama.cpp" : s.provider}${s.harness !== "builtin" ? ` via ${s.harness}` : ""}`),
+    h("p", { class: "muted small" }, s.claude_model ? `Claude via ${via}` : "Local only"),
+    s.spent_today != null ? h("p", { class: "muted small" }, `$${s.spent_today.toFixed(2)} of $${s.daily_cap.toFixed(2)} Claude spend today`) : null,
+    h("p", { class: "muted small" }, `${s.running || 0} running · ${s.counts?.queued || 0} queued`),
+    h("div", { class: "actions" }, btn("Open Activity", "quiet", () => { closePopover(false); go("#activity"); }))));
+}, { label: "What's running" }));
+
+async function stopAll() {
+  const t0 = performance.now();
+  try {
+    await api("/api/kill", {});
+    shout(`All agents stopped in ${Math.round(performance.now() - t0)} ms`);
+  } catch (x) {
+    shout(`Stop failed: ${x.message}. Try again, or run tandem kill.`);  // never claim agents stopped when they didn't
+    localNote(`Stop all agents failed: ${x.message}. Agents may still be running. Try again, or run tandem kill.`);
   }
+  refresh(true);
 }
 
-function fillScopes() {
-  const sel = $("#scope"), keep = sel.value;
-  sel.replaceChildren(h("option", { value: "" }, "No folder"));  // rebuilt so new grants show up without a reload
-  for (const a of settings?.autonomy || []) {
-    const name = a.path.split("/").filter(Boolean).pop() || a.path;
-    sel.append(h("option", { value: a.path }, `${name} · ${a.level === "L1" ? "can edit a copy" : "read only"}`));
-  }
-  try { const last = keep || localStorage.getItem("tandem.scope"); if (last != null) sel.value = last; } catch {}
-  if (sel.selectedIndex < 0) sel.value = "";
-  if (!sel.dataset.wired) {
-    sel.dataset.wired = "1";
-    sel.addEventListener("change", () => { try { localStorage.setItem("tandem.scope", sel.value); } catch {} });
-  }
-}
-
-async function refreshChat(force = false) {
-  const d = await api("/api/chat");
-  status = d.status; renderStatus();
-  const sig = JSON.stringify([d.messages.map((m) => m.id), Object.values(d.tasks).map((t) => [t.status, t.updated_at, t.run?.steps]),
-                              d.proposals.map((p) => p.id)]);
-  if (sig === chatSig && !force) return;
-  chatSig = sig; chatData = d;
-  const box = $("#convo");
-  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
-  box.replaceChildren(...renderConvo(d));
-  if (atBottom || force) box.scrollTop = box.scrollHeight;
-}
-
-function renderConvo(d) {
-  if (!d.messages.length && !d.proposals.length) return [emptyChat()];
-  const out = [];
-  for (const m of d.messages) {
-    if (m.role === "user") {
-      out.push(h("div", { class: "msg user" }, h("div", {},
-        h("div", { class: "bubble" }, m.text),
-        h("span", { class: "meta" }, ago(m.created_at)))));
-      const t = d.tasks[m.task_id];
-      if (t) out.push(agentReply(t, m));
-    }
-  }
-  for (const p of d.proposals) out.push(proposalBubble(p));
-  return out;
-}
-
-function emptyChat() {
-  const folder = (settings?.autonomy || []).find((a) => a.level === "L1");
-  const name = folder ? folder.path.split("/").pop() : null;
-  const ideas = [
-    name ? `Summarize what's in ${name} and what looks unfinished` : "Explain what a mixture-of-experts model is, briefly",
-    name ? `Add tests for the most important function in ${name}` : "Write a shell one-liner that finds the 10 largest files here",
-    name ? `Find TODO comments in ${name} and list them by file` : "Draft a checklist for setting up a new laptop",
+$("#menu-btn").addEventListener("click", (e) => popover(e.currentTarget, (el, close) => {
+  const items = [
+    { label: "New chat", icon: "plus", hint: "Ctrl Shift O", run: () => newChat() },
+    { label: "Chats", icon: "chats", run: () => chatsPopover($("#menu-btn")) },
+    { label: "Activity", icon: "activity", run: () => go("#activity") },
+    { label: "Settings", icon: "gear", hint: "Ctrl ,", run: () => go("#settings") },
+    { label: "Keyboard shortcuts", icon: "keyboard", run: () => go("#settings/shortcuts") },
   ];
-  return h("div", { class: "empty-chat" },
-    (() => { const m = markSvg(); m.setAttribute("class", "mark"); return m; })(),
-    h("h2", {}, "What should your agents do?"),
-    h("p", {}, "Your local model takes it first. If it can't finish, Tandem asks you before a cloud model is used. Changes land in a sandbox for you to review."),
-    h("div", { class: "suggest" }, ideas.map((t) => h("button", { type: "button", onclick: () => { $("#msg").value = t; grow(); $("#msg").focus(); } }, t))));
+  if (S.user.public) items.push("sep", { heading: `Signed in as ${S.user.name}` },
+    { label: "Sign out", icon: "out", run: async () => { await api("/api/auth/logout", {}).catch(() => {}); location.href = "/login"; } });
+  if (S.user.admin && !S.user.public) items.push("sep", { label: "Quit Tandem", icon: "power", run: quit });
+  menuItems(el, items, close);
+}, { label: "Menu", cls: "menu-pop" }));
+
+async function quit() {
+  if (!confirm("Quit Tandem? Every agent stops and the background service exits. Open Tandem again to start it.")) return;
+  const r = await api("/api/quit", {}).catch((x) => ({ error: x.message }));
+  document.body.replaceChildren(h("main", { class: "quit" }, mark("mark big"), h("h1", {}, r.quitting ? "Tandem has quit" : "Tandem is still running"),
+    h("p", { class: "muted" }, r.quitting ? "You can close this window." : "This copy wasn't started by the app; stop it where you started it (tandem up).")));
 }
 
-const LIVE = { queued: "Queued", running: "Working", waiting_approval: "Needs you", held_for_claude: "Held", done: "Done", failed: "Couldn't finish", cancelled: "Stopped" };
-const KIND = { running: "run", waiting_approval: "warn", held_for_claude: "warn", done: "go", failed: "stop", cancelled: "stop" };
+// ---------- spaces ----------
 
-function routeText(t) {
-  const r = t.run;
-  if (!r) return "";
-  const who = r.provider === "claude" ? `Claude (${r.model})` : `${r.model}, local`;
-  const esc = t.signals.length ? ` · after ${t.signals.map((s) => s.replaceAll("_", " ")).join(", ")}` : "";
-  return `${who}${r.role !== "worker" ? ` · ${r.role}` : ""}${t.status === "running" ? ` · step ${r.steps}` : ""}${esc}`;
+async function loadSpaces() {
+  const d = await api("/api/spaces").catch(() => ({ spaces: [] }));
+  S.spaces = d.spaces;
+  if (S.space && !S.spaces.some((x) => x.id === S.space)) S.space = "";
+  $("#space-btn").hidden = false;
+  renderTop(); renderPills();
 }
 
-function agentReply(t, m) {
-  const body = h("div", { class: "body" });
-  const head = h("div", { class: "head" }, h("span", { class: "who" }, "Tandem"), statusChip(LIVE[t.status], KIND[t.status]),
-    h("span", { class: "via" }, routeText(t)), t.pin_local ? h("span", { class: "via" }, "· private") : null);
-  body.append(head);
-  const steps = Object.entries(t.steps || {});
-  if (t.status === "queued") body.append(h("div", { class: "text muted" }, "On it. Waiting for a free agent."));
-  if (t.status === "running") {
-    body.append(h("div", { class: "text muted" }, h("span", { class: "working", "aria-label": "working" }, h("i"), h("i"), h("i")),
-      steps.length ? `  ${t.steps.done || 0} of ${steps.reduce((a, [, n]) => a + n, 0)} plan steps done` : ""));
-  }
-  if (t.status === "waiting_approval") {
-    body.append(h("div", { class: "text" }, "I need your OK before I do this:"));
-    for (const a of t.approvals) body.append(approvalCard(a));
-  }
-  if (t.status === "held_for_claude") {
-    body.append(h("div", { class: "text muted" }, t.result || "Waiting for Claude."),
-      h("div", { class: "actions" }, t.can_allow_claude ? allowClaudeBtn(t.id)
-        : btn("Set up Claude", "quiet", () => { location.hash = "#settings"; })));
-  }
-  if (t.status === "failed" || t.status === "cancelled") {
-    body.append(h("div", { class: "text muted" }, t.result || "Stopped."),
-      h("div", { class: "actions" }, btn("Try again", "quiet", () => { $("#msg").value = m.text; grow(); $("#msg").focus(); })));
-  }
-  if (t.status === "done") {
-    body.append(md(t.result || "Done."));
-    if (t.files.length) body.append(changesCard(t));
-  }
-  return h("div", { class: "msg agent" }, h("div", { class: "avatar" }, markSvg()), body);
+function setSpace(id, { quiet = false } = {}) {
+  S.space = id || "";
+  store.set("space", S.space || null);
+  renderTop(); renderPills();
+  loadPlaybooks().then(() => { if (!S.thread) renderChat(true); });  // /names belong to their space
+  if (!S.thread) renderChat(true);
+  if (!quiet) say(`Space: ${S.spaces.find((x) => x.id === S.space)?.name || "none"}`);
 }
 
-// Model output is untrusted: build DOM nodes, never innerHTML. Handles **bold**, `code`, # headings,
-// - and 1. lists, and ``` fenced blocks (shown verbatim: a "# comment" inside one is not a heading).
-function md(text) {
-  const out = h("div", { class: "text md" });
-  let fence = null;
-  for (const line of String(text).split("\n")) {
-    if (/^\s*```/.test(line)) {
-      if (fence) { out.append(fence); fence = null; }
-      else fence = h("pre", { class: "mdpre" }, h("code", {}));
-      continue;
+function spacePopover(anchor) {
+  popover(anchor, (el, close) => {
+    menuItems(el, [
+      { heading: "Space" },
+      { label: "No space", icon: "circle", checked: !S.space, run: () => switchSpace("") },
+      ...S.spaces.map((sp, i) => ({ label: sp.name, icon: `kind-${sp.kind || "general"}`, checked: S.space === sp.id, hint: i < 9 ? `Ctrl ${i + 1}` : "",
+        run: () => switchSpace(sp.id) })),
+      "sep",
+      { label: "Manage spaces", icon: "gear", run: () => go("#settings/spaces") },
+    ], close);
+  }, { label: "Choose a space" });
+}
+function switchSpace(id) {
+  // a chat belongs to one space: switching starts a new chat there, unless this chat is still empty
+  if (S.thread && (S.data?.messages?.length || 0) && id !== (S.threadSpace || "")) { setSpace(id); newChat({ keepSpace: true }); }
+  else setSpace(id);
+}
+$("#space-btn").addEventListener("click", (e) => spacePopover(e.currentTarget));
+
+// ---------- chats ----------
+
+async function loadThreads(q = "") {
+  const d = await api(`/api/threads?limit=20&q=${encodeURIComponent(q)}`).catch(() => ({ threads: [] }));
+  if (!q) S.threads = d.threads;
+  return d.threads;
+}
+
+function chatsPopover(anchor) {
+  popover(anchor, (el, close) => {
+    const input = h("input", { type: "search", placeholder: "Search chats", "aria-label": "Search chats", autofocus: true });
+    const list = h("div", { class: "menu", role: "menu" });
+    const load = async () => {
+      const ths = await loadThreads(input.value);
+      fill(list, ...(ths.length ? ths.map((t) => h("button", { type: "button", role: "menuitem", class: `mitem${t.id === S.thread ? " current" : ""}`,
+        onclick: () => { close(); go(`#chat/${t.id}`); } }, icon("chat"), h("span", { class: "mlabel" }, t.title),
+        h("span", { class: "mhint" }, S.spaces.find((x) => x.id === t.space_id)?.name || ""))) : [h("p", { class: "muted small pad" }, "No chats yet.")]),
+        h("div", { class: "sep" }), h("button", { type: "button", role: "menuitem", class: "mitem", onclick: () => { close(); openPalette("chat:"); } },
+          icon("search"), h("span", { class: "mlabel" }, "Show all")));
+    };
+    let tm;
+    input.addEventListener("input", () => { clearTimeout(tm); tm = setTimeout(load, 150); });
+    el.append(h("div", { class: "pad" }, input), list);
+    load();
+  }, { label: "Chats", cls: "chats-pop" });
+}
+
+function newChat({ keepSpace = false } = {}) {
+  S.thread = null; S.threadSpace = null; S.data = null; S.sig = "";
+  S.opts.criteria = [];
+  history.replaceState(null, "", "#chat");
+  if (!keepSpace) renderTop();
+  renderChat(true);
+  $("#msg").focus();
+}
+
+async function openThread(id) {
+  S.thread = id; S.sig = "";
+  store.set("thread", id);
+  await refresh(true);
+  const th = S.threads.find((t) => t.id === id) || (await loadThreads()).find((t) => t.id === id);
+  S.threadSpace = th?.space_id || "";
+  if (th && th.space_id !== undefined && (th.space_id || "") !== S.space) setSpace(th.space_id || "", { quiet: true });
+}
+
+// ---------- the conversation ----------
+
+let observer = null;
+const visibleTasks = new Set();
+
+async function refresh(force = false) {
+  try {
+    if (!S.thread) {
+      S.status = await api("/api/status");
+      S.user = S.status.user || S.user;
+      renderTop();
+      if (force) renderChat(true);
+      return;
     }
-    if (fence) { fence.firstChild.append(line + "\n"); continue; }
-    const m = line.match(/^\s*(#{1,4})\s+(.*)$/);
-    const li = line.match(/^\s*[-*]\s+(.*)$/);
-    const ol = line.match(/^\s*(\d{1,3})[.)]\s+(.*)$/);
-    const el = m ? h("div", { class: "mdh" }) : li ? h("div", { class: "mdli" })
-      : ol ? h("div", { class: "mdol", "data-n": `${ol[1]}.` }) : h("div", {});
-    const body = m ? m[2] : li ? li[1] : ol ? ol[2] : line;
-    for (const part of body.split(/(\*\*[^*]+\*\*|`[^`]+`)/)) {
-      if (!part) continue;
-      if (part.startsWith("**") && part.endsWith("**")) el.append(h("strong", {}, part.slice(2, -2)));
-      else if (part.startsWith("`") && part.endsWith("`")) el.append(h("code", {}, part.slice(1, -1)));
-      else el.append(part);
+    const d = await api(`/api/chat?thread=${S.thread}`);
+    S.status = d.status; S.user = d.status.user || S.user;
+    renderTop();
+    const sig = JSON.stringify([d.messages.map((m) => m.id), Object.values(d.tasks).map((t) => [t.status, t.updated_at, t.run?.steps, t.applied, t.discarded, JSON.stringify(t.criteria)]),
+      d.proposals.map((p) => p.id), (S.local.get(KEY(S.thread)) || []).length]);
+    if (sig === S.sig && !force) return;
+    S.sig = sig; S.data = d;
+    renderChat(false);
+  } catch (e) {
+    if (e.message === "signed out") return;
+    if (e.status === 404 && S.thread) {  // a chat you can't see (or that's gone): start fresh, don't retry forever
+      newChat();
+      localNote("That chat isn't available. This is a new one.");
+      return;
     }
-    if (!body.trim()) el.append("\u00a0");
-    out.append(el);
+    $("#conn-note").hidden = false;
+    $("#conn-note").textContent = `Tandem isn't responding (${e.message}). Retrying…`;
+    return;
   }
-  if (fence) out.append(fence);  // an unclosed fence still shows its code
+  $("#conn-note").hidden = true;
+}
+
+function renderChat(resetScroll) {
+  const box = $("#convo");
+  const d = S.data;
+  const local = S.local.get(KEY(S.thread)) || [];
+  const empty = !S.thread || (!d?.messages?.length && !local.length);
+  document.body.classList.toggle("empty", empty);
+  if (empty) { renderEmpty(); renderTray(); return; }
+  const atBottom = innerHeight + scrollY >= document.documentElement.scrollHeight - 140;
+  const out = [];
+  const items = [...d.messages.map((m) => ({ at: m.created_at, m })), ...local.map((c) => ({ at: c.at, c }))]
+    .sort((a, b) => a.at.localeCompare(b.at));
+  for (const it of items) {
+    if (it.c) { out.push(h("div", { class: "msg agent" }, it.c.build())); continue; }
+    const m = it.m;
+    if (m.role === "user") out.push(userMsg(m));
+    if (m.role === "note") out.push(h("div", { class: "msg agent" }, noteCard(m)));
+    const t = m.task_id && d.tasks[m.task_id];
+    if (t && (m.role === "user" || m.role === "agent")) out.push(h("div", { class: "msg agent", id: `t-${t.id}` }, cards.taskReply(t, m)));
+  }
+  // ideas are not about any one chat: show them in your newest chat only (they always wait in Activity too)
+  if (!S.threads.length || S.threads[0].id === S.thread) for (const p of d.proposals) out.push(h("div", { class: "msg agent" }, cards.proposalCard(p)));
+  fill(box, ...out);
+  watchReplies();
+  renderTray();
+  renderSend();
+  if (resetScroll || atBottom) scrollTo({ top: document.documentElement.scrollHeight, behavior: "auto" });
+  for (const a of d.messages.length ? Object.values(d.tasks).flatMap((t) => t.approvals || []) : []) announceApproval(a);
+}
+
+// Cards a command saved into the conversation. Their numbers came from code, so a reload shows the same card.
+const NOTE_CARDS = {
+  stocks_summary: (d) => cards.summaryCard(d),
+  stock_desk: (d) => cards.stockSnapshotCard(d),
+  stock_analysis: (d) => cards.analysisCard(d),
+  stock_compare: (d) => h("div", { class: "compare" }, cards.analysisCard(d.a, { compact: true }),
+    d.b ? cards.analysisCard(d.b, { compact: true }) : null),
+  stock_watchlist: (d) => cards.watchlistCard(d),
+  stock_journal: (d) => cards.journalCard(d),
+  today: (d) => cards.todayCard(d, todayAction) || h("p", { class: "muted" }, "Nothing for today from your connected sources."),
+};
+function noteCard(m) {
+  const build = m.kind && NOTE_CARDS[m.kind];
+  return build && m.data ? build(m.data) : md(m.text);
+}
+
+const announced = new Set();
+function announceApproval(a) {
+  if (announced.has(a.id)) return;
+  announced.add(a.id);
+  shout(`Approval needed: ${a.tool.replaceAll("_", " ")}`);
+}
+
+function userMsg(m) {
+  const more = iconBtn("more", "Message actions", (e) => popover(e.currentTarget, (el, close) => menuItems(el, [
+    { label: "Copy", icon: "copy", run: () => navigator.clipboard?.writeText(m.text).then(() => say("Copied")) },
+    { label: "Edit and send again", icon: "retry", run: () => prefill(m.text) },
+    { label: "Save as playbook", icon: "bookmark", run: () => savePlaybook(m.text) },
+  ], close), { label: "Message actions" }), { class: "msg-more" });
+  return h("div", { class: "msg user" }, h("div", { class: "bubble" }, m.text), more);
+}
+
+// Background tasks tray: this chat's running tasks whose reply is scrolled out of view.
+function watchReplies() {
+  observer?.disconnect();
+  visibleTasks.clear();
+  observer = new IntersectionObserver((entries) => {
+    for (const e of entries) { const id = e.target.id.slice(2); if (e.isIntersecting) visibleTasks.add(id); else visibleTasks.delete(id); }
+    renderTray();
+  });
+  for (const el of $$("#convo [id^='t-']")) observer.observe(el);
+}
+
+function activeTasks() {
+  const d = S.data;
+  if (!d) return [];
+  return Object.values(d.tasks).filter((t) => ["running", "queued", "waiting_approval"].includes(t.status));
+}
+
+function renderTray() {
+  const tray = $("#tray");
+  const hidden = activeTasks().filter((t) => !visibleTasks.has(t.id));
+  tray.hidden = !hidden.length || document.body.classList.contains("empty");
+  if (tray.hidden) return;
+  const open = tray.dataset.open === "1";
+  $("#tray-text").textContent = `${hidden.length} task${hidden.length === 1 ? "" : "s"} running`;
+  $("#tray-toggle").setAttribute("aria-expanded", String(open));
+  $("#tray-list").hidden = !open;
+  fill($("#tray-list"), ...hidden.map((t) => h("li", {},
+    h("span", { class: "pulse", "aria-hidden": "true" }),
+    h("button", { type: "button", class: "linkish", onclick: () => $(`#t-${t.id}`)?.scrollIntoView({ behavior: reduceMotion.matches ? "auto" : "smooth", block: "center" }) }, t.title),
+    h("span", { class: "muted small tick", "data-since": t.updated_at }, elapsed(t.updated_at)),
+    btn("Cancel", "plain", async (e) => { e.currentTarget.disabled = true; await api(`/api/tasks/${t.id}/cancel`, {}).catch((x) => say(x.message)); say("Task stopped"); refresh(true); }))));
+}
+$("#tray-toggle").addEventListener("click", () => { const t = $("#tray"); t.dataset.open = t.dataset.open === "1" ? "0" : "1"; renderTray(); });
+
+setInterval(() => { for (const el of $$(".tick")) { const since = el.dataset.since || el.closest("[data-since]")?.dataset.since; if (since) el.textContent = elapsed(since); } }, 1000);
+
+// ---------- the empty chat: greeting, Today, suggestions ----------
+
+let todayToken = 0;
+async function renderEmpty() {
+  const box = $("#convo");
+  const sp = S.spaces.find((x) => x.id === S.space);
+  const greet = { life: "What should we sort out today?", dev: "What are we building?", stocks: "Which stock should we look at?" }[sp?.kind] || "What should Tandem work on?";
+  const hero = h("div", { class: "hero" }, h("h1", { class: "greet" }, greet), h("div", { id: "today-slot" }));
+  fill(box, hero);
+  renderSend();
+  const my = ++todayToken;
+  const [today, chips] = await Promise.all([api(`/api/today${S.space ? `?space=${S.space}` : ""}`).catch(() => null), suggestionChips(sp)]);
+  if (my !== todayToken || !document.body.classList.contains("empty")) return;
+  const card = today ? cards.todayCard(today, todayAction) : null;
+  $("#today-slot")?.replaceChildren(...(card ? [card] : []));
+  fill($("#chips"), ...chips.slice(0, 4).map((c) => h("button", { type: "button", class: "schip", onclick: c.run }, c.label)));
+}
+
+function todayAction(it) {
+  if (it.approval || it.task) { go(`#activity/${it.task || ""}`); return; }
+  if (it.send) { sendText(it.send); return; }
+  prefill(it.text);
+}
+
+async function suggestionChips(sp) {
+  const out = [];
+  const [apps, board] = await Promise.all([api("/api/approvals").catch(() => []), api("/api/board").catch(() => null)]);
+  // only this space's state (all of it when no space is chosen), and only actions that fit the space's kind
+  const kind = sp?.kind || "general";
+  const inSpace = (taskSpace) => !sp || taskSpace === sp.id;
+  const spaceOf = new Map(Object.values(board || {}).flat().map((t) => [t.id, t.space_id]));
+  const a = [...apps].reverse().find((x) => inSpace(spaceOf.get(x.task_id)));
+  if (a) out.push({ label: `Review: ${a.tool.replaceAll("_", " ")} for “${a.title.slice(0, 40)}”`, run: () => go(`#activity/${a.task_id}`) });
+  const held = board?.held_for_claude?.find((t) => !t.parent_id && inSpace(t.space_id));
+  if (held) out.push({ label: `Decide on Claude for “${held.title.slice(0, 40)}”`, run: () => go(`#activity/${held.id}`) });
+  if (kind === "dev") {
+    const dev = (sp?.agents || []).find((x) => x.template === "dev_watcher");
+    if (dev) out.push({ label: "Run the Dev watcher", run: async () => { await api(`/api/agents/${dev.id}/run`, {}); say("Dev watcher queued; its report arrives in this space's chat"); } });
+  }
+  if (kind === "life") {
+    const brief = (sp?.agents || []).find((x) => x.template === "life_brief" || x.template === "school_brief");
+    if (brief) out.push({ label: `Run ${brief.name}`, run: async () => { await api(`/api/agents/${brief.id}/run`, {}); say(`${brief.name} queued`); } });
+  }
+  if (kind === "stocks" && S.user.admin) {
+    const st = S.stocksCache || (S.stocksCache = await api("/api/stocks").catch(() => null));
+    if (st?.enabled && st.watchlist.length) out.push({ label: "Check my watchlist", run: () => sendText("/watchlist") });
+  }
   return out;
 }
 
-// Claude only runs after a person says yes for that task; this is that yes.
-function allowClaudeBtn(id) {
-  return btn("Use Claude for this", "on-ground", async (e) => {
-    const b = e.currentTarget; b.disabled = true;
-    try { await api(`/api/tasks/${id}/allow-claude`, {}); say("Claude allowed for this task"); chatSig = ""; tasksSig = ""; refresh(); }
-    catch (x) { say(x.message); b.disabled = false; }
+// ---------- composer ----------
+
+const msg = $("#msg");
+function grow() { msg.style.height = "auto"; msg.style.height = `${Math.min(msg.scrollHeight, innerHeight * 0.4)}px`; renderSend(); }
+msg.addEventListener("input", () => { grow(); slashSuggest(); });
+msg.addEventListener("keydown", (e) => {
+  const list = $("#slash");
+  if (!list.hidden) {
+    const items = $$("[role=option]", list);
+    let i = items.findIndex((x) => x.getAttribute("aria-selected") === "true");
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      i = e.key === "ArrowDown" ? (i + 1) % items.length : (i - 1 + items.length) % items.length;
+      items.forEach((x, j) => x.setAttribute("aria-selected", String(j === i)));
+      msg.setAttribute("aria-activedescendant", items[i].id);
+      return;
+    }
+    if ((e.key === "Tab" || e.key === "Enter") && i >= 0 && !e.shiftKey) { e.preventDefault(); items[i].click(); return; }
+    if (e.key === "Escape") { e.preventDefault(); hideSlash(); return; }
+  }
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("#composer").requestSubmit(); }
+});
+function prefill(t) { msg.value = t; grow(); msg.focus(); }
+
+function renderSend() {
+  const b = $("#send");
+  const running = activeTasks().filter((t) => t.status === "running" || t.status === "queued");
+  const stop = !msg.value.trim() && running.length > 0;
+  b.classList.toggle("stop", stop);
+  fill(b, icon(stop ? "stop" : "send"));
+  b.setAttribute("aria-label", stop ? "Stop this task" : "Send");
+  b.title = stop ? "Stop this task" : "Send (Enter)";
+  b.dataset.task = stop ? running[running.length - 1].id : "";
+}
+
+$("#composer").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const b = $("#send");
+  if (b.dataset.task) {
+    const id = b.dataset.task; b.disabled = true;
+    await api(`/api/tasks/${id}/cancel`, {}).catch((x) => say(x.message));
+    say("Task stopped"); b.disabled = false; refresh(true); return;
+  }
+  const text = msg.value.trim();
+  if (!text) return;
+  hideSlash();
+  await sendText(text, true);
+});
+
+async function sendText(text, fromComposer = false) {
+  if (await command(text)) { if (fromComposer) { msg.value = ""; grow(); } return; }
+  const b = $("#send");
+  b.disabled = true;
+  const wasEmpty = document.body.classList.contains("empty");
+  const first = wasEmpty ? $("#dock").getBoundingClientRect().top : 0;
+  try {
+    const o = S.opts;
+    const r = await api("/api/chat", { text, space: S.space || null, scope: o.scope, pin_local: o.private, team: o.team, review: o.review,
+      criteria: o.criteria, thread_id: S.thread, new_thread: !S.thread });
+    if (fromComposer) { msg.value = ""; grow(); }
+    o.criteria = []; renderPills();
+    if (!S.thread) {
+      if (S.local.has("new")) { S.local.set(r.thread_id, S.local.get("new")); S.local.delete("new"); }
+      S.thread = r.thread_id; S.threadSpace = S.space; store.set("thread", r.thread_id);
+      history.replaceState(null, "", `#chat/${r.thread_id}`);
+    }
+    await loadThreads();  // keeps "newest chat" current, so ideas follow the chat you just used
+    await refresh(true);
+    if (wasEmpty) settleDock(first);
+  } catch (x) { say(x.message); localNote(`That didn't go through: ${x.message}`); }
+  b.disabled = false;
+  msg.focus();
+}
+
+// The composer glides from the middle of the screen to the bottom on the first message.
+function settleDock(fromTop) {
+  if (reduceMotion.matches) return;
+  const dock = $("#dock");
+  const to = dock.getBoundingClientRect().top;
+  const dy = fromTop - to;
+  if (Math.abs(dy) < 4) return;
+  dock.animate([{ transform: `translateY(${dy}px)` }, { transform: "translateY(0)" }], { duration: 260, easing: "cubic-bezier(0.22, 1, 0.36, 1)" });
+}
+
+function addLocal(build) {
+  const k = KEY(S.thread);
+  const list = S.local.get(k) || [];
+  list.push({ at: new Date().toISOString(), build });
+  S.local.set(k, list);
+  S.sig = "";
+  if (!S.thread) {  // a card in a brand-new chat: show it without making a thread
+    document.body.classList.remove("empty");
+    fill($("#convo"), ...list.map((c) => h("div", { class: "msg agent" }, c.build())));
+    renderTray();
+  } else renderChat(false);
+  scrollTo({ top: document.documentElement.scrollHeight, behavior: reduceMotion.matches ? "auto" : "smooth" });
+}
+function localNote(text) { addLocal(() => h("div", { class: "reply" }, h("p", { class: "muted" }, text))); }
+function localEcho(text) { addLocal(() => h("div", { class: "msg-echo" }, h("span", { class: "bubble" }, text))); }
+
+// ---------- "+" menu and pills ----------
+
+$("#plus").addEventListener("click", (e) => popover(e.currentTarget, (el, close) => {
+  const o = S.opts, u = S.user;
+  const items = [
+    { label: "Space", icon: "spaces", hint: S.spaces.find((x) => x.id === S.space)?.name || "none", run: () => spacePopover($("#plus")) },
+  ];
+  if (u.admin) items.push({ label: "Folder", icon: "folder", hint: o.scope ? o.scope.split(/[\\/]/).pop() : "none", run: () => folderPopover($("#plus")) });
+  items.push(
+    { label: "Private", icon: "lock", checked: o.private, run: () => { o.private = !o.private; renderPills(); } },
+    { label: "Plan first", icon: "plan", checked: o.team, run: () => { o.team = !o.team; renderPills(); } });
+  if (u.admin || u.own_model) items.push({ label: "Claude reviews", icon: "review", checked: o.review, run: () => { o.review = !o.review; renderPills(); } });
+  items.push({ label: "Done when…", icon: "target", hint: o.criteria.length ? String(o.criteria.length) : "", run: () => criteriaPopover($("#plus")) });
+  menuItems(el, items, close);
+}, { label: "Options for this message", place: "above" }));
+
+function folderPopover(anchor) {
+  popover(anchor, (el, close) => menuItems(el, [
+    { heading: "Folder" },
+    { label: "No folder", icon: "circle", checked: !S.opts.scope, run: () => { S.opts.scope = null; renderPills(); } },
+    ...(S.settings?.autonomy || []).map((a) => ({ label: a.path.split(/[\\/]/).filter(Boolean).pop() || a.path, icon: "folder",
+      hint: a.level === "L1" ? "edits a copy" : "read only", checked: S.opts.scope === a.path, run: () => { S.opts.scope = a.path; store.set("scope", a.path); renderPills(); } })),
+    "sep", { label: "Share a folder", icon: "gear", run: () => go("#settings/folders") },
+  ], close), { label: "Choose a folder", place: "above" });
+}
+
+function criteriaPopover(anchor) {
+  popover(anchor, (el, close) => {
+    const ta = h("textarea", { rows: "4", "aria-label": "Done when, one per line", autofocus: true,
+      placeholder: "One per line, for example:\n`pytest -q`\nno new ruff errors\nREADME mentions the new flag" });
+    ta.value = S.opts.criteria.join("\n");
+    el.append(h("div", { class: "pad crit" }, h("p", { class: "label" }, "Done when"),
+      h("p", { class: "muted small" }, "A command in `backticks` runs in the sandbox and must pass, or the attempt fails. Other lines are checked by the local model after it finishes; they never escalate anything."),
+      ta, h("div", { class: "actions" }, btn("Done", "primary", () => {
+        S.opts.criteria = ta.value.split("\n").map((x) => x.trim()).filter(Boolean).slice(0, 8);
+        renderPills(); close(); msg.focus();
+      }))));
+  }, { label: "Done when", place: "above" });
+}
+
+function renderPills() {
+  const o = S.opts, box = $("#pills");
+  const pill = (label, ic, remove, onclick, cls = "") => h("span", { class: `pill ${cls}` },
+    h("button", { type: "button", class: "pill-main", onclick: onclick || null, "aria-label": onclick ? `${label}: change` : null }, icon(ic), h("span", {}, label)),
+    remove ? iconBtn("close", `Remove ${label}`, remove, { class: "pill-x" }) : null);
+  const sp = S.spaces.find((x) => x.id === S.space);
+  fill(box, ...[
+    sp ? pill(sp.name, `kind-${sp.kind || "general"}`, () => setSpace(""), (e) => spacePopover(e.currentTarget), "space") : null,
+    o.scope ? pill(o.scope.split(/[\\/]/).filter(Boolean).pop(), "folder", () => { o.scope = null; store.set("scope", null); renderPills(); }, (e) => folderPopover(e.currentTarget)) : null,
+    o.private ? pill("Private", "lock", () => { o.private = false; renderPills(); }) : null,
+    o.team ? pill("Plan first", "plan", () => { o.team = false; renderPills(); }) : null,
+    o.review ? pill("Claude reviews", "review", () => { o.review = false; renderPills(); }) : null,
+    o.criteria.length ? pill(`Done when · ${o.criteria.length}`, "target", () => { o.criteria = []; renderPills(); }, (e) => criteriaPopover(e.currentTarget)) : null].filter(Boolean));
+}
+
+// ---------- slash commands ----------
+
+const COMMANDS = [
+  { name: "new", hint: "Start a new chat", run: () => newChat() },
+  { name: "today", hint: "Show the Today card here", run: () => todayHere() },
+  { name: "tasks", hint: "Open Activity", run: () => go("#activity") },
+  { name: "approvals", hint: "What needs your OK", run: () => go("#activity") },
+  { name: "stocks", hint: "Market, paper account and setups", kinds: ["stocks"], admin: true, run: () => stockCmd("snapshot") },
+  { name: "analyze", arg: "TICKER", hint: "Chart, trend checks and the paper plan", kinds: ["stocks"], admin: true, run: (a) => stockCmd("analyze", a) },
+  { name: "compare", arg: "A B", hint: "Two analyses side by side", kinds: ["stocks"], admin: true, run: (a) => stockCmd("compare", a) },
+  { name: "watchlist", hint: "Prices, distance from the EMAs, setups", kinds: ["stocks"], admin: true, run: () => stockCmd("watchlist") },
+  { name: "journal", hint: "Closed paper trades and stats", kinds: ["stocks"], admin: true, run: () => stockCmd("journal") },
+  { name: "repo", hint: "Pick the folder for this chat", kinds: ["dev"], admin: true, run: () => folderPopover($("#plus")) },
+  { name: "ci", hint: "Latest CI for this folder's repository", kinds: ["dev"], run: () => sendText(`Check the latest GitHub Actions runs${S.opts.scope ? ` for the repository in ${S.opts.scope.split(/[\\/]/).pop()}` : ""} with github_ci_runs. For each failure give the job, the step and the likely cause from the log.`) },
+  { name: "pr", hint: "Open pull requests that need you", kinds: ["dev"], run: () => sendText("List my open pull requests that need my review or have new comments, with github_list_prs. Group them by repository.") },
+  { name: "review", arg: "path or PR", hint: "Review code locally (Claude only if you say yes)", kinds: ["dev"], run: (a) => a ? sendText(`Review ${a}: list bugs, risky changes and missing tests, most serious first. Don't change any files.`) : prefill("/review ") },
+  { name: "about", hint: "Fill in About you, one question at a time", kinds: ["life"], run: () => startInterview() },
+  { name: "models", hint: "Settings › Models", admin: true, run: () => go("#settings/models") },
+  { name: "memory", hint: "Settings › Memory and About you", run: () => go("#settings/memory") },
+  { name: "spaces", hint: "Settings › Spaces and agents", run: () => go("#settings/spaces") },
+  { name: "settings", hint: "Open Settings", run: () => go("#settings") },
+  { name: "account", hint: "Settings › Account", public: true, run: () => go("#settings/account") },
+  { name: "claude", arg: "task id", hint: "Let Claude take a held task", run: (a) => allowClaudeCmd(a) },
+  { name: "stop", hint: "Stop all agents", run: () => stopAll() },
+];
+
+function availableCommands() {
+  const kind = S.spaces.find((x) => x.id === S.space)?.kind || "general";
+  const cmds = COMMANDS.filter((c) => (!c.admin || S.user.admin) && (!c.public || S.user.public));
+  const pb = S.playbooks.filter((p) => p.enabled).map((p) => ({ name: p.name, hint: `Playbook · ${p.text.slice(0, 60)}`, playbook: p,
+    run: () => runPlaybook(p) }));
+  const first = cmds.filter((c) => c.kinds?.includes(kind));
+  const rest = cmds.filter((c) => !c.kinds?.includes(kind));
+  return [...first, ...pb, ...rest];
+}
+
+function slashSuggest() {
+  const v = msg.value;
+  const m = v.match(/^\/([\w-]*)$/);
+  if (!m) { hideSlash(); return; }
+  const q = m[1].toLowerCase();
+  const items = availableCommands().filter((c) => c.name.startsWith(q)).slice(0, 9);
+  if (!items.length) { hideSlash(); return; }
+  const list = $("#slash");
+  fill(list, ...items.map((c, i) => h("li", { role: "option", id: `sl-${i}`, "aria-selected": i === 0 ? "true" : "false",
+    onclick: () => { if (c.arg) prefill(`/${c.name} `); else { msg.value = ""; grow(); hideSlash(); c.run(""); } } },
+    h("span", { class: "sname" }, `/${c.name}`, c.arg ? h("span", { class: "sarg" }, ` ${c.arg}`) : null), h("span", { class: "shint" }, c.hint))));
+  list.hidden = false;
+  msg.setAttribute("aria-expanded", "true");
+  msg.setAttribute("aria-activedescendant", "sl-0");
+}
+function hideSlash() { $("#slash").hidden = true; msg.setAttribute("aria-expanded", "false"); msg.removeAttribute("aria-activedescendant"); }
+
+async function command(text) {
+  const kind = S.spaces.find((x) => x.id === S.space)?.kind;
+  let m = text.match(/^\/([\w-]+)\s*(.*)$/s);
+  if (!m && kind === "stocks") {  // "analyze NVDA" works without the slash in a Stocks space
+    const n = text.match(/^(analyze|compare)\s+(.+)$/i);
+    if (n) m = [text, n[1].toLowerCase(), n[2]];
+  }
+  if (!m) return false;
+  const [, name, arg] = m;
+  const c = availableCommands().find((x) => x.name === name.toLowerCase());
+  if (!c) return false;
+  await c.run(arg.trim());
+  return true;
+}
+
+async function allowClaudeCmd(ref) {
+  if (!ref) { prefill("/claude "); return; }
+  const board = await api("/api/board");
+  const t = Object.values(board).flat().find((x) => x.id.endsWith(ref.replace(/^#/, "")));
+  if (!t) { localNote(`No task ending in ${ref}.`); return; }
+  try { await api(`/api/tasks/${t.id}/allow-claude`, {}); say("Claude allowed for this task"); localNote(`Claude may now take “${t.title}”.`); refresh(true); }
+  catch (x) { localNote(x.message); }
+}
+
+async function stockCmd(kind, arg = "") {
+  const cmd = kind === "snapshot" ? "stocks" : kind;
+  const syms = arg.toUpperCase().split(/[\s,]+/).filter(Boolean);
+  if (!syms.length && (cmd === "analyze" || cmd === "compare")) { prefill(`/${kind} `); return; }
+  try {
+    // The server computes the numbers and saves the card, so it survives a reload.
+    const r = await api("/api/chat/card", { command: cmd, args: syms.join(" "), thread_id: S.thread, space: S.space || null,
+      new_thread: !S.thread });
+    if (cmd === "stocks") S.stocksCache = null;
+    if (!S.thread) {  // the card opened a new chat: keep it, the way a typed message does
+      if (S.local.has("new")) { S.local.set(r.thread_id, S.local.get("new")); S.local.delete("new"); }
+      S.thread = r.thread_id; S.threadSpace = S.space || ""; store.set("thread", r.thread_id);
+      history.replaceState(null, "", `#chat/${r.thread_id}`);
+      loadThreads();
+    }
+    S.sig = "";
+    await refresh(true);
+  } catch (x) { localNote(x.message); }
+}
+
+async function todayHere() { await stockCmd("today"); }  // saved like the stock cards, so it is still there after a reload
+
+// ---------- playbooks ----------
+
+async function loadPlaybooks() {
+  const sp = S.space;  // a late answer for a space you already left must not overwrite the current one
+  const d = await api(`/api/playbooks${sp ? `?space=${sp}` : ""}`).catch(() => ({ playbooks: [] }));
+  if (S.space === sp) S.playbooks = d.playbooks;
+}
+
+async function runPlaybook(p) {
+  const o = S.opts;
+  const keep = { scope: o.scope, criteria: o.criteria };
+  if (p.scope_dir && S.user.admin) o.scope = p.scope_dir;
+  o.criteria = p.criteria?.length ? [...p.criteria] : [];  // lines you had pending stay for your next message
+  await sendText(p.text);
+  o.scope = keep.scope;  // the playbook's folder and done-when lines were for that one message
+  o.criteria = keep.criteria;
+  renderPills();
+}
+
+function savePlaybook(text) {
+  addLocal(() => {
+    const name = h("input", { type: "text", placeholder: "weekly-review", "aria-label": "Playbook name", class: "short" });
+    const err = h("p", { class: "err", role: "alert" });
+    const card = h("div", { class: "card" }, h("p", { class: "card-title" }, icon("bookmark"), "Save as a playbook"),
+      h("p", { class: "muted small" }, `Run it later as /name${S.space ? " in this space" : ""}. The text is saved exactly as you wrote it.`),
+      h("p", { class: "quote" }, text.slice(0, 300)),
+      h("div", { class: "inline" }, name, btn("Save", "primary", async (e) => {
+        const b = e.currentTarget; b.disabled = true;
+        try {
+          const p = await api("/api/playbooks", { name: name.value, text, space: S.space || null, scope: S.opts.scope, criteria: S.opts.criteria });
+          await loadPlaybooks();
+          card.replaceWith(h("p", { class: "decided go" }, icon("check"), `Saved. Type /${p.name} to run it.`));
+        } catch (x) { err.textContent = x.message; b.disabled = false; }
+      })), err);
+    setTimeout(() => name.focus(), 0);
+    return card;
   });
 }
 
-function markSvg() {
-  const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  s.setAttribute("viewBox", "0 0 256 256"); s.setAttribute("aria-hidden", "true");
-  const u = document.createElementNS("http://www.w3.org/2000/svg", "use");
-  u.setAttribute("href", "#i-mark"); s.append(u);
-  return s;
+// ---------- About you, by chat ----------
+
+async function startInterview() {
+  const prof = await api("/api/profile");
+  let i = 0;
+  const qs = prof.questions;
+  addLocal(() => {
+    const card = h("div", { class: "card interview" });
+    const step = () => {
+      if (i >= qs.length) { fill(card, h("p", { class: "decided go" }, icon("check"), "That's everything. Edit it any time in Settings › Memory.")); return; }
+      const [section, q] = qs[i];
+      const ta = h("textarea", { rows: "2", "aria-label": q });
+      fill(card, h("p", { class: "card-title" }, icon("user"), `About you · ${i + 1} of ${qs.length}`), h("p", {}, q), ta,
+        h("div", { class: "actions" }, btn("Next", "primary", () => {
+          const a = ta.value.trim();
+          if (!a) { i++; step(); return; }
+          fill(card, h("p", { class: "card-title" }, icon("user"), `Save this to ${prof.labels[section]}?`), h("p", { class: "quote" }, a),
+            h("div", { class: "actions" },
+              btn("Save", "primary", async (e) => {
+                e.currentTarget.disabled = true;
+                const cur = (await api("/api/profile")).sections[section];
+                await api("/api/profile", { section, text: cur ? `${cur}\n${a}` : a }).catch((x) => say(x.message));
+                say(`Saved to ${prof.labels[section]}`); i++; step();
+              }),
+              btn("Edit", "quiet", () => { step(); card.querySelector("textarea").value = a; }),
+              btn("Skip", "plain", () => { i++; step(); })));
+          card.querySelector("button").focus();
+        }), btn("Skip", "plain", () => { i++; step(); }), btn("Stop", "plain", () => { i = qs.length; step(); })));
+      setTimeout(() => ta.focus(), 0);
+    };
+    step();
+    return card;
+  });
 }
 
-function approvalCard(a) {
-  let args = a.args;
-  try { args = JSON.stringify(JSON.parse(a.args), null, 2); } catch {}
-  const decide = (approve) => async () => { await api(`/api/approvals/${a.id}`, { approve }); say(approve ? "Approved" : "Rejected"); refresh(); };
-  return h("div", { class: "card needs-me" },
-    h("b", {}, a.tool.replaceAll("_", " ")),
-    h("pre", { class: "args mono" }, args),
-    a.tainted ? h("div", { class: "warnline" }, icon("warn"), "Requested after reading untrusted content (a file, page or email)") : null,
-    a.rationale ? h("p", { class: "note" }, `Agent's reason (unverified): ${a.rationale.slice(0, 300)}`) : null,
-    h("div", { class: "actions" }, btn("Approve", "on-ground", decide(true)), btn("Reject", "quiet", decide(false))));
+// ---------- command palette (Ctrl/Cmd+K) ----------
+
+const pal = $("#palette");
+let palRestore = null;
+
+async function openPalette(prefix = "") {
+  palRestore = document.activeElement;
+  closePopover(false);
+  const input = $("#pal-input");
+  input.value = prefix;
+  if (!pal.open) pal.showModal();
+  input.focus();
+  const [board, ths] = await Promise.all([api("/api/board").catch(() => ({})), loadThreads()]);
+  const tasks = Object.values(board).flat().filter((t) => !t.parent_id);
+  const groups = () => [
+    ...availableCommands().map((c) => ({ g: "Commands", label: `/${c.name}${c.arg ? ` ${c.arg}` : ""}`, hint: c.hint, run: () => (c.arg ? prefill(`/${c.name} `) : c.run("")) })),
+    ...ths.map((t) => ({ g: "Chats", key: "chat:", label: t.title, hint: S.spaces.find((x) => x.id === t.space_id)?.name || "", run: () => go(`#chat/${t.id}`) })),
+    ...tasks.slice(0, 40).map((t) => ({ g: "Tasks", key: "task:", label: t.title, hint: `${cards.LIVE[t.status] || t.status} · #${short(t.id)}`, run: () => go(`#activity/${t.id}`) })),
+    ...S.spaces.map((sp) => ({ g: "Spaces", label: sp.name, hint: "switch space", run: () => switchSpace(sp.id) })),
+    ...visibleSections(S.user).map(([id, t]) => ({ g: "Settings", label: t, hint: "Settings", run: () => go(`#settings/${id}`) })),
+  ];
+  const all = groups();
+  const list = $("#pal-list");
+  const render = () => {
+    let q = input.value.trim().toLowerCase();
+    let pool = all;
+    const pre = ["chat:", "task:"].find((p) => q.startsWith(p));
+    if (pre) { pool = all.filter((x) => x.key === pre); q = q.slice(pre.length).trim(); }
+    const hits = pool.filter((x) => !q || x.label.toLowerCase().includes(q) || x.hint?.toLowerCase().includes(q)).slice(0, 40);
+    let lastG = "";
+    fill(list, ...hits.flatMap((x, i) => {
+      const out = [];
+      if (x.g !== lastG) { out.push(h("li", { class: "pgroup", role: "presentation" }, x.g)); lastG = x.g; }
+      out.push(h("li", { role: "option", id: `po-${i}`, class: "popt", "aria-selected": i === 0 ? "true" : "false",
+        onclick: () => { closePalette(false); x.run(); } }, h("span", {}, x.label), h("span", { class: "phint" }, x.hint || "")));
+      return out;
+    }));
+    if (!hits.length) fill(list, h("li", { class: "pempty", role: "presentation" }, "Nothing matches."));
+    input.setAttribute("aria-activedescendant", hits.length ? "po-0" : "");
+  };
+  input.oninput = render;
+  render();
 }
-
-function changesCard(t) {
-  const holder = h("div", {});
-  const err = h("p", { class: "error", role: "alert" });
-  const card = h("div", { class: "card" },
-    h("b", {}, `${t.files.length} file${t.files.length === 1 ? "" : "s"} changed in a sandbox copy`),
-    h("div", { class: "files" }, t.files.slice(0, 12).map((f) => h("code", {}, f))),
-    holder,
-    t.applied ? h("p", { class: "note" }, statusChip("Applied", "go"), "  written to your folder")
-      : h("div", { class: "actions" },
-        btn("Review changes", "quiet", async (e) => {
-          if (holder.firstChild) { holder.replaceChildren(); return; }
-          const d = await api(`/api/tasks/${t.id}`);
-          const run = [...d.runs].reverse().find((r) => r.diff);
-          holder.replaceChildren(diffView(run?.diff || ""));
-        }),
-        btn("Apply to folder", "on-ground", async (e) => {
-          e.currentTarget.disabled = true;
-          try { await api(`/api/tasks/${t.id}/apply`, {}); say("Applied to your folder"); chatSig = ""; refresh(); }
-          catch (x) { err.textContent = x.message; }
-        }),
-        btn("Discard", "quiet", async () => { await api(`/api/tasks/${t.id}/discard`, {}); say("Discarded"); })),
-    err);
-  return card;
+function closePalette(restore = true) {
+  if (!pal.open) return;
+  pal.close();
+  if (restore && palRestore?.isConnected) palRestore.focus();
 }
-
-function proposalBubble(p) {
-  const fb = h("input", { type: "text", placeholder: "Feedback (optional)", "aria-label": "Feedback" });
-  const decide = (approve) => async () => { await api(`/api/proposals/${p.id}`, { approve, note: fb.value }); say(approve ? "Accepted" : "Declined"); chatSig = ""; refresh(); };
-  return h("div", { class: "msg agent" }, h("div", { class: "avatar" }, markSvg()), h("div", { class: "body" },
-    h("div", { class: "head" }, h("span", { class: "who" }, "Tandem"), statusChip("Idea", "warn")),
-    h("div", { class: "text" }, `While things were quiet I thought of something: ${p.title}`),
-    h("div", { class: "card needs-me" }, h("p", { class: "note", style: "margin-top:0" }, p.spec), h("p", { class: "note" }, `Why: ${p.why}`),
-      h("div", { style: "margin-top:10px" }, fb),
-      h("div", { class: "actions" }, btn("Do it", "on-ground", decide(true)), btn("Not now", "quiet", decide(false))))));
-}
-
-const msg = $("#msg");
-function grow() { msg.style.height = "auto"; msg.style.height = `${Math.min(msg.scrollHeight, innerHeight * 0.4)}px`; }
-msg.addEventListener("input", grow);
-msg.addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("#composer").requestSubmit(); }
-});
-$("#composer").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const text = msg.value.trim();
-  if (!text) return;
-  const send = $("#send");
-  send.disabled = true;
-  try {
-    await api("/api/chat", { text, space: $("#space").value || null, scope: $("#scope").value || null, pin_local: $("#opt-private").checked,
-                             team: $("#opt-team").checked, review: $("#opt-review").checked });
-    msg.value = ""; grow();
-    await refreshChat(true);
-  } catch (x) { say(x.message); alert_(x.message); }
-  send.disabled = false; msg.focus();
-});
-function alert_(text) {
-  const box = $("#convo");
-  box.append(h("div", { class: "msg agent" }, h("div", { class: "avatar" }, markSvg()), h("div", { class: "body" },
-    h("div", { class: "text muted" }, `That didn't go through: ${text}`))));
-  box.scrollTop = box.scrollHeight;
-}
-
-// ---------- tasks (the board) ----------
-
-const LABEL = { queued: "Queued", running: "Working", waiting_approval: "Needs you", held_for_claude: "Held", done: "Done", failed: "Failed", cancelled: "Halted" };
-const open = new Set();
-let tasksSig = "", needsSig = "";
-
-async function loadTasks() { tasksSig = needsSig = ""; await Promise.all([renderTasks(), renderNeeds(), renderAudit()]); }
-
-async function renderNeeds() {
-  const [apps, props] = await Promise.all([api("/api/approvals"), api("/api/proposals")]);
-  const sig = JSON.stringify([apps.map((a) => a.id), props.map((p) => p.id)]);
-  if (sig === needsSig) return;
-  needsSig = sig;
-  const items = apps.map((a) => h("div", { class: "item" }, h("div", { class: "note" }, `for “${a.title}”`), approvalCard(a)));
-  for (const p of props) items.push(h("div", { class: "item" }, proposalBubble(p)));
-  if (!items.length) items.push(h("p", { class: "empty" }, "Nothing waiting. External actions (email, network writes, deleting outside the sandbox) appear here before they happen."));
-  $("#needs").replaceChildren(...items);
-}
-
-async function renderTasks() {
-  const board = await api("/api/board");
-  const order = ["waiting_approval", "running", "queued", "held_for_claude", "failed", "done", "cancelled"];
-  const all = order.flatMap((k) => board[k]).filter((t) => !t.parent_id);
-  const sig = JSON.stringify([all.map((t) => [t.id, t.status, t.updated_at]), [...open]]);
-  if (sig === tasksSig) return;
-  tasksSig = sig;
-  $("#task-count").textContent = all.length ? `${all.length}` : "";
-  if (!all.length) { $("#tasks").replaceChildren(h("p", { class: "empty" }, "No tasks yet. Ask for something in Chat.")); return; }
-  const rows = [];
-  for (const t of all) {
-    const tags = JSON.parse(t.tags || "[]");
-    rows.push(h("div", { class: "row", role: "button", tabindex: "0", "aria-expanded": open.has(t.id) ? "true" : "false",
-      onclick: () => toggle(t.id), onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(t.id); } } },
-      statusChip(LABEL[t.status], KIND[t.status]),
-      h("span", { class: "title" }, t.title, h("span", { class: "meta" }, [short(t.id), t.source, ...tags].join(" · "))),
-      h("span", { class: "when" }, ago(t.updated_at))));
-    if (open.has(t.id)) rows.push(await detail(t.id));
+$("#pal-input").addEventListener("keydown", (e) => {
+  const items = $$("#pal-list [role=option]");
+  let i = items.findIndex((x) => x.getAttribute("aria-selected") === "true");
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault();
+    if (!items.length) return;
+    i = e.key === "ArrowDown" ? (i + 1) % items.length : (i - 1 + items.length) % items.length;
+    items.forEach((x, j) => x.setAttribute("aria-selected", String(j === i)));
+    items[i].scrollIntoView({ block: "nearest" });
+    $("#pal-input").setAttribute("aria-activedescendant", items[i].id);
   }
-  $("#tasks").replaceChildren(...rows);
-}
-function toggle(id) { open.has(id) ? open.delete(id) : open.add(id); tasksSig = ""; renderTasks(); }
+  if (e.key === "Enter" && i >= 0) { e.preventDefault(); items[i].click(); }
+});
+pal.addEventListener("cancel", (e) => { e.preventDefault(); closePalette(); });
+pal.addEventListener("click", (e) => { if (e.target === pal) closePalette(); });
+pal.addEventListener("keydown", (e) => trap(pal, e));
 
-async function detail(id) {
-  const d = await api(`/api/tasks/${id}`);
-  const t = d.task;
-  const ladder = h("ol", { class: "ladder" }, d.runs.map((r) => h("li", {},
-    h("span", { class: `rung ${r.provider === "claude" ? "claude" : ""}`, title: `rung ${r.attempt}` }, String(r.attempt)),
-    h("span", {}, h("span", { class: "who" }, `${r.role} · ${r.provider}:${r.model}`),
-      r.fail_signal ? h("span", { class: "sig" }, `  ${r.fail_signal.replaceAll("_", " ")}`) : null),
-    h("span", { class: "fit" }, `${r.steps} steps · $${r.cost_usd.toFixed(4)}`),
-    h("span", { class: "why" }, `Why: ${r.route_reason}${r.fail_detail ? ` · ${r.fail_detail.slice(0, 240)}` : ""}${r.tainted ? " · read untrusted content" : ""}`))));
-  const withDiff = [...d.runs].reverse().find((r) => r.has_sandbox && r.diff);
-  return h("div", { class: "detail" },
-    h("p", { class: "note", style: "margin:12px 0" }, t.spec.slice(0, 600)), ladder,
-    d.children.length ? h("div", { class: "board", style: "margin-top:14px" }, d.children.map((c, i) =>
-      h("div", { class: "row", style: "grid-template-columns:28px 1fr auto;min-height:44px" },
-        h("span", { class: "fit" }, String(i + 1)), h("span", {}, c.title), statusChip(LABEL[c.status], KIND[c.status])))) : null,
-    t.result ? (() => { const r = md(t.result); r.classList.add("result"); return r; })() : null,
-    d.can_allow_claude ? h("div", { class: "actions" }, allowClaudeBtn(id)) : null,
-    withDiff ? diffView(withDiff.diff) : null,
-    withDiff && t.status === "done" ? h("div", { class: "actions" },
-      btn("Apply to folder", "on-ground", async (e) => { e.currentTarget.disabled = true; await api(`/api/tasks/${id}/apply`, {}).catch((x) => say(x.message)); say("Applied"); }),
-      btn("Discard", "quiet", async () => { await api(`/api/tasks/${id}/discard`, {}); say("Discarded"); })) : null);
-}
+// ---------- keyboard ----------
 
-async function renderAudit() {
-  const a = await api("/api/audit?n=40");
-  $("#audit").replaceChildren(...a.entries.map((e) => h("div", {},
-    h("span", {}, new Date(e.ts).toLocaleTimeString()), h("span", {}, e.actor), h("span", {}, e.event), h("span", { title: e.data }, e.data))));
-}
-$("#verify").addEventListener("click", async () => {
-  const a = await api("/api/audit?n=1&verify=true");
-  $("#verify-result").textContent = a.verified ? "chain intact" : `broken at entry ${a.broken_at}`;
+addEventListener("keydown", (e) => {
+  const mod = e.ctrlKey || e.metaKey;
+  const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName) || document.activeElement?.isContentEditable;
+  if (mod && e.shiftKey && (e.code === "Period" || e.key === ">" || e.key === ".")) { e.preventDefault(); stopAll(); return; }
+  if (mod && !e.shiftKey && e.key.toLowerCase() === "k") { e.preventDefault(); pal.open ? closePalette() : openPalette(); return; }
+  if (mod && e.shiftKey && e.key.toLowerCase() === "o") { e.preventDefault(); closeSheet(); newChat(); return; }
+  if (mod && !e.shiftKey && e.key === ",") { e.preventDefault(); go("#settings"); return; }
+  if (mod && !e.shiftKey && /^[1-9]$/.test(e.key)) {
+    const sp = S.spaces[Number(e.key) - 1];
+    if (sp) { e.preventDefault(); switchSpace(sp.id); }
+    return;
+  }
+  if (e.key === "Escape" && closePopover(true)) { e.preventDefault(); return; }
+  if (e.key === "/" && !typing && !mod && !sheetOpen() && !pal.open) { e.preventDefault(); msg.focus(); }
 });
 
-// ---------- models ----------
+// ---------- live updates: Server-Sent Events, polling as the fallback ----------
 
-const FIT = { fast: "Fast: all on GPU", moe: "Good: experts in RAM", offload: "Slow: split GPU/CPU", cpu: "CPU only", too_big: "Too big", unknown: "" };
+let pending = null;
+function soon() { clearTimeout(pending); pending = setTimeout(() => refresh(), 120); }
 
-async function loadModels() {
-  const box = $("#models");
-  box.replaceChildren(h("p", { class: "note" }, "Reading your machine…"));
-  const d = await api("/api/models");
-  const L = d.local, rec = d.recommendations, p = d.probe;
-  const err = h("p", { class: "error", role: "alert" }), out = h("p", { class: "note" });
-  const lead = h("div", { class: "lead" },
-    h("div", {}, h("h2", {}, L.model || "No model"),
-      h("p", { class: "note" }, `${L.managed ? "Tandem's llama.cpp" : L.provider} · ${L.base_url}` +
-        (p && !p.error ? ` · last test ${p.tok_s} tok/s, ${p.ok ? "ready" : p.chat_only ? "chat only" : "partly ready"}` : "")),
-      h("p", { class: "note" }, statusChip(d.running ? "Running" : "Stopped", d.running ? "go" : "warn")),
-      h("p", { class: "note", id: "hw-use" }, usage(d.hardware))),
-    L.managed ? h("div", { class: "actions" },
-      d.running ? btn("Stop", "quiet", async () => { await api("/api/models/stop", {}); loadModels(); })
-        : btn("Start", "on-ground", async (e) => {
-          e.currentTarget.disabled = true; out.textContent = "Starting…";
-          try { await waitJob(await api("/api/models/start", {}), (j) => { out.textContent = j.message || "Starting…"; }); loadModels(); }
-          catch (x) { err.textContent = x.message; }
-        }, "play")) : null);
-  const rows = rec.chat.filter((m) => m.repo);
-  const list = h("div", { class: "board models" }, rows.map((m) => {
-    const here = (d.llama.models || []).some((f) => f.file === m.file);
-    const current = L.managed && L.gguf === m.name;
-    return h("div", { class: `row ${m.fit}`, style: "grid-template-columns:1fr auto auto auto" },
-      h("span", {}, h("span", { class: "name" }, m.name), m.name === rec.pick ? h("span", { class: "tag" }, "Recommended") : null,
-        here ? h("span", { class: "tag inst" }, "Downloaded") : null,
-        h("span", { class: "why" }, [m.params, m.quant, m.note].filter(Boolean).join(" · "))),
-      h("span", { class: "fit size" }, `${m.size_gb} GB`),
-      h("span", { class: `fit ${m.fit}` }, FIT[m.fit]),
-      current ? statusChip("In use", "go") : m.fit === "too_big" ? h("span", {}) :
-        btn(here ? "Use" : `Get and use`, m.name === rec.pick ? "on-ground" : "quiet", (e) => useModel(m, e.currentTarget, out, err), here ? null : "down"));
-  }));
-  box.replaceChildren(lead, out, err,
-    h("h2", {}, "Quantized models for this machine"),
-    h("p", { class: "note", style: "margin-bottom:14px" }, `Sized against ${rec.budget.where}. Mixture-of-experts models keep their experts in system RAM and still run quickly. Switching downloads the file (verified), restarts llama.cpp and tests the model before Tandem uses it.`),
-    list);
+function connectEvents() {
+  if (!("EventSource" in window)) return;
+  const es = new EventSource("/api/events");
+  es.addEventListener("change", () => { S.stocksCache = null; soon(); });
+  es.onopen = () => { S.sse = true; };
+  es.onerror = () => { S.sse = false; };
 }
 
-function usage(hw) {
-  if (!hw) return "";
-  const m = hw.memory, parts = (hw.gpus || []).map((g) => g.used_gb != null
-    ? `${g.name.replace(/\s*\[.*\]/, "")}: ${g.used_gb} of ${g.vram_gb} GB video memory in use` : `${g.name}: ${g.vram_gb} GB`);
-  if (m.total_gb) parts.push(`RAM: ${(m.total_gb - m.available_gb).toFixed(1)} of ${m.total_gb} GB in use`);
-  return parts.join(" · ");
-}
+let lastPoll = 0;
+setInterval(() => {
+  if (document.hidden) return;
+  const every = S.sse ? 15000 : 1500;
+  if (Date.now() - lastPoll >= every) { lastPoll = Date.now(); refresh(); }
+}, 500);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+addEventListener("scroll", () => document.body.classList.toggle("scrolled", scrollY > 4), { passive: true });
 
-async function useModel(m, b, out, err) {
-  b.disabled = true; err.textContent = "";
-  try {
-    const job = await api("/api/models/use", { name: m.name });
-    await waitJob(job, (j) => {
-      out.textContent = j.total ? `${j.message || "Downloading"} · ${Math.round(j.done / j.total * 100)}% of ${(j.total / 1e9).toFixed(1)} GB` : (j.message || "Working…");
-    });
-    say(`${m.name} is now in use`); loadModels(); refresh();
-  } catch (x) { err.textContent = x.message; b.disabled = false; out.textContent = ""; }
-}
+// ---------- start ----------
 
-// ---------- memory ----------
-
-async function loadMemory(q = "") {
-  const box = $("#memory");
-  const input = h("input", { type: "text", value: q, placeholder: "Search memory…", "aria-label": "Search memory" });
-  const go = () => loadMemory(input.value);
-  input.addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
-  const teach = h("input", { type: "text", placeholder: "e.g. Always run the tests before finishing", "aria-label": "Standing instruction" });
-  const priv = h("input", { type: "checkbox", id: "mem-priv" });
-  const items = await api(`/api/memory?q=${encodeURIComponent(q)}`);
-  box.replaceChildren(
-    h("div", { class: "searchbar" }, input, btn("Search", "quiet", go)),
-    h("div", { class: "card", style: "max-width:760px;margin:0 0 28px" },
-      h("b", {}, "Teach a standing instruction"),
-      h("p", { class: "note" }, "Agents follow these on every task. Only you can add them; nothing an agent reads can become one."),
-      h("div", { class: "searchbar", style: "margin:12px 0 0" }, teach,
-        btn("Save", "on-ground", async () => {
-          if (!teach.value.trim()) return;
-          await api("/api/memory", { content: teach.value, procedural: true, private: priv.checked }); say("Saved"); loadMemory(q);
-        })),
-      h("label", { class: "toggles", style: "margin-top:8px" }, priv, " Private (never sent to Claude)")),
-    h("h2", {}, q ? `Results for “${q}”` : "Recent memories"),
-    items.length ? h("div", {}, items.map((m) => h("div", { class: "mem" },
-      h("div", { class: "chips" }, statusChip(m.kind), m.untrusted ? statusChip("From untrusted content", "warn") : null,
-        m.private ? statusChip("Private", "run") : null),
-      h("p", {}, m.content),
-      h("div", { class: "src" }, `from ${m.source_type}: ${m.source_ref.slice(0, 80)} · ${ago(m.created_at)}`))))
-      : h("p", { class: "empty" }, "Nothing remembered yet. Finished tasks leave a short note here."));
-}
-
-// ---------- spaces and agents ----------
-
-const PRESETS = [
-  ["School", "school_brief", "Classroom, Gmail and Calendar deadlines every weekday morning"],
-  ["Dev", "dev_watcher", "Failing CI and pull requests waiting for you"],
-  ["Life", "life_brief", "A short brief of today's calendar, email and issues"],
-  ["Stocks", "stocks_screener", "A note on the paper desk's setups after the close"],
-];
-
-async function loadSpaces() {
-  const box = $("#spaces");
-  const d = await api("/api/spaces");
-  const err = h("p", { class: "error", role: "alert" });
-  const act = (fn) => async (e) => {
-    const b = e.currentTarget; b.disabled = true; err.textContent = "";
-    try { await fn(); await loadSpaces(); } catch (x) { err.textContent = x.message; b.disabled = false; }
-  };
-  const have = new Set(d.spaces.map((s) => s.name.toLowerCase()));
-  const name = h("input", { type: "text", placeholder: "New space, e.g. Side project", "aria-label": "Space name", style: "max-width:280px" });
-  const presets = PRESETS.filter(([n]) => !have.has(n.toLowerCase()));
-
-  box.replaceChildren(
-    h("p", { class: "note", style: "margin:0 0 18px" }, "A space keeps its own agents, memory, accounts and alert rules. Agents run on the local model with only the tools you give them; anything that sends or changes something still asks you first."),
-    presets.length ? h("div", { class: "choice", style: "margin-bottom:18px" }, presets.map(([n, tpl, why]) =>
-      h("button", { type: "button", class: "preset", onclick: act(async () => {
-        const { id } = await api("/api/spaces", { name: n });
-        await api(`/api/spaces/${id}/agents`, { template: tpl });
-        say(`${n} space created`);
-      }) }, h("b", {}, `Add ${n}`), h("span", {}, why)))) : null,
-    h("div", { class: "searchbar" }, name, btn("Create space", "quiet", act(async () => {
-      if (!name.value.trim()) throw new Error("name the space first");
-      await api("/api/spaces", { name: name.value });
-    }))),
-    err,
-    ...(d.spaces.length ? d.spaces.map((s) => spaceCard(s, d, act)) : [h("p", { class: "empty" }, "No spaces yet. Add one above.")]));
-}
-
-function spaceCard(s, d, act) {
-  const tpl = h("select", { class: "plainselect", "aria-label": `Agent template for ${s.name}` },
-    h("option", { value: "" }, "From scratch…"),
-    Object.entries(d.templates).map(([k, t]) => h("option", { value: k }, t.name)));
-  const nm = h("input", { type: "text", placeholder: "Agent name", "aria-label": "Agent name" });
-  const ins = h("textarea", { rows: "3", placeholder: "What should this agent do? Be specific.", "aria-label": "Agent instructions" });
-  const sched = h("input", { type: "text", placeholder: "Cron, e.g. 0 7 * * * (optional)", "aria-label": "Agent schedule", class: "mono" });
-  const custom = h("div", { class: "fields", style: "margin-top:12px" }, nm, sched, ins);
-  tpl.addEventListener("change", () => { custom.hidden = !!tpl.value; });
-  const teach = h("input", { type: "text", placeholder: `A standing instruction for ${s.name} agents`, "aria-label": "Space instruction" });
-  const counts = Object.entries(s.counts || {}).map(([k, v]) => `${v} ${LABEL[k]?.toLowerCase() || k}`).join(" · ");
-  const accounts = h("div", { class: "chips" }, d.accounts.map((a) => {
-    const on = s.accounts.includes(a);
-    return h("button", { type: "button", class: `chip ${on ? "on" : ""}`, "aria-pressed": on ? "true" : "false",
-      onclick: act(() => api(`/api/spaces/${s.id}`, { accounts: on ? s.accounts.filter((x) => x !== a) : [...s.accounts, a] })) }, a);
-  }));
-  const alerts = h("div", { class: "chips" }, d.events.map((ev) => {
-    const on = s.alert_events.includes(ev);
-    return h("button", { type: "button", class: `chip ${on ? "on" : ""}`, "aria-pressed": on ? "true" : "false",
-      onclick: act(() => api(`/api/spaces/${s.id}`, { alert_events: on ? s.alert_events.filter((x) => x !== ev) : [...s.alert_events, ev] })) }, ev);
-  }));
-  return h("section", { class: "space card" },
-    h("div", { class: "space-head" },
-      h("div", {}, h("h2", {}, s.name), h("p", { class: "note" }, [s.description, s.scope_dir ? `Folder: ${s.scope_dir}` : null, counts].filter(Boolean).join(" · ") || "No tasks yet.")),
-      btn("Archive", "quiet", act(async () => { if (confirm(`Archive ${s.name}? Its agents stop; tasks and memory are kept.`)) await api(`/api/spaces/${s.id}/archive`, {}); }))),
-    h("div", { class: "space-meta" },
-      h("div", {}, h("span", { class: "label" }, "Accounts"), accounts),
-      h("div", {}, h("span", { class: "label" }, s.alert_events.length ? "Alerts (this space)" : "Alerts (using the global rules)"), alerts)),
-    h("h3", {}, "Agents"),
-    s.agents.length ? h("div", { class: "board agents" }, s.agents.map((a) => h("div", { class: "row" },
-      h("span", {}, h("span", { class: "name" }, a.name), h("span", { class: "why" }, a.instructions.slice(0, 140) + (a.instructions.length > 140 ? "…" : ""))),
-      h("span", { class: "fit mono" }, a.schedule || "manual"),
-      h("span", {}, a.pin_local ? statusChip("Private", "run") : null, " ", statusChip(a.enabled ? "On" : "Off", a.enabled ? "go" : "")),
-      h("span", { class: "act" },
-        btn("Run now", "quiet", act(async () => { await api(`/api/agents/${a.id}/run`, {}); say(`${a.name} queued`); })),
-        btn(a.enabled ? "Pause" : "Resume", "quiet", act(() => api(`/api/agents/${a.id}`, { enabled: !a.enabled }))),
-        btn("Remove", "quiet", act(async () => { if (confirm(`Remove ${a.name}?`)) await api(`/api/agents/${a.id}/delete`, {}); }))))))
-      : h("p", { class: "empty" }, "No agents in this space yet."),
-    h("details", { class: "addagent" }, h("summary", {}, "Add an agent"),
-      h("div", { style: "margin:12px 0 0;max-width:360px" }, tpl), custom,
-      h("div", { class: "actions", style: "margin-top:12px" },
-        btn("Add agent", "on-ground", act(() => api(`/api/spaces/${s.id}/agents`, tpl.value ? { template: tpl.value }
-          : { name: nm.value, instructions: ins.value, schedule: sched.value, tools: null }))))),
-    h("details", { class: "addagent" }, h("summary", {}, "Teach this space"),
-      h("div", { class: "searchbar", style: "margin:12px 0 0" }, teach,
-        btn("Save", "quiet", act(async () => {
-          if (!teach.value.trim()) return;
-          await api("/api/memory", { content: teach.value, procedural: true, space: s.id }); say("Saved");
-        })))),
-    s.recent.length ? h("div", { class: "auditlog", style: "margin-top:14px" }, s.recent.map((t) => h("div", {},
-      h("span", {}, ago(t.updated_at)), h("span", {}, LABEL[t.status] || t.status), h("span", {}, short(t.id)), h("span", { title: t.title }, t.title)))) : null);
-}
-
-// ---------- account (public mode): password, two-factor, your own model, users ----------
-
-async function loadAccount() {
-  const box = $("#account");
-  const d = await api("/api/account");
-  const err = h("p", { class: "error", role: "alert" }), out = h("p", { class: "note" });
-  const act = (fn, done) => async (e) => {
-    const b = e.currentTarget; b.disabled = true; err.textContent = ""; out.textContent = "";
-    try { await fn(); if (done) say(done); await loadAccount(); } catch (x) { err.textContent = x.message; b.disabled = false; }
-  };
-  const field = (label, input) => h("div", { class: "field" }, h("label", {}, label), input);
-  const pw = (id, ac, ph) => h("input", { type: "password", id, autocomplete: ac, placeholder: ph || "" });
-
-  // password
-  const oldPw = pw("pw-old", "current-password"), newPw = pw("pw-new", "new-password", "at least 10 characters");
-  const pwCard = h("section", { class: "card wide" }, h("h2", {}, "Password"),
-    h("div", { class: "fields" }, field("Current password", oldPw), field("New password", newPw)),
-    h("div", { class: "actions" }, btn("Change password", "quiet", act(async () => {
-      const r = await api("/api/account/password", { old: oldPw.value, new: newPw.value });
-      document.querySelector('meta[name="tandem-token"]').content = r.csrf;
-    }, "Password changed; other devices are signed out"))));
-
-  // two-factor
-  const tfa = h("section", { class: "card wide" }, h("h2", {}, "Two-factor sign-in"));
-  if (d.two_factor) {
-    const p = pw("tfa-pw", "current-password", "your password");
-    tfa.append(h("p", { class: "note" }, statusChip("On", "go"), "  Signing in asks for a code from your authenticator app."),
-      h("div", { class: "searchbar", style: "margin-top:12px" }, p,
-        btn("Turn off", "quiet", act(() => api("/api/account/2fa/off", { password: p.value }), "Two-factor sign-in is off"))));
-  } else {
-    const setup = h("div", {});
-    tfa.append(h("p", { class: "note" }, "Off. Add a code from an authenticator app (Google Authenticator, 1Password, Aegis…) to every sign-in."),
-      h("div", { class: "actions" }, btn("Set up", "quiet", async (e) => {
-        e.currentTarget.disabled = true;
-        try {
-          const s = await api("/api/account/2fa/begin", {});
-          const code = h("input", { type: "text", inputmode: "numeric", autocomplete: "one-time-code", maxlength: "6", placeholder: "6-digit code", "aria-label": "Code from the app", style: "max-width:180px" });
-          setup.replaceChildren(
-            h("p", { class: "note" }, "In your authenticator app, add an account with this setup key (or open the link on your phone):"),
-            h("p", { class: "codeline mono", style: "letter-spacing:0.08em" }, s.secret.match(/.{1,4}/g).join(" ")),
-            h("p", { class: "note" }, h("a", { href: s.uri }, "Open in authenticator app")),
-            h("div", { class: "searchbar", style: "margin-top:12px" }, code,
-              btn("Confirm", "on-ground", act(() => api("/api/account/2fa/confirm", { code: code.value }), "Two-factor sign-in is on"))));
-          code.focus();
-        } catch (x) { err.textContent = x.message; }
-      })), setup);
+async function start() {
+  wireSheet();
+  let who = null;  // retry a hiccup; if it never answers, show the non-admin app rather than guess admin
+  for (let i = 0; i < 4 && !who; i++) {
+    who = await api("/api/auth/me").catch(() => null);
+    if (!who && i < 3) await new Promise((r) => setTimeout(r, 300 * (i + 1)));  // a restart takes a moment
   }
-
-  // your own model account
-  const m = d.model || {};
-  const prov = h("select", { class: "plainselect", "aria-label": "Provider" },
-    h("option", { value: "anthropic", selected: m.provider !== "openai" }, "Claude (Anthropic API key)"),
-    h("option", { value: "openai", selected: m.provider === "openai" }, "OpenAI-compatible (OpenAI, Codex models, OpenRouter…)"));
-  const model = h("input", { type: "text", value: m.model || "", placeholder: "e.g. claude-sonnet-5-5", list: "claude-models", class: "mono" });
-  const list = h("datalist", { id: "claude-models" }, Object.keys(d.claude_prices).map((n) => h("option", { value: n })));
-  const base = h("input", { type: "url", value: m.base_url || "https://api.openai.com/v1", class: "mono" });
-  const key = pw("model-key", "off", m.key_hint ? `kept (${m.key_hint})` : "paste your API key");
-  const pin = h("input", { type: "number", min: "0", step: "0.01", value: m.in_per_mtok ?? "" });
-  const pout = h("input", { type: "number", min: "0", step: "0.01", value: m.out_per_mtok ?? "" });
-  const cap = h("input", { type: "number", min: "0", step: "0.5", value: m.daily_usd ?? 1 });
-  const baseField = field("API address", base);
-  const sync = () => {
-    baseField.hidden = prov.value !== "openai";
-    model.placeholder = prov.value === "openai" ? "e.g. gpt-5.1-codex" : "e.g. claude-sonnet-5-5";
-    const p = prov.value === "anthropic" && d.claude_prices[model.value];
-    if (p) { pin.value = p.in_per_mtok; pout.value = p.out_per_mtok; }
-  };
-  prov.addEventListener("change", sync); model.addEventListener("change", sync); sync();
-  const modelCard = h("section", { class: "card wide" }, h("h2", {}, "Your model account"),
-    h("p", { class: "note" }, d.admin
-      ? "Your tasks use this machine's Claude (Settings). Other people add their own account here."
-      : "When the local model can't finish one of your tasks, Tandem asks you, then uses this account. Your key is encrypted on this machine and never shown again. Spending stops at your daily cap."),
-    d.model ? h("p", { class: "note" }, statusChip("Saved", "go"), `  ${m.model} · $${d.spent_today.toFixed(4)} of $${m.daily_usd.toFixed(2)} today`) : null,
-    h("div", { class: "fields", style: "margin-top:14px" }, field("Provider", prov), field("Model", model), baseField, field("API key", key),
-      field("Input price (USD per million tokens)", pin), field("Output price (USD per million tokens)", pout), field("Daily cap (USD)", cap)), list,
-    h("div", { class: "actions" },
-      btn(d.model ? "Save changes" : "Save", "on-ground", act(() => api("/api/account/model", {
-        provider: prov.value, model: model.value.trim(), api_key: key.value, base_url: prov.value === "openai" ? base.value.trim() : "",
-        in_per_mtok: Number(pin.value), out_per_mtok: Number(pout.value), daily_usd: Number(cap.value) }), "Model account saved")),
-      d.model ? btn("Test", "quiet", async (e) => {
-        const b = e.currentTarget; b.disabled = true; out.textContent = "Checking…"; err.textContent = "";
-        const r = await api("/api/account/model/verify", {}).catch((x) => ({ ok: false, error: x.message }));
-        out.textContent = r.ok ? `It works: ${m.model} is available on your account.` : ""; err.textContent = r.ok ? "" : r.error;
-        b.disabled = false;
-      }) : null,
-      d.model ? btn("Remove", "quiet", act(async () => { if (confirm("Remove your model account? The key is deleted.")) await api("/api/account/model/delete", {}); }, "Removed")) : null));
-
-  const adminNote = h("section", { class: "card wide" }, h("h2", {}, "Models"),
-    h("p", { class: "note" }, "As an admin, your tasks use this machine's local model and Claude (see Settings). Other people can add their own Claude or OpenAI-compatible account here, so their tasks never use yours."));
-  const signOut = btn("Sign out", "quiet", async () => { await api("/api/auth/logout", {}).catch(() => {}); location.href = "/login"; });
-  const parts = [h("div", { class: "actions", style: "margin:0 0 18px" }, h("span", { class: "note", style: "margin:0" }, `Signed in as ${d.name}${d.admin ? " (admin)" : ""}.`), signOut), out, err,
-    d.admin ? adminNote : modelCard, tfa, pwCard];
-  if (d.admin) parts.push(await usersCard(act));
-  box.replaceChildren(...parts);
+  who ||= { public: true, admin: false };
+  S.user = { ...S.user, public: who.public, admin: who.admin, name: who.user || "you" };
+  if (S.user.admin) S.settings = await api("/api/settings").catch(() => null);
+  const keepScope = store.get("scope");
+  if (keepScope && S.settings?.autonomy?.some((a) => a.path === keepScope)) S.opts.scope = keepScope;
+  await Promise.all([loadSpaces(), loadThreads(), loadPlaybooks()]);
+  // open the chat in the link, or the last one if it was recent, or a new chat
+  const m = location.hash.match(/^#chat\/(\w+)/);
+  const last = store.get("thread");
+  const recent = S.threads.find((t) => t.id === last && Date.now() - new Date(t.updated_at).getTime() < 2 * 3600e3);
+  if (m) await openThread(m[1]);
+  else if (!location.hash && recent) { history.replaceState(null, "", `#chat/${recent.id}`); await openThread(recent.id); }
+  else { await refresh(true); if (!S.thread) renderChat(true); }
+  if (/^#(settings|activity|tasks|spaces|stocks|models|memory|account|approvals|dashboard)/.test(location.hash)) route();
+  connectEvents();
+  if (!sheetOpen()) msg.focus();
 }
-
-async function usersCard(act) {
-  const users = await api("/api/users");
-  const name = h("input", { type: "text", placeholder: "username", autocomplete: "off", "aria-label": "New username" });
-  const pass = h("input", { type: "password", placeholder: "first password (10+ characters)", autocomplete: "new-password", "aria-label": "First password" });
-  const admin = h("input", { type: "checkbox", id: "new-admin" });
-  return h("section", { class: "card wide" }, h("h2", {}, "People"),
-    h("p", { class: "note" }, "Everyone gets their own tasks, spaces and memory. Only admins can use this machine's folders, accounts and Claude."),
-    h("div", { class: "board agents", style: "margin-top:12px" }, users.map((u) => h("div", { class: "row" },
-      h("span", {}, h("span", { class: "name" }, u.username), h("span", { class: "why" }, `since ${new Date(u.created_at).toLocaleDateString()}`)),
-      h("span", { class: "chips" }, u.is_admin ? statusChip("Admin", "run") : null, u.two_factor ? statusChip("2FA", "go") : null,
-        u.own_model ? statusChip("Own model", "") : null, u.disabled ? statusChip("Disabled", "stop") : null),
-      h("span", {}),
-      h("span", { class: "act" },
-        btn(u.disabled ? "Enable" : "Disable", "quiet", act(() => api(`/api/users/${encodeURIComponent(u.username)}/${u.disabled ? "enable" : "disable"}`, {}))),
-        btn("Reset password", "quiet", act(async () => {
-          const p = prompt(`New password for ${u.username} (10+ characters):`);
-          if (p) await api(`/api/users/${encodeURIComponent(u.username)}/password`, { password: p });
-        }, "Password reset; they are signed out")),
-        u.two_factor ? btn("Turn off 2FA", "quiet", act(() => api(`/api/users/${encodeURIComponent(u.username)}/2fa-off`, {}), "Two-factor sign-in turned off")) : null)))),
-    h("h3", {}, "Add someone"),
-    h("div", { class: "fields" }, name, pass),
-    h("label", { class: "toggles", style: "margin-top:10px" }, admin, " Admin (can run this machine's models, accounts and Claude)"),
-    h("div", { class: "actions" }, btn("Add", "on-ground", act(() => api("/api/users", { username: name.value.trim(), password: pass.value, admin: admin.checked }), "Added"))));
-}
-
-// ---------- stocks (paper trading only) ----------
-
-const money = (x) => `$${Number(x).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-const num = (x, d = 2) => (x == null ? "–" : Number(x).toFixed(d));
-const signed = (x, d = 2, unit = "") => (x == null ? "–" : `${x >= 0 ? "+" : ""}${num(x, d)}${unit}`);
-
-async function loadStocks() {
-  const box = $("#stocks");
-  const d = await api("/api/stocks");
-  const err = h("p", { class: "error", role: "alert" }), out = h("p", { class: "note" });
-  const act = (fn) => async (e) => {
-    const b = e.currentTarget; b.disabled = true; err.textContent = "";
-    try { await fn(); await loadStocks(); } catch (x) { err.textContent = x.message; b.disabled = false; }
-  };
-  const sym = h("input", { type: "text", placeholder: "Ticker, e.g. NVDA", "aria-label": "Ticker to watch", style: "max-width:200px", autocomplete: "off" });
-  const aSym = h("input", { type: "text", placeholder: "Ticker", "aria-label": "Alert ticker", style: "max-width:120px" });
-  const aOp = h("select", { class: "plainselect", "aria-label": "Alert direction" }, h("option", { value: "above" }, "above"), h("option", { value: "below" }, "below"));
-  const aPx = h("input", { type: "number", min: "0", step: "0.01", placeholder: "Price", "aria-label": "Alert price", style: "max-width:120px" });
-  const st = d.stats, r = d.regime;
-  const kind = { "risk on": "go", mixed: "warn", "risk off": "stop" }[r.label] || "";
-  const setupText = (row) => row.setups.length
-    ? row.setups.map((s) => h("span", { class: `tag ${s.trade ? "" : "inst"}`, title: s.trade ? "the paper desk trades this" : "watch only" }, s.label))
-    : h("span", { class: "why" }, row.ok ? "no setup" : row.why);
-  const rows = d.rows.length ? d.rows : d.watchlist.map((s) => ({ symbol: s, setups: [], ok: false, why: "no prices yet: Run now" }));
-
-  box.replaceChildren(
-    h("div", { class: "lead" },
-      h("div", {}, h("h2", {}, "Stock desk"),
-        h("p", { class: "note" }, statusChip(d.enabled ? "Running" : "Off", d.enabled ? "go" : "warn"), "  ",
-          d.enabled ? `Runs after the US close each weekday${d.last_day ? `; last bar ${d.last_day}` : ""}. Price alerts and news every ${d.rules.alerts_every_min} min while the market is open.`
-            : "Turn it on to run the screener and paper trades after each US close.")),
-      h("div", { class: "actions", style: "margin-top:0" },
-        btn(d.enabled ? "Turn off" : "Turn on", d.enabled ? "quiet" : "on-ground", act(() => api("/api/stocks/enable", { enabled: !d.enabled }))),
-        btn("Run now", "quiet", act(async () => {
-          out.textContent = "Fetching delayed prices…";
-          const res = await api("/api/stocks/run", {});
-          out.textContent = res.ok ? (res.new_day ? `Processed ${res.day}.` : `Already up to date with ${res.day}.`) : res.why;
-          if (res.errors && Object.keys(res.errors).length) err.textContent = Object.entries(res.errors).map(([k, v]) => `${k}: ${v}`).join(" · ");
-        })))),
-    out, err,
-    h("dl", { class: "check" },
-      h("div", {}, h("dt", {}, "Paper equity"), h("dd", {}, money(st.equity))),
-      h("div", {}, h("dt", {}, "Since start"), h("dd", {}, signed(st.return_pct, 2, "%"))),
-      h("div", {}, h("dt", {}, "Closed trades"), h("dd", {}, String(st.closed))),
-      h("div", {}, h("dt", {}, "Win rate · avg R"), h("dd", {}, st.closed ? `${num(st.win_rate, 0)}% · ${num(st.avg_r)}R` : "–")),
-      h("div", {}, h("dt", {}, "Market"), h("dd", {}, statusChip(r.label, kind)))),
-    h("p", { class: "note" }, `${d.rules.benchmark}: ${r.why}. Risk per trade ${d.rules.risk_pct}% of equity at full size, stop at the day's low or ${d.rules.stop_pct}%, a third sold at ${d.rules.partial_r}R, the rest when it closes below the 10 EMA.`),
-    rulesCard(d, loadStocks, err),
-
-    h("h2", {}, "Watchlist"),
-    h("div", { class: "searchbar" }, sym, btn("Watch", "on-ground", act(() => api("/api/stocks/watchlist", { symbol: sym.value })))),
-    rows.length ? h("div", { class: "board stocks" },
-      h("div", { class: "row head" }, h("span", {}, "Ticker"), h("span", {}, "Close"), h("span", { class: "opt" }, "RS"), h("span", { class: "opt" }, "ADR"),
-        h("span", { class: "opt" }, "vs 50 SMA"), h("span", {}, "Setups"), h("span", {})),
-      rows.map((row) => h("div", { class: "row" },
-        h("span", { class: "name" }, row.symbol, row.trend ? h("span", { class: "why" }, "uptrend") : null),
-        h("span", { class: "fit" }, num(row.close)), h("span", { class: "fit opt" }, row.rs_rank ?? "–"),
-        h("span", { class: "fit opt" }, row.adr == null ? "–" : `${num(row.adr, 1)}%`),
-        h("span", { class: "fit opt" }, signed(row.ext50, 0, "%")),
-        h("span", { class: "setups" }, setupText(row)),
-        btn("Remove", "quiet", act(() => api("/api/stocks/watchlist", { symbol: row.symbol, remove: true }))))))
-      : h("p", { class: "empty" }, "Nothing watched yet. Add a few strong stocks to start."),
-
-    h("h2", {}, "Paper positions"),
-    d.positions.length ? h("div", { class: "board stocks pos" }, d.positions.map((p) => h("div", { class: "row" },
-      h("span", { class: "name" }, p.symbol, p.side === "short" ? h("span", { class: "tag" }, "Short") : null, h("span", { class: "why" }, p.setup)),
-      h("span", { class: "fit" }, `${p.qty} @ ${num(p.entry)}`), h("span", { class: "fit" }, `stop ${num(p.stop)}`),
-      h("span", { class: "fit" }, `now ${num(p.last)}`), h("span", { class: "fit" }, signed(p.r_now, 1, "R")),
-      h("span", { class: "fit" }, p.partial_taken ? "third taken, trailing" : ""))))
-      : h("p", { class: "empty" }, "No open paper positions."),
-
-    h("h2", {}, "Price alerts"),
-    h("div", { class: "searchbar" }, aSym, aOp, aPx,
-      btn("Add alert", "quiet", act(() => api("/api/stocks/alerts", { symbol: aSym.value, op: aOp.value, price: Number(aPx.value) })))),
-    d.alerts.length ? h("div", { class: "board stocks pos" }, d.alerts.map((a) => h("div", { class: "row" },
-      h("span", { class: "name" }, a.symbol), h("span", { class: "fit" }, `${a.op} ${num(a.price)}`),
-      h("span", {}, statusChip(a.status === "fired" ? `Fired at ${num(a.fired_price)}` : "Active", a.status === "fired" ? "go" : "")),
-      h("span", {}), h("span", {}),
-      a.status === "active" ? btn("Delete", "quiet", act(() => api(`/api/stocks/alerts/${a.id}/delete`, {}))) : h("span", {}))))
-      : h("p", { class: "empty" }, "No alerts. You get a DM when a price crosses the level you set."),
-
-    h("h2", {}, "Recent paper trades"),
-    d.trades.length ? h("div", { class: "auditlog" }, d.trades.map((t) => h("div", {},
-      h("span", {}, t.day), h("span", {}, `${t.side} ${t.qty} ${t.symbol}`),
-      h("span", {}, `${num(t.price)}${t.r_multiple != null ? ` · ${signed(t.r_multiple, 1, "R")}` : ""}`),
-      h("span", { title: t.reason }, t.reason)))) : h("p", { class: "empty" }, "No trades yet."),
-
-    h("p", { class: "note", style: "margin-top:28px" }, "Paper trading only: no brokerage, no real money, free delayed prices that can be wrong or late. ",
-      "The rules are a fixed reading of third-party summaries of Martin Luk's and Ariel Hernandez's discretionary momentum styles. They only flag candidates; neither trader made or checked them. Not investment advice."),
-    h("div", { class: "actions" }, btn("Reset paper account", "quiet", act(async () => {
-      if (confirm("Reset the paper account? Positions and trade history are cleared.")) await api("/api/stocks/reset", {});
-    }))));
-}
-
-// ---------- settings forms: alerts and connected accounts (names in the config, secrets in the vault) ----------
-
-function secretField(label, envName, env, onSaved) {
-  // the env var name is config; the value goes to Tandem's encrypted store and is never shown again
-  const st = env[envName] || { set: false, stored: false };
-  const input = h("input", { type: "password", autocomplete: "off", placeholder: st.set ? "saved; paste to replace" : "paste it here",
-    "aria-label": `${label} (${envName})` });
-  const wrap = h("div", { class: "field" },
-    h("label", {}, label, " ", statusChip(st.set ? (st.stored ? "Saved" : "From environment") : "Not set", st.set ? "go" : "warn")),
-    h("div", { class: "searchbar", style: "margin:0" }, input,
-      btn("Save", "quiet", async (e) => {
-        if (!envName) return;
-        const b = e.currentTarget; b.disabled = true;
-        try { await api("/api/settings/secrets", { name: envName, value: input.value }); input.value = ""; onSaved("Saved (encrypted)"); }
-        catch (x) { onSaved(null, x.message); }
-        b.disabled = false;
-      })),
-    h("span", { class: "why mono" }, `kept as ${envName || "(name not set)"}`));
-  return wrap;
-}
-
-const ACCESS = { L0: "Read only", L1: "Read and write" };
-
-function foldersCard(s, done) {
-  const set = async (body) => { try { await api("/api/settings/folders", body); done(body.remove ? "Folder no longer shared" : "Folder access saved"); } catch (x) { done(null, x.message); } };
-  const level = (a) => {
-    const sel = h("select", { class: "plainselect", "aria-label": `Access to ${a.path}` },
-      Object.entries(ACCESS).map(([v, t]) => h("option", { value: v, selected: a.level === v }, t)));
-    sel.addEventListener("change", () => set({ path: a.path, level: sel.value }));
-    return sel;
-  };
-  const path = h("input", { type: "text", class: "mono", placeholder: "/home/you/projects/app", "aria-label": "Folder to share" });
-  const rows = s.autonomy.map((a) => h("div", { class: "row", style: "grid-template-columns:1fr auto auto" },
-    h("span", { class: "name mono" }, a.path), level(a), btn("Stop sharing", "quiet", () => set({ path: a.path, remove: true }))));
-  const add = h("select", { class: "plainselect", "aria-label": "Access for the new folder" },
-    Object.entries(ACCESS).map(([v, t]) => h("option", { value: v }, t)));
-  return h("section", { class: "card wide", id: "folders-card", style: "margin-top:28px" }, h("h2", {}, "Folders"),
-    h("p", { class: "note" }, "Tandem's agents can only see folders you share here. They always work on a copy; with read and write, you review the changes and apply them yourself."),
-    rows.length ? h("div", { class: "board" }, rows) : h("p", { class: "note" }, "No folders shared yet."),
-    h("div", { class: "actions" }, path, add, btn("Share folder", "on-ground", () => path.value.trim() && set({ path: path.value.trim(), level: add.value }))));
-}
-
-function alertsCard(s, done) {
-  const n = s.notify;
-  const t = (v, ph) => h("input", { type: "text", value: v ?? "", placeholder: ph || "", class: "mono" });
-  const dUser = t(n.discord_user_id, "your Discord user id"), tChat = t(n.telegram_chat_id, "your Telegram chat id");
-  const server = t(n.ntfy_server, "https://ntfy.sh");
-  const events = ["failed", "held", "claude", "approval", "watchdog", "notify"];
-  const label = { failed: "a task failed", held: "a task is held", claude: "Claude is needed", approval: "an approval waits",
-                  watchdog: "the watchdog finds a problem", notify: "reports and stock summaries" };
-  const boxes = events.map((ev) => h("label", {}, h("input", { type: "checkbox", value: ev, checked: n.events.includes(ev) }), ` ${label[ev]}`));
-  const save = async () => done(await api("/api/settings/notify", {
-    discord_user_id: dUser.value.trim(), telegram_chat_id: tChat.value.trim(), ntfy_server: server.value.trim(),
-    discord_token_env: n.discord_token_env || "TANDEM_DISCORD_BOT_TOKEN",
-    telegram_token_env: n.telegram_token_env || "TANDEM_TELEGRAM_BOT_TOKEN",
-    ntfy_topic_env: n.ntfy_topic_env || "TANDEM_NTFY_TOPIC",
-    events: boxes.map((b) => b.firstChild).filter((c) => c.checked).map((c) => c.value) }) && "Alerts saved");
-  const envs = { discord: n.discord_token_env || "TANDEM_DISCORD_BOT_TOKEN", telegram: n.telegram_token_env || "TANDEM_TELEGRAM_BOT_TOKEN",
-                 ntfy: n.ntfy_topic_env || "TANDEM_NTFY_TOPIC" };
-  return h("section", { class: "card wide", style: "margin-top:28px" }, h("h2", {}, "Alerts"),
-    h("p", { class: "note" }, "Where Tandem messages you. Fill in one or more, save, then send a test. Telegram replies (/yes, /no, /claude, /kill, /status) work only from your own chat."),
-    h("h3", {}, "Telegram"), h("div", { class: "fields" }, secretField("Bot token (from @BotFather)", envs.telegram, s.env, done), h("div", { class: "field" }, h("label", {}, "Chat id"), tChat)),
-    h("h3", {}, "Discord"), h("div", { class: "fields" }, secretField("Bot token", envs.discord, s.env, done), h("div", { class: "field" }, h("label", {}, "Your user id"), dUser)),
-    h("h3", {}, "Phone push (ntfy)"), h("div", { class: "fields" }, secretField("Topic (long and random: anyone who knows it can read it)", envs.ntfy, s.env, done),
-      h("div", { class: "field" }, h("label", {}, "Server"), server)),
-    h("h3", {}, "Send me a message when"), h("div", { class: "toggles" }, boxes),
-    h("div", { class: "actions" }, btn("Save alerts", "on-ground", async (e) => { const b = e.currentTarget; b.disabled = true; await save().catch((x) => done(null, x.message)); b.disabled = false; }),
-      s.notify.channels.length ? btn("Send test", "quiet", async () => {
-        try { const r = await api("/api/notify/test", {}); done(Object.entries(r).map(([k, v]) => `${k}: ${v}`).join(" · ")); }
-        catch (x) { done(null, x.message); }
-      }) : null));
-}
-
-function accountsCard(s, done) {
-  const c = s.connectors_cfg;
-  const t = (v, ph) => h("input", { type: "text", value: v ?? "", placeholder: ph || "", class: "mono" });
-  const repos = t((c.github_repos || []).join(", "), "owner/name, owner/other (empty: PRs involving you)");
-  const gid = t(c.google_client_id, "….apps.googleusercontent.com"), team = t(c.linear_team, "KAO"), cuser = t(c.composio_user_id, "default");
-  const save = async () => done(await api("/api/settings/connectors", {
-    github_repos: repos.value.split(",").map((x) => x.trim()).filter(Boolean), google_client_id: gid.value.trim(),
-    linear_team: team.value.trim().toUpperCase(), composio_user_id: cuser.value.trim() || "default",
-    google_client_secret_env: c.google_client_secret_env || "TANDEM_GOOGLE_CLIENT_SECRET" }) && "Accounts saved");
-  const conn = (k) => statusChip(s.connectors[k].connected ? "Connected" : "Not connected", s.connectors[k].connected ? "go" : "");
-  return h("section", { class: "card wide" }, h("h2", {}, "Connected accounts"),
-    h("p", { class: "note" }, "Agents read these on their own; anything that sends or changes something waits for your approval. Tokens are stored encrypted on this machine."),
-    h("h3", {}, "GitHub ", conn("github")), h("div", { class: "fields" }, secretField("Token (fine-grained: Actions, PRs, issues)", c.github_token_env, s.env, done),
-      h("div", { class: "field" }, h("label", {}, "Repositories to watch"), repos)),
-    h("h3", {}, "Google ", conn("google")), h("p", { class: "note" }, "Create an OAuth client of type Desktop app in Google Cloud, paste its id and secret, save, then Connect Google above."),
-    h("div", { class: "fields" }, h("div", { class: "field" }, h("label", {}, "Client id"), gid),
-      secretField("Client secret", c.google_client_secret_env || "TANDEM_GOOGLE_CLIENT_SECRET", s.env, done)),
-    h("h3", {}, "Linear ", conn("linear")), h("div", { class: "fields" }, secretField("API key", c.linear_api_key_env, s.env, done), h("div", { class: "field" }, h("label", {}, "Team key"), team)),
-    h("h3", {}, "Notion ", conn("notion")), h("div", { class: "fields" }, secretField("Integration token", c.notion_token_env, s.env, done)),
-    h("h3", {}, "Composio ", conn("composio")), h("div", { class: "fields" }, secretField("API key", c.composio_api_key_env, s.env, done), h("div", { class: "field" }, h("label", {}, "User id"), cuser)),
-    h("div", { class: "actions" }, btn("Save accounts", "on-ground", async (e) => { const b = e.currentTarget; b.disabled = true; await save().catch((x) => done(null, x.message)); b.disabled = false; })));
-}
-
-function rulesCard(d, reload, err) {
-  const r = d.rules;
-  const n = (k, step) => h("input", { type: "number", step: step || "0.1", value: r[k], "aria-label": k });
-  const f = { benchmark: h("input", { type: "text", value: r.benchmark, class: "mono" }), starting_cash: n("starting_cash", "1000"),
-    risk_pct: n("risk_pct", "0.05"), stop_pct: n("stop_pct"), partial_r: n("partial_r", "0.5"), max_positions: n("max_positions", "1"),
-    max_position_pct: n("max_position_pct", "1"), extended_pct: n("extended_pct", "1"), min_adr_pct: n("min_adr_pct"),
-    daily_after: h("input", { type: "text", value: r.daily_after, class: "mono" }), alerts_every_min: n("alerts_every_min", "1"),
-    allow_shorts: h("input", { type: "checkbox", checked: r.allow_shorts }), news: h("input", { type: "checkbox", checked: r.news }) };
-  const L = { benchmark: "Market benchmark", starting_cash: "Starting cash (on reset)", risk_pct: "Risk per trade (%, max 2)",
-    stop_pct: "Widest stop (%)", partial_r: "Take a third at (R)", max_positions: "Max open positions", max_position_pct: "Max position size (% of equity)",
-    extended_pct: "Very extended (% over 50 SMA)", min_adr_pct: "Minimum daily range (ADR %)", daily_after: "Daily run after (New York time)",
-    alerts_every_min: "Price and news checks (minutes)" };
-  return h("details", { class: "addagent", style: "max-width:1000px;margin-top:22px" }, h("summary", {}, "Rules"),
-    h("div", { class: "fields", style: "margin-top:12px" }, Object.entries(L).map(([k, l]) => h("div", { class: "field" }, h("label", {}, l), f[k]))),
-    h("div", { class: "toggles" }, h("label", {}, f.news, " Watchlist news alerts"),
-      h("label", {}, f.allow_shorts, " Paper-short very extended stocks that lose the 10 EMA")),
-    h("div", { class: "actions" }, btn("Save rules", "on-ground", async (e) => {
-      const b = e.currentTarget; b.disabled = true;
-      const body = Object.fromEntries(Object.entries(f).map(([k, el]) => [k, el.type === "checkbox" ? el.checked : el.type === "number" ? Number(el.value) : el.value.trim()]));
-      try { await api("/api/stocks/rules", body); say("Rules saved"); reload(); } catch (x) { err.textContent = x.message; b.disabled = false; }
-    })));
-}
-
-// ---------- settings ----------
-
-async function loadSettings() {
-  settings = await api("/api/settings"); fillScopes();
-  const s = settings, box = $("#settings");
-  const cs = s.claude_status;
-  const signed = { account: cs.account.signed_in, google_cloud: cs.google.signed_in, vertex: cs.google.signed_in, api_key: cs.api_key.present }[s.claude.auth];
-  const out = h("p", { class: "note" }), err = h("p", { class: "error", role: "alert" });
-  const save = async (patch) => { try { await api("/api/settings", patch); say("Saved"); loadSettings(); refresh(); } catch (x) { err.textContent = x.message; } };
-  const daily = h("input", { type: "number", min: "0", step: "0.5", value: s.budget.daily_usd, "aria-label": "Daily cap", style: "max-width:120px" });
-  const per = h("input", { type: "number", min: "0", step: "0.05", value: s.budget.per_task_usd, "aria-label": "Per-task cap", style: "max-width:120px" });
-  const method = h("select", { "aria-label": "Claude sign-in method", class: "plainselect" },
-    [["account", "Anthropic account (Google sign-in works)"], ["google_cloud", "Google Cloud"], ["vertex", "Vertex AI"], ["api_key", "API key"]]
-      .map(([v, t]) => h("option", { value: v, selected: s.claude.auth === v }, t)));
-  method.addEventListener("change", () => save({ claude_auth: method.value }));
-  const harness = h("select", { "aria-label": "Harness", class: "plainselect" },
-    Object.entries({ builtin: "Tandem's built-in agent", pi: "pi", opencode: "OpenCode" })
-      .map(([v, t]) => h("option", { value: v, selected: s.harness.local === v, disabled: !s.harnesses[v]?.installed }, t)));
-  harness.addEventListener("change", () => save({ harness: harness.value }));
-  const signin = async (kind) => {
-    out.textContent = "Finish signing in in your browser…"; err.textContent = "";
-    try {
-      const r = await waitJob(await api("/api/claude/login", { kind }), (j) => {
-        if (j.result?.url) out.replaceChildren("If no browser opened, ", h("a", { href: j.result.url, target: "_blank", rel: "noopener" }, "open the sign-in page"), ".");
-      });
-      out.textContent = "Signed in. Checking…"; await verify();
-    } catch (x) { err.textContent = x.message; out.textContent = ""; }
-  };
-  const verify = async () => {
-    const r = await api("/api/claude/verify", { auth: s.claude.auth, gcp_project: s.claude.gcp_project, gcp_workspace_id: s.claude.gcp_workspace_id, gcp_region: s.claude.gcp_region });
-    out.textContent = r.ok ? `Claude is reachable (${r.models.slice(0, 2).join(", ")}).` : ""; err.textContent = r.ok ? "" : r.error;
-  };
-  box.replaceChildren(
-    h("dl", { class: "kv", style: "max-width:1000px" },
-      h("dt", {}, "Local model"), h("dd", {}, `${s.local.model} on ${s.local.managed ? "Tandem's llama.cpp" : s.local.provider}`),
-        h("div", { class: "act" }, btn("Change", "quiet", () => { location.hash = "#models"; })),
-      h("dt", {}, "Agent harness"), h("dd", {}, harness), h("div", { class: "act" }, h("span", { class: "note" }, s.harnesses[s.harness.local]?.note || "")),
-      h("dt", {}, "Use Claude"), h("dd", {}, s.claude.enabled ? `Yes, ${s.claude.worker}` : "No, local-only"),
-        h("div", { class: "act" }, btn(s.claude.enabled ? "Turn off" : "Turn on", "quiet", () => save({ claude_enabled: !s.claude.enabled }))),
-      h("dt", {}, "Ask before Claude"), h("dd", {}, s.claude.ask_first ? "Yes: Claude runs only on tasks you allow" : "No: Claude steps in when local attempts fail"),
-        h("div", { class: "act" }, btn(s.claude.ask_first ? "Turn off" : "Turn on", "quiet", () => save({ claude_ask_first: !s.claude.ask_first }))),
-      h("dt", {}, "Claude sign-in"), h("dd", {}, method, " ", statusChip(signed ? "Signed in" : "Not signed in", signed ? "go" : "warn")),
-        h("div", { class: "act" },
-          s.claude.auth === "account" ? btn("Sign in with browser", "on-ground", () => signin("account")) :
-          s.claude.auth === "api_key" ? h("span", {}) : btn("Sign in with Google", "on-ground", () => signin("google")),
-          " ", btn("Check", "quiet", verify)),
-      h("dt", {}, "Accounts"), h("dd", {}, h("div", { class: "chips" }, Object.entries(s.connectors).map(([k, v]) =>
-          h("span", { class: `chip ${v.connected ? "on" : ""}`, title: v.connected ? "connected" : v.how }, `${k}${v.connected ? "" : " (not connected)"}`)))),
-        h("div", { class: "act" }, !s.connectors.google.connected ? btn("Connect Google", "quiet", async () => {
-          out.textContent = "Finish signing in in your browser…"; err.textContent = "";
-          try {
-            await waitJob(await api("/api/connectors/google/login", {}), (j) => {
-              if (j.result?.url) out.replaceChildren("If no browser opened, ", h("a", { href: j.result.url, target: "_blank", rel: "noopener" }, "open the Google sign-in page"), ".");
-            });
-            out.textContent = "Google connected."; loadSettings();
-          } catch (x) { err.textContent = x.message; out.textContent = ""; }
-        }) : h("span", {})),
-      h("dt", {}, "Alerts"), h("dd", {}, s.notify.channels.length ? `By ${s.notify.channels.join(", ")}` : "Not set up yet"),
-        h("div", { class: "act" }, btn("Set up", "quiet", () => $("#alerts-card")?.scrollIntoView({ behavior: reduceMotion.matches ? "auto" : "smooth" }))),
-      h("dt", {}, "Spending caps"), h("dd", {}, "$ ", daily, " per day   $ ", per, " per task"),
-        h("div", { class: "act" }, btn("Save", "quiet", () => save({ daily_usd: Number(daily.value), per_task_usd: Number(per.value) }))),
-      h("dt", {}, "Keep awake"), h("dd", {}, s.keep_awake ? "On: the computer won't sleep while a task runs" : "Off: the computer may sleep mid-task"),
-        h("div", { class: "act" }, btn(s.keep_awake ? "Turn off" : "Turn on", "quiet", () => save({ keep_awake: !s.keep_awake }))),
-      h("dt", {}, "Desktop control"), h("dd", {}, s.desktop ? "On: agents may ask to take screenshots and use the mouse and keyboard; you approve every action" : "Off: agents can't see or touch your screen"),
-        h("div", { class: "act" }, btn(s.desktop ? "Turn off" : "Turn on", "quiet", () =>
-          (s.desktop || confirm("Let agents ask to see your screen and use the mouse and keyboard? Each action still waits for your yes.")) && save({ desktop: !s.desktop }))),
-      h("dt", {}, "Proactive ideas"), h("dd", {}, s.proactive ? "On: suggests tasks when idle (never runs them)" : "Off"),
-        h("div", { class: "act" }, btn(s.proactive ? "Turn off" : "Turn on", "quiet", () => save({ proactive: !s.proactive }))),
-      h("dt", {}, "Folders"), h("dd", {}, s.autonomy.length ? `${s.autonomy.length} shared` : "None shared: tasks work in an empty scratch folder"),
-        h("div", { class: "act" }, btn("Edit", "quiet", () => $("#folders-card")?.scrollIntoView({ behavior: reduceMotion.matches ? "auto" : "smooth" }))),
-      h("dt", {}, "Config file"), h("dd", { class: "mono" }, s.config_path), h("div", {})),
-    out, err);
-  const done = (msg, problem) => {
-    if (problem) { err.textContent = problem; return; }
-    err.textContent = ""; if (msg) { out.textContent = msg; say(msg); }
-    const y = $("#v-settings").scrollTop; loadSettings().then(() => { $("#v-settings").scrollTop = y; });
-  };
-  box.append(foldersCard(s, done));
-  const alerts = alertsCard(s, done);
-  alerts.id = "alerts-card";
-  box.append(alerts, accountsCard(s, done));
-}
-
-// ---------- loop ----------
-
-let busy = false;
-async function refresh() {
-  if (busy) return;
-  busy = true;
-  try {
-    if (view === "chat") await refreshChat();
-    else {
-      status = await api("/api/status"); renderStatus();
-      if (view === "tasks") await Promise.all([renderTasks(), renderNeeds(), renderAudit()]);
-    }
-  } catch (e) {
-    $("#engine-text").textContent = `Tandem isn't responding (${e.message})`;
-    $("#dot").className = "dot off";
-  }
-  busy = false;
-}
-
-route();
-setInterval(() => { if (!document.hidden) refresh(); }, 1500);
+start();

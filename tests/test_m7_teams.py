@@ -1,3 +1,4 @@
+from conftest import exists_cmd
 import asyncio
 import json
 
@@ -8,7 +9,7 @@ from tandem.teams import board, run_team
 
 PLAN = json.dumps({"steps": [
     {"title": "write data", "spec": "create data.txt with 3 lines"},
-    {"title": "write summary", "spec": "summarize data.txt into summary.txt", "verify": "test -f summary.txt"}]})
+    {"title": "write summary", "spec": "summarize data.txt into summary.txt", "verify": exists_cmd("summary.txt")}]})
 
 
 def setup(tmp_path, local, claude, **kw):

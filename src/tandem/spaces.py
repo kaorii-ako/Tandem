@@ -12,10 +12,18 @@ from datetime import datetime
 
 from . import audit, tasks
 from .auth import LOCAL, User, visible
-from .db import new_id, now, row, rows
+from .db import new_id, now, row, rows, tx
 
 ALERT_EVENTS = ("failed", "held", "claude", "approval", "watchdog", "notify")
 ACCOUNTS = ("github", "google", "linear", "notion", "composio")
+KINDS = ("life", "dev", "stocks", "general")
+TINTS = ("blue", "violet", "green", "amber", "rose", "teal")  # presets; the app holds their colors per theme
+KIND_BY_NAME = {"life": "life", "school": "life", "home": "life", "dev": "dev", "code": "dev", "work": "dev",
+                "stocks": "stocks", "trading": "stocks", "markets": "stocks"}
+
+
+def kind_for(name: str) -> str:
+    return KIND_BY_NAME.get(name.strip().lower(), "general")
 MEMORY_TOOLS = ["memory_search", "memory_note"]
 
 TEMPLATES = {
@@ -55,6 +63,18 @@ TEMPLATES = {
             "reply (who and what), Linear issues assigned to me that are due this week, and anything in memory "
             "I asked to be reminded about. Read only: do not send or change anything."),
     },
+    "goal_checkin": {
+        # off until you switch it on (it is created paused); private: your goals never leave the machine
+        "name": "Weekly goal check-in", "space": "Life", "schedule": "0 18 * * 0", "pin_local": True, "paused": True,
+        "accounts": ["google", "linear"],
+        "tools": ["linear_issues", "calendar_events", *MEMORY_TOOLS],
+        "instructions": (
+            "Once a week, check in on my goals. My goals are in the 'About me (Goals)' instructions you were given.\n"
+            "For each goal, list what actually moved this week, using only facts you can see: tasks Tandem finished "
+            "(search memory for this week's task notes), Linear issues I closed or moved, and calendar events. "
+            "If nothing moved for a goal, say so plainly. Do not guess or invent progress. End with one suggestion "
+            "for next week per goal. Under 200 words. Read only: do not send or change anything."),
+    },
     "stocks_screener": {
         # no cron: the stock desk starts it after each new trading day, whatever your time zone
         "name": "Stocks screener", "space": "Stocks", "schedule": "", "pin_local": False,
@@ -84,6 +104,7 @@ def _valid_cron(expr: str) -> None:
 def _space_view(r) -> dict:
     s = dict(r)
     s["alert_events"], s["accounts"] = json.loads(s["alert_events"]), json.loads(s["accounts"])
+    s["kind"] = s.get("kind") or "general"
     return s
 
 
@@ -108,7 +129,9 @@ def get_space(conn, ref: str, user: User | None = LOCAL) -> dict | None:
 def list_spaces(conn, user: User | None = LOCAL) -> list[dict]:
     out = []
     w, args = _vis(user)
-    for r in rows(conn, f"SELECT * FROM spaces WHERE archived=0 AND {w} ORDER BY created_at", *args):
+    # rowid breaks ties: spaces made in the same millisecond keep their creation order, so Ctrl/Cmd+1..9
+    # and the space switcher never change meaning between calls
+    for r in rows(conn, f"SELECT * FROM spaces WHERE archived=0 AND {w} ORDER BY created_at, rowid", *args):
         s = _space_view(r)
         s["agents"] = [_agent_view(a) for a in rows(conn, "SELECT * FROM agents WHERE space_id=? ORDER BY created_at",
                                                      s["id"])]
@@ -118,9 +141,14 @@ def list_spaces(conn, user: User | None = LOCAL) -> list[dict]:
     return out
 
 
-def create_space(conn, name: str, actor: str, *, description: str = "", scope_dir: str | None = None,
+def create_space(conn, name: str, actor: str, **kw) -> str:
+    with tx(conn):  # the name check and the insert are one step, even with two requests at once
+        return _create_space(conn, name, actor, **kw)
+
+
+def _create_space(conn, name: str, actor: str, *, description: str = "", scope_dir: str | None = None,
                  alert_events: list[str] | None = None, accounts: list[str] | None = None,
-                 user: User = LOCAL) -> str:
+                 user: User = LOCAL, kind: str | None = None, tint: str | None = None) -> str:
     name = name.strip()
     if not name or len(name) > 60:
         raise ValueError("a space needs a name of 1-60 characters")
@@ -128,6 +156,9 @@ def create_space(conn, name: str, actor: str, *, description: str = "", scope_di
         raise ValueError(f"there is already a space called {name}")
     _check(alert_events or [], ALERT_EVENTS, "alert event")
     _check(accounts or [], ACCOUNTS, "account")
+    kind = kind or kind_for(name)
+    _check([kind], KINDS, "space kind")
+    _check([tint] if tint else [], TINTS, "tint")
     if scope_dir:
         from pathlib import Path
         p = Path(scope_dir).expanduser()
@@ -135,10 +166,10 @@ def create_space(conn, name: str, actor: str, *, description: str = "", scope_di
             raise ValueError(f"not a folder: {scope_dir}")
         scope_dir = str(p.resolve())
     sid = new_id()
-    conn.execute("INSERT INTO spaces (id, name, description, scope_dir, alert_events, accounts, owner_id, created_at)"
-                 " VALUES (?,?,?,?,?,?,?,?)", (sid, name, description[:500], scope_dir,
-                                               json.dumps(alert_events or []), json.dumps(accounts or []), user.id,
-                                               now()))
+    conn.execute("INSERT INTO spaces (id, name, description, scope_dir, alert_events, accounts, owner_id, created_at,"
+                 " kind, tint) VALUES (?,?,?,?,?,?,?,?,?,?)", (sid, name, description[:500], scope_dir,
+                                                         json.dumps(alert_events or []), json.dumps(accounts or []),
+                                                         user.id, now(), kind, tint))
     audit.log(conn, actor, "space_created", {"space": sid, "name": name, "accounts": accounts or []})
     return sid
 
@@ -156,6 +187,12 @@ def update_space(conn, space_id: str, actor: str, user: User | None = LOCAL, **f
         sets["accounts"] = json.dumps(fields["accounts"])
     if fields.get("description") is not None:
         sets["description"] = fields["description"][:500]
+    if fields.get("kind") is not None:
+        _check([fields["kind"]], KINDS, "space kind")
+        sets["kind"] = fields["kind"]
+    if fields.get("tint") is not None:
+        _check([fields["tint"]] if fields["tint"] else [], TINTS, "tint")
+        sets["tint"] = fields["tint"] or None
     if sets:
         conn.execute(f"UPDATE spaces SET {', '.join(f'{k}=?' for k in sets)} WHERE id=?", (*sets.values(), s["id"]))
         audit.log(conn, actor, "space_updated", {"space": s["id"], **{k: fields[k] for k in sets}})
@@ -208,9 +245,9 @@ def create_agent(conn, space_id: str, actor: str, *, template: str = "", name: s
     aid = new_id()
     try:
         conn.execute("INSERT INTO agents (id, space_id, name, instructions, tools, schedule, template, pin_local,"
-                     " notify, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                     " notify, enabled, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                      (aid, s["id"], name[:80], instructions[:8000], json.dumps(tools), schedule, template, int(pin),
-                      int(notify), now()))
+                      int(notify), 0 if t.get("paused") else 1, now()))
     except Exception as e:
         if "UNIQUE" in str(e):
             raise ValueError(f"{s['name']} already has an agent called {name}") from None
@@ -263,6 +300,12 @@ def run_agent(conn, agent_id: str, actor: str, user: User | None = LOCAL) -> str
                        pin_local=bool(a["pin_local"]), space_id=a["space_id"], agent_id=a["id"],
                        tools=a["tools"] or None, owner_id=s["owner_id"], actor=actor)
     conn.execute("UPDATE agents SET last_run_at=? WHERE id=?", (now(), a["id"]))
+    # the report arrives in the space's chat as an agent message (its reply renders as the task runs)
+    from . import threads
+    th = threads.for_space(conn, s["owner_id"], s["id"], f"{s['name']} reports")
+    conn.execute("INSERT INTO chat (role, text, task_id, owner_id, thread_id, kind, created_at) VALUES"
+                 " ('agent', ?, ?, ?, ?, 'agent_report', ?)", (a["name"], tid, s["owner_id"], th, now()))
+    threads.touch(conn, th)
     return tid
 
 

@@ -18,3 +18,17 @@ def tandem_home(tmp_path, monkeypatch):
 @pytest.fixture
 def conn(tandem_home):
     return db.connect(tandem_home / "t.db", embed_dim=4)
+
+
+def exists_cmd(name: str) -> str:
+    """A verify command that passes when `name` exists, on any OS (no POSIX `test`, `grep` or `sh`)."""
+    import sys
+    return f'"{sys.executable}" -c "import os,sys; sys.exit(0 if os.path.exists(\'{name}\') else 1)"'
+
+
+def private_mode(path) -> bool:
+    """File modes like 0600 are a POSIX feature; on Windows the per-user profile folder's ACL protects the data."""
+    import os
+    if os.name == "nt":
+        return True
+    return oct(path.stat().st_mode & 0o777) in ("0o600", "0o700")

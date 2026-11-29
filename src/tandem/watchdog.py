@@ -32,7 +32,10 @@ async def local_up(cfg) -> bool:
 
 
 def mem_available_pct() -> float | None:
-    """Linux /proc/meminfo; None where it isn't available."""
+    """Linux /proc/meminfo, or GlobalMemoryStatusEx on Windows; None where neither is available."""
+    from .system.procs import windows_memory
+    if (w := windows_memory()):
+        return 100.0 * w[1] / w[0] if w[0] else None
     try:
         info = {}
         with open("/proc/meminfo") as f:

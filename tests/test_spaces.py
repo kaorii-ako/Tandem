@@ -20,6 +20,17 @@ def sconn(tmp_path):
     return db.connect(tmp_path / "sp.db", embed_dim=4)
 
 
+def test_spaces_keep_one_order_when_created_in_the_same_second(sconn):
+    """Ctrl/Cmd+1..9 and the space switcher must not change meaning between calls."""
+    ts = db.now()
+    for sid, name in (("01zzz", "Life"), ("01aaa", "Dev"), ("01mmm", "Stocks")):
+        sconn.execute("INSERT INTO spaces (id, name, kind, tint, created_at) VALUES (?,?,?,?,?)",
+                      (sid, name, "general", "", ts))
+    # same timestamp: keep the order they were made in, and the same order on every call
+    assert [s["id"] for s in spaces.list_spaces(sconn)] == ["01zzz", "01aaa", "01mmm"]
+    assert [s["id"] for s in spaces.list_spaces(sconn)] == ["01zzz", "01aaa", "01mmm"]
+
+
 def test_spaces_validate(sconn, tmp_path):
     sid = spaces.create_space(sconn, "School", "human:test", accounts=["google"], alert_events=["approval"])
     assert spaces.get_space(sconn, "school")["id"] == sid  # by name, any case

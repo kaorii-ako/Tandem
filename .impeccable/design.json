@@ -1,53 +1,161 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-11-27T12:00:00Z",
+  "generatedAt": "2026-11-29T12:00:00Z",
   "title": "Design System: Tandem",
   "extensions": {
     "colorMeta": {
-      "sign": {"role": "primary", "displayName": "Signage Yellow", "tonalRamp": ["#3d3400", "#5c4d00", "#8a7300", "#b89a00", "#e0bb00", "#ffcf00", "#ffdd4d", "#fff0b3"]},
-      "ground": {"role": "neutral", "displayName": "Concourse Ceiling", "tonalRamp": ["#0c0c0b", "#1a1916", "#22211d", "#2c2a25", "#3b3933", "#8f8a7d", "#bdb8aa", "#f3f0e7"]},
-      "go": {"role": "tertiary", "displayName": "Ready Green", "tonalRamp": ["#0d3a22", "#145a33", "#1c7a45", "#249a57", "#2fb36b", "#5cc78a", "#8ee0b2", "#c8f0d9"]},
-      "stop": {"role": "secondary", "displayName": "Halt Red", "tonalRamp": ["#3d0a06", "#6b140d", "#992014", "#c72d1f", "#ff5a4e", "#ff7468", "#ffaaa3", "#ffd9d6"]}
+      "accent": {
+        "role": "primary",
+        "displayName": "Accent",
+        "dark": "#8ab4ff",
+        "light": "#1f56d4",
+        "purpose": "Send button, primary buttons, focus rings, current selection. Nothing else."
+      },
+      "neutral": {
+        "role": "neutral",
+        "displayName": "Neutral",
+        "dark": [
+          "#0e0e0f",
+          "#18181a",
+          "#222225",
+          "#2a2a2d",
+          "#6e6e76",
+          "#8c8c92",
+          "#a1a1a6",
+          "#ececec"
+        ],
+        "light": [
+          "#ffffff",
+          "#f3f3f4",
+          "#e9e9eb",
+          "#dedee2",
+          "#80808a",
+          "#67676e",
+          "#55555c",
+          "#16161a"
+        ]
+      },
+      "go": {
+        "role": "tertiary",
+        "displayName": "Done",
+        "dark": "#5fd38d",
+        "light": "#17773f"
+      },
+      "stop": {
+        "role": "secondary",
+        "displayName": "Error / stopped",
+        "dark": "#ff7b72",
+        "light": "#c22a2f",
+        "fill": "#b3261e"
+      },
+      "warn": {
+        "role": "secondary",
+        "displayName": "Needs you",
+        "dark": "#e8b55a",
+        "light": "#8a5a00"
+      },
+      "tints": {
+        "role": "accent",
+        "displayName": "Space tints (pill and focus ring only)",
+        "dark": {
+          "blue": "#8ab4ff",
+          "violet": "#c3a6ff",
+          "green": "#6fd99a",
+          "amber": "#f0c060",
+          "rose": "#ff9cb4",
+          "teal": "#5ed3cf"
+        },
+        "light": {
+          "blue": "#1f56d4",
+          "violet": "#6a3ed0",
+          "green": "#17773f",
+          "amber": "#865600",
+          "rose": "#b42f57",
+          "teal": "#0b7571"
+        }
+      }
     },
     "typographyMeta": {
-      "band-title": {"displayName": "Band title", "purpose": "The one decision in the sign band."},
-      "gate-numeral": {"displayName": "Gate numeral", "purpose": "Step number or count of decisions waiting."},
-      "status": {"displayName": "Status", "purpose": "Split-flap status chips."}
+      "greeting": {
+        "purpose": "The one line above an empty chat."
+      },
+      "body": {
+        "purpose": "Replies at 16px / 1.6."
+      },
+      "label": {
+        "purpose": "Card and section labels."
+      },
+      "mono": {
+        "purpose": "Code, diffs, approval arguments, paths, audit log."
+      }
     },
-    "shadows": [{"name": "band", "value": "0 10px 24px -12px rgb(0 0 0 / 0.6)", "purpose": "Content passes beneath the sticky sign band."}],
-    "motion": [
-      {"name": "ease-out", "value": "cubic-bezier(0.23, 1, 0.32, 1)", "purpose": "Entrances, flap landing, step travel (220ms)."},
-      {"name": "flap", "value": "90ms fall + 150ms land, rotateX", "purpose": "Status and title changes; instant under reduced motion."},
-      {"name": "press", "value": "scale(0.97) 140ms", "purpose": "Every pressable element."}
+    "shadows": [
+      {
+        "name": "overlay",
+        "value": "0 12px 40px rgb(0 0 0 / 0.55), 0 2px 8px rgb(0 0 0 / 0.4)",
+        "purpose": "Sheets, popovers and the palette only."
+      }
     ],
-    "breakpoints": [{"name": "stack", "value": "1100px"}, {"name": "phone", "value": "720px"}]
+    "motion": [
+      {
+        "name": "ease-out",
+        "value": "cubic-bezier(0.22, 1, 0.36, 1)",
+        "purpose": "Popovers and sheets (150-260ms); the composer settling on the first message."
+      },
+      {
+        "name": "pulse",
+        "value": "1.6s opacity",
+        "purpose": "The working dot only; off under reduced motion."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "phone",
+        "value": "640px",
+        "purpose": "Bottom sheets, 44px targets, space name moves into the composer pill."
+      }
+    ]
   },
   "components": [
-    {"name": "Sign Button", "kind": "button", "refersTo": "button-sign", "description": "Primary action inside the yellow band.",
-     "html": "<button class=\"ds-btn-sign\">Choose a local model <svg width=\"22\" height=\"22\" viewBox=\"0 0 24 24\" fill=\"currentColor\"><path d=\"M4 11h12.2l-5.6-5.6L12 4l8 8-8 8-1.4-1.4 5.6-5.6H4z\"/></svg></button>",
-     "css": ".ds-btn-sign{display:inline-flex;align-items:center;gap:18px;min-height:48px;padding:0 18px 0 20px;border:0;border-radius:3px;background:#121110;color:#ffcf00;font:700 1.0625rem/1 system-ui;cursor:pointer;transition:transform 140ms cubic-bezier(.23,1,.32,1)}.ds-btn-sign:active{transform:scale(.97)}.ds-btn-sign:focus-visible{outline:2px solid #ffcf00;outline-offset:2px}"},
-    {"name": "Primary on Ground", "kind": "button", "refersTo": "button-on-ground", "description": "Primary action on the dark ground.",
-     "html": "<button class=\"ds-btn-ground\">Approve</button>",
-     "css": ".ds-btn-ground{min-height:38px;padding:0 14px;border:0;border-radius:3px;background:#ffcf00;color:#121110;font:700 .9375rem/1 system-ui;cursor:pointer;transition:transform 140ms}.ds-btn-ground:hover{background:#ffd935}.ds-btn-ground:active{transform:scale(.97)}.ds-btn-ground:focus-visible{outline:2px solid #ffcf00;outline-offset:2px}"},
-    {"name": "Kill Switch", "kind": "button", "refersTo": "button-stop", "description": "Always visible; halts every agent.",
-     "html": "<button class=\"ds-btn-stop\">Stop all agents</button>",
-     "css": ".ds-btn-stop{min-height:38px;padding:0 14px;border:0;border-radius:3px;background:#ff5a4e;color:#1a0503;font:700 .9375rem/1 system-ui;cursor:pointer}.ds-btn-stop:hover{background:#ff7468}.ds-btn-stop:active{transform:scale(.97)}"},
-    {"name": "Status Chip", "kind": "chip", "refersTo": "status-chip", "description": "Split-flap state label.",
-     "html": "<span class=\"ds-chip\">Running</span>",
-     "css": ".ds-chip{display:inline-block;padding:7px 10px;border-radius:2px;background:color-mix(in srgb,#2fb36b 22%,#1a1916);color:#8ee0b2;font:700 .8125rem/1 system-ui;letter-spacing:.04em;text-transform:uppercase}"},
-    {"name": "Text Field", "kind": "input", "refersTo": "input", "description": "48px field with a yellow caret.",
-     "html": "<input class=\"ds-input\" placeholder=\"~/projects/my-repo\">",
-     "css": ".ds-input{min-height:48px;padding:12px 14px;border:1px solid #3b3933;border-radius:3px;background:#1a1916;color:#f3f0e7;caret-color:#ffcf00;font:500 1rem/1.2 system-ui}.ds-input:focus-visible{outline:2px solid #ffcf00}"},
-    {"name": "Sign Band", "kind": "custom", "description": "The one decision that matters now.",
-     "html": "<div class=\"ds-band\"><div class=\"ds-gate\">2</div><div class=\"ds-t\"><b>Local model</b><span>Ready: 147 tok/s, valid JSON and tool calls</span></div></div>",
-     "css": ".ds-band{display:grid;grid-template-columns:auto 1fr;background:#ffcf00;color:#121110;min-height:112px}.ds-gate{display:grid;place-items:center;min-width:112px;background:#0c0c0b;color:#f3f0e7;font:800 4.5rem/1 system-ui;letter-spacing:-.04em}.ds-t{display:flex;flex-direction:column;justify-content:center;padding:16px 28px}.ds-t b{font:700 3rem/1.05 system-ui;letter-spacing:-.025em}.ds-t span{color:#3d3400;font-weight:500;margin-top:6px}"}
-  ],
-  "narrative": {
-    "northStar": "The Concourse",
-    "overview": "Every screen is a concourse of decision points. The sign band carries the one decision that matters now; the departures board carries everything else, quietly.",
-    "keyCharacteristics": ["Yellow sign band with gate numeral", "Departures-board rows with pictograms", "Split-flap status changes", "Tabular numerals everywhere"],
-    "rules": [{"name": "One hue, one meaning", "body": "Yellow is the way forward, green is ready, red is halt. Never decorative.", "section": "colors"}],
-    "dos": ["Put the single next decision in the band", "State reasons in numbers", "Honor reduced motion"],
-    "donts": ["Use yellow decoratively", "Add cards, gradients, glass or eyebrows", "Animate high-frequency actions"]
-  }
+    {
+      "name": "Top bar",
+      "kind": "navigation",
+      "description": "Mark (new chat), space switcher, running indicator, Stop all agents (always), needs-you count, menu."
+    },
+    {
+      "name": "Stopped strip",
+      "kind": "banner",
+      "description": "The only red fill: All agents stopped, with Resume."
+    },
+    {
+      "name": "Composer",
+      "kind": "input",
+      "description": "Rounded container: textarea, + menu, removable pills, model line, send/stop."
+    },
+    {
+      "name": "Message",
+      "kind": "text",
+      "description": "User bubble on the right; agent reply as plain text with a route line."
+    },
+    {
+      "name": "Inline card",
+      "kind": "card",
+      "description": "Approval, Claude ask-first, changes with done-when criteria, idea, stock cards; never nested."
+    },
+    {
+      "name": "Sheet",
+      "kind": "dialog",
+      "description": "Native dialog; centered on desktop, bottom sheet on phones; Activity and Settings."
+    },
+    {
+      "name": "Popover",
+      "kind": "menu",
+      "description": "Small anchored menu with arrow-key navigation."
+    },
+    {
+      "name": "Command palette",
+      "kind": "dialog",
+      "description": "Ctrl/Cmd+K search across commands, chats, tasks, spaces and settings."
+    }
+  ]
 }

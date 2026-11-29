@@ -84,13 +84,18 @@ class Daemon:
     async def _run(self, task_id: str) -> None:
         try:
             t = tasks.get(self.conn, task_id)
-            if "team" in t["tags"] and not t["parent_id"]:
+            if "capture" in t["tags"]:
+                from .capture import run as run_capture
+                await run_capture(self.ctx, task_id)
+            elif "team" in t["tags"] and not t["parent_id"]:
                 from .teams import run_team
                 await run_team(self.ctx, task_id)
             else:
                 await run_task(self.ctx, task_id)
         except asyncio.CancelledError:
             pass
+        except Exception as e:  # never let one task take the daemon down
+            audit.log(self.conn, "daemon", "task_crashed", {"error": repr(e)[:500]}, task_id=task_id)
         finally:
             self.running.pop(task_id, None)
             self.last_activity = time.time()
@@ -140,9 +145,9 @@ class Daemon:
         pid.parent.mkdir(parents=True, exist_ok=True)
         pid.write_text(str(os.getpid()))
         try:
-            loop.add_signal_handler(signal.SIGUSR1, self._on_signal)
-        except (NotImplementedError, RuntimeError, ValueError):
-            pass  # not the main thread (tests) or not Unix: the file poll still works
+            loop.add_signal_handler(getattr(signal, "SIGUSR1"), self._on_signal)
+        except (AttributeError, NotImplementedError, RuntimeError, ValueError):
+            pass  # Windows (no SIGUSR1), or not the main thread (tests): the 0.1 s file poll does it
         self.recover()
         audit.log(self.conn, "daemon", "daemon_started", {"pid": os.getpid()})
         extras = [asyncio.create_task(c) for c in self.extras]
@@ -173,6 +178,15 @@ class Daemon:
             if pid.exists() and pid.read_text() == str(os.getpid()):
                 pid.unlink()
             audit.log(self.conn, "daemon", "daemon_stopped", {})
+
+    def cancel(self, task_id: str, why: str = "stopped by you") -> bool:
+        """Stop one running task. Call from the event loop. Returns whether it was running."""
+        t = self.running.get(task_id)
+        if not t:
+            return False
+        t.tandem_reason = why  # read by the agent loop when it marks the run killed
+        t.cancel()
+        return True
 
     def poke(self) -> None:
         self._wake.set()

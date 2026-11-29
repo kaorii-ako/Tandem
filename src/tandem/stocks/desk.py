@@ -37,6 +37,36 @@ def market_open(t: datetime) -> bool:
     return t.weekday() < 5 and (9, 30) <= (t.hour, t.minute) < (16, 0)
 
 
+def last_session_day(t: datetime) -> str:
+    """The latest weekday whose close (16:00 New York) has passed. Holidays are not known, so on one a
+    refresh is simply tried and finds nothing new."""
+    from datetime import timedelta
+    d = t.date() if (t.weekday() < 5 and (t.hour, t.minute) >= (16, 0)) else t.date() - timedelta(days=1)
+    while d.weekday() >= 5:
+        d -= timedelta(days=1)
+    return d.isoformat()
+
+
+def stale(conn, symbol: str, t: datetime | None = None) -> bool:
+    """Fewer than two bars stored, or none from the latest finished session."""
+    bars = data.load(conn, symbol, 2)
+    return len(bars) < 2 or bars[-1]["day"] < last_session_day(t or ny_now())
+
+
+def refresh_due(conn, symbol: str, t: datetime | None = None, every_s: float = 3600) -> bool:
+    """Fetch now? Always when there is nothing to show; when the bars are only behind, at most once an hour,
+    so a market holiday or an offline machine doesn't make every /analyze wait on the network."""
+    if len(data.load(conn, symbol, 2)) < 2:
+        return True
+    if not stale(conn, symbol, t):
+        return False
+    last = float(kv_get(conn, f"stocks.refresh_tried.{symbol}") or 0)
+    if time.time() - last < every_s:
+        return False
+    kv_set(conn, f"stocks.refresh_tried.{symbol}", str(time.time()))
+    return True
+
+
 def watchlist(conn) -> list[str]:
     return [r[0] for r in conn.execute("SELECT symbol FROM stock_watchlist ORDER BY symbol")]
 
@@ -129,8 +159,29 @@ def daily_from_bars(conn, cfg, actor: str = "stocks") -> dict:
     summary = {"ok": True, "new_day": True, "day": latest, "regime": res["regime"], "entries": entries,
                "exits": exits, "stats": stats, "rows": res["rows"]}
     audit.log(conn, actor, "notify", {"title": f"Stocks after the close ({latest})", "text": summary_text(summary)})
+    _post_to_chat(conn, summary)
     summary["agents"] = _run_screener_agents(conn)
     return summary
+
+
+def _post_to_chat(conn, sm: dict) -> None:
+    """The in-app copy of the daily summary: a card in the Stocks space's chat (numbers only, from code)."""
+    import json
+    from .. import threads
+    sp = conn.execute("SELECT id, name FROM spaces WHERE kind='stocks' AND owner_id IS NULL AND archived=0"
+                      " ORDER BY created_at LIMIT 1").fetchone()
+    if not sp:
+        return
+    th = threads.for_space(conn, None, sp["id"], f"{sp['name']} reports")
+    card = {"day": sm["day"], "regime": sm["regime"], "stats": sm["stats"],
+            "entries": [{k: t[k] for k in ("symbol", "side", "qty", "price", "reason")} for t in sm["entries"]],
+            "exits": [{k: t[k] for k in ("symbol", "side", "qty", "price", "reason", "r_multiple")} for t in sm["exits"]],
+            "watch": [{"symbol": x["symbol"], "label": st["label"]} for x in sm["rows"] for st in x["setups"]
+                      if not st.get("trade")][:8]}
+    conn.execute("INSERT INTO chat (role, text, owner_id, thread_id, kind, data, created_at) VALUES"
+                 " ('note', ?, NULL, ?, 'stocks_summary', ?, ?)",
+                 (f"Stocks after the close ({sm['day']})", th, json.dumps(card), now()))
+    threads.touch(conn, th)
 
 
 def _run_screener_agents(conn) -> list[str]:

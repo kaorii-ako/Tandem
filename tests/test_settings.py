@@ -1,5 +1,7 @@
 """Settings the app can edit: alert and account config (names only), the encrypted secret store, stock rules."""
+from conftest import private_mode
 import asyncio
+import sys
 import os
 
 import pytest
@@ -51,7 +53,7 @@ def test_secrets_are_encrypted_loaded_and_never_shown(c, monkeypatch):
     r = c.post("/api/settings/secrets", json={"name": "TANDEM_TELEGRAM_BOT_TOKEN", "value": "123:abc-secret"})
     assert r.json()["TANDEM_TELEGRAM_BOT_TOKEN"] == {"set": True, "stored": True} and "abc-secret" not in r.text
     raw = (config.home() / "secrets.json").read_text()
-    assert "abc-secret" not in raw and oct((config.home() / "secrets.json").stat().st_mode & 0o777) == "0o600"
+    assert "abc-secret" not in raw and private_mode(config.home() / "secrets.json")
     assert os.environ["TANDEM_TELEGRAM_BOT_TOKEN"] == "123:abc-secret"  # usable without a restart
     del os.environ["TANDEM_TELEGRAM_BOT_TOKEN"]
     assert vault.load_into_env() == ["TANDEM_TELEGRAM_BOT_TOKEN"]  # what `tandem up` does at start
@@ -67,7 +69,7 @@ def test_host_commands_never_see_tokens(tmp_path, monkeypatch):
     monkeypatch.setenv("MY_SERVICE_PASSWORD", "hunter2")
     monkeypatch.setenv("HARMLESS", "yes")
     vault.set_secret("CUSTOM_STORED", "stored-value")
-    code, out = asyncio.run(sandbox.run_cmd(["sh", "-c", "env"], tmp_path, timeout=10))
+    code, out = asyncio.run(sandbox.run_cmd([sys.executable, "-c", "import os; print(chr(10).join(f'{k}={v}' for k, v in os.environ.items()))"], tmp_path, timeout=10))
     assert code == 0 and "HARMLESS=yes" in out
     for leak in ("ghp_leak", "hunter2", "stored-value"):
         assert leak not in out

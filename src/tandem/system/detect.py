@@ -14,7 +14,8 @@ import yaml
 
 from ..config import home
 
-CATALOG = Path(__file__).with_name("catalog.yaml")
+from .. import resources
+CATALOG = resources.path("system", "catalog.yaml")
 
 
 def _run(*cmd: str, timeout: float = 3) -> str:
@@ -57,6 +58,9 @@ def _memory() -> dict:
         kv = dict(re.findall(r"^(\w+):\s+(\d+) kB", Path("/proc/meminfo").read_text(), re.M))
         total = int(kv.get("MemTotal", 0)) / 1048576
         avail = int(kv.get("MemAvailable", 0)) / 1048576
+    elif platform.system() == "Windows":
+        from .procs import windows_memory
+        total, avail = windows_memory() or (None, None)
     elif platform.system() == "Darwin":
         b = _run("sysctl", "-n", "hw.memsize").strip()
         total = int(b) / 1073741824 if b.isdigit() else None

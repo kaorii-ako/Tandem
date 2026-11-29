@@ -1,3 +1,4 @@
+from conftest import private_mode
 import asyncio
 import json
 import os
@@ -78,7 +79,7 @@ def test_status_and_permissions(cfg, tmp_path, monkeypatch):
     assert not connectors.status(cfg)["google"]["connected"]  # no token yet
     connectors._save_google({"access_token": "a", "refresh_token": "r", "expires_at": time.time() + 3600})
     assert connectors.status(cfg)["google"]["connected"]
-    assert oct(connectors.google_token_path().stat().st_mode & 0o777) == "0o600"
+    assert private_mode(connectors.google_token_path())
 
 
 def test_every_connector_result_is_untrusted(cfg):

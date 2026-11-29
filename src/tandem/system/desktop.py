@@ -15,15 +15,32 @@ import httpx
 
 from ..config import home
 
-ICON = Path(__file__).resolve().parent.parent / "web" / "static" / "icon.svg"
+from .. import resources
+from .procs import spawn_kwargs
+
+ICON = resources.path("web", "static", "icon.svg")
 BINARIES = ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "brave-browser", "brave",
             "microsoft-edge", "microsoft-edge-stable", "vivaldi"]
 FLATPAKS = ["com.google.Chrome", "org.chromium.Chromium", "com.brave.Browser", "com.microsoft.Edge", "io.github.ungoogled_software.ungoogled_chromium"]
 MAC_APPS = ["Google Chrome", "Chromium", "Brave Browser", "Microsoft Edge", "Vivaldi"]
 
 
+def _windows_browsers() -> list[Path]:
+    """Edge first: Windows always has it. Then Chrome and Brave, per-machine and per-user installs."""
+    import os
+    roots = [os.environ.get(k) for k in ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA")]
+    rel = [r"Microsoft\Edge\Application\msedge.exe", r"Google\Chrome\Application\chrome.exe",
+           r"BraveSoftware\Brave-Browser\Application\brave.exe"]
+    return [Path(r) / p for p in rel for r in roots if r]
+
+
 def app_browser() -> tuple[list[str], bool] | None:
     """(argv prefix, can_use_own_profile) for the first Chromium-family browser found."""
+    if platform.system() == "Windows":
+        for p in _windows_browsers():
+            if p.exists():
+                return [str(p)], True
+        return None
     if platform.system() == "Darwin":
         for name in MAC_APPS:
             p = Path(f"/Applications/{name}.app/Contents/MacOS/{name}")
@@ -51,14 +68,21 @@ def up(port: int) -> bool:
         return False
 
 
+def daemon_argv(port: int) -> list[str]:
+    """How to start `tandem up` from this install: the frozen app's own binary, or this Python."""
+    if resources.frozen():
+        return [sys.executable, "up", "--port", str(port)]
+    return [sys.executable, "-m", "tandem.cli", "up", "--port", str(port)]
+
+
 def ensure_daemon(port: int) -> bool:
-    """Start `tandem up` in the background if nothing is listening yet."""
+    """Start `tandem up` in the background if nothing is listening yet. A second launch just finds it running
+    (and `up` itself refuses to start twice: it holds a lock in the data folder)."""
     if up(port):
         return True
-    home().mkdir(mode=0o700, parents=True, exist_ok=True)  # a fresh install has no ~/.tandem yet
+    home().mkdir(mode=0o700, parents=True, exist_ok=True)  # a fresh install has no data folder yet
     log = open(home() / "tandem.log", "a")  # noqa: SIM115 (the child owns it)
-    subprocess.Popen([sys.executable, "-m", "tandem.cli", "up", "--port", str(port)], stdout=log, stderr=log,
-                     stdin=subprocess.DEVNULL, start_new_session=True)
+    subprocess.Popen(daemon_argv(port), stdout=log, stderr=log, stdin=subprocess.DEVNULL, **spawn_kwargs(detached=True))
     for _ in range(60):
         time.sleep(0.5)
         if up(port):
@@ -76,7 +100,7 @@ def open_window(url: str) -> str:
     if own_profile:
         args.append(f"--user-data-dir={home() / 'app-profile'}")
     subprocess.Popen(argv + args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
-                     start_new_session=True)
+                     **spawn_kwargs(detached=True))
     return "opened the Tandem window"
 
 
@@ -85,7 +109,36 @@ def tandem_cmd() -> str:
     return _exe()
 
 
+def start_menu_dir() -> Path:
+    import os
+    return Path(os.environ.get("APPDATA", str(Path.home() / "AppData" / "Roaming"))) / "Microsoft" / "Windows" / \
+        "Start Menu" / "Programs"
+
+
+def _install_windows() -> str:
+    """A Start menu shortcut (.lnk) made with Windows' own scripting host: no extra dependencies."""
+    lnk = start_menu_dir() / "Tandem.lnk"
+    if lnk.exists() and resources.frozen():
+        return f"the installer already added Tandem to the Start menu ({lnk})"
+    lnk.parent.mkdir(parents=True, exist_ok=True)
+    exe = tandem_cmd()
+    target, arguments = (exe, "") if resources.frozen() else (sys.executable, "-m tandem.cli app")
+    ico = Path(sys.executable).with_name("tandem.ico")
+    ps = ("$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:TANDEM_LNK); "
+          "$s.TargetPath = $env:TANDEM_TARGET; $s.Arguments = $env:TANDEM_ARGS; "
+          "$s.Description = 'Local models do the legwork. Claude steps in when it matters.'; "
+          "if (Test-Path $env:TANDEM_ICO) { $s.IconLocation = $env:TANDEM_ICO }; $s.Save()")
+    import os
+    env = {**os.environ, "TANDEM_LNK": str(lnk), "TANDEM_TARGET": target, "TANDEM_ARGS": arguments, "TANDEM_ICO": str(ico)}
+    r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps], env=env, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError(f"could not create the Start menu shortcut: {r.stderr.strip()[:300]}")
+    return f"added Tandem to the Start menu ({lnk})"
+
+
 def install_launcher() -> str:
+    if platform.system() == "Windows":
+        return _install_windows()
     if platform.system() == "Darwin":
         app = Path("~/Applications/Tandem.app").expanduser()
         (app / "Contents" / "MacOS").mkdir(parents=True, exist_ok=True)

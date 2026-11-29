@@ -23,7 +23,9 @@ from ..db import new_id
 
 PI_FLAGS = ["-p", "--mode", "json", "--no-session", "--no-extensions", "--no-skills", "--no-prompt-templates",
             "--no-themes", "--no-context-files", "--no-approve", "--offline"]
-CONTAINERFILE = Path(__file__).with_name("pi.Containerfile")
+from .. import resources
+from ..system import procs
+CONTAINERFILE = resources.path("agent", "pi.Containerfile")
 
 
 def available(cfg) -> dict:
@@ -162,28 +164,29 @@ async def run(ctx, task: dict, route, rid: str, sb, messages: list[dict]) -> dic
         status, _ = await approvals.wait(ctx.conn, aid, cfg.limits.approval_timeout_s)
         tasks.set_status(ctx.conn, task["id"], "running")
         if status != "approved":
-            shutil.rmtree(tmp, ignore_errors=True)
+            procs.rmtree(tmp, ignore_errors=True)
             return None
     killswitch.check()
     proc = await asyncio.create_subprocess_exec(*argv, cwd=sb.root, env=env, stdin=asyncio.subprocess.DEVNULL,
                                                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-                                                start_new_session=True)
+                                                **procs.spawn_kwargs())
     try:
         out, err = await asyncio.wait_for(proc.communicate(), cfg.harness.timeout_s)
         code = proc.returncode
     except (asyncio.TimeoutError, asyncio.CancelledError) as e:
+        await procs.kill_tree_async(proc.pid)
         try:
-            os.killpg(proc.pid, 9)
-        except OSError:
+            proc.kill()  # if taskkill failed, the direct child still goes, so the cancel can finish
+        except ProcessLookupError:
             pass
         await proc.wait()
         if argv[0] == "podman":
             await asyncio.to_thread(subprocess.run, ["podman", "rm", "-f", "-t", "0", container], capture_output=True)
-        shutil.rmtree(tmp, ignore_errors=True)
+        procs.rmtree(tmp, ignore_errors=True)
         if isinstance(e, asyncio.CancelledError):
             raise
         return {"exit": 124, "final": "", "calls": 0, "log": [], "stderr": f"timed out after {cfg.harness.timeout_s:.0f}s"}
-    shutil.rmtree(tmp, ignore_errors=True)
+    procs.rmtree(tmp, ignore_errors=True)
     final, calls, log = parse_output(cfg.harness.local, out.decode(errors="replace"))
     audit.log(ctx.conn, f"agent:{rid}", "harness_done", {"exit": code, "tool_calls": calls, "final": final[:300]},
               task_id=task["id"], run_id=rid)

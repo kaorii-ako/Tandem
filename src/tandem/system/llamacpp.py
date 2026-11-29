@@ -7,7 +7,6 @@ import os
 import platform
 import re
 import shutil
-import signal
 import subprocess
 import tarfile
 import time
@@ -17,9 +16,10 @@ import httpx
 import yaml
 
 from ..config import home
-from . import detect
+from . import detect, procs
 
-CATALOG = Path(__file__).with_name("catalog.yaml")
+from .. import resources
+CATALOG = resources.path("system", "catalog.yaml")
 
 
 def catalog() -> dict:
@@ -51,8 +51,10 @@ def pick_build(info: dict | None = None) -> dict:
     if system == "Darwin":
         v = "macos-arm64" if arch in ("arm64", "aarch64") else "macos-x64"
         return {"variant": v, "assets": [f"llama-{tag}-bin-{v}.tar.gz"], "why": "Metal build for macOS"}
+    if system == "Windows":
+        return _pick_windows(tag, arch, vendor)
     if system != "Linux":
-        raise RuntimeError("managed llama.cpp supports Linux and macOS; on Windows install it yourself")
+        raise RuntimeError(f"managed llama.cpp supports Linux, macOS and Windows, not {system}")
     if arch in ("aarch64", "arm64"):
         v = "ubuntu-vulkan-arm64" if shutil.which("vulkaninfo") else "ubuntu-arm64"
         return {"variant": v, "assets": [f"llama-{tag}-bin-{v}.tar.gz"], "why": "ARM64 build"}
@@ -68,6 +70,27 @@ def pick_build(info: dict | None = None) -> dict:
     return {"variant": "ubuntu-x64", "assets": [f"llama-{tag}-bin-ubuntu-x64.tar.gz"], "why": "CPU build"}
 
 
+def _pick_windows(tag: str, arch: str, vendor: str | None) -> dict:
+    """Windows x64 prebuilts from the same pinned release: CUDA (plus its runtime zip), Vulkan, or CPU."""
+    w = catalog()["llamacpp"].get("windows", {})
+    if arch not in ("amd64", "x86_64"):
+        v = "win-cpu-arm64"
+        return {"variant": v, "assets": [w.get("arm64", "llama-{tag}-bin-win-cpu-arm64.zip").format(tag=tag)], "why": "ARM64 CPU build"}
+    if vendor == "nvidia":
+        drv = _nvidia_driver_major() or 0
+        cuda = w.get("cuda_new", "13.1") if drv >= 580 else w.get("cuda", "12.4")
+        v = f"win-cuda-{cuda}-x64"
+        return {"variant": v, "assets": [f"llama-{tag}-bin-{v}.zip", w.get("cudart", "cudart-llama-bin-{v}.zip").format(v=v, tag=tag)],
+                "why": f"CUDA {cuda} build for your NVIDIA GPU (driver {drv})"}
+    if vendor in ("amd", "intel"):
+        return {"variant": "win-vulkan-x64", "assets": [f"llama-{tag}-bin-win-vulkan-x64.zip"],
+                "why": "Vulkan build (works on AMD and Intel GPUs)"}
+    return {"variant": "win-cpu-x64", "assets": [f"llama-{tag}-bin-win-cpu-x64.zip"], "why": "CPU build"}
+
+
+EXE = ".exe" if procs.WINDOWS else ""
+
+
 def install_dir(variant: str) -> Path:
     return root() / f"{catalog()['llamacpp']['tag']}-{variant}"
 
@@ -77,7 +100,7 @@ def lib_dirs(binary: Path) -> list[str]:
     dirs = [str(binary.parent)]
     if root() in binary.parents:
         install = next(p for p in binary.parents if p.parent == root())
-        dirs += [str(d) for d in install.iterdir() if d.is_dir() and any(d.glob("*.so*"))]
+        dirs += [str(d) for d in install.iterdir() if d.is_dir() and (any(d.glob("*.so*")) or any(d.glob("*.dll")))]
     return list(dict.fromkeys(dirs))
 
 
@@ -85,16 +108,21 @@ def devices(binary: Path | None = None) -> str:
     binary = binary or server_binary()
     if not binary:
         return ""
-    env = {**os.environ, "LD_LIBRARY_PATH": ":".join(lib_dirs(binary))}
-    r = subprocess.run([str(binary), "--list-devices"], capture_output=True, text=True, env=env, timeout=30)
+    r = subprocess.run([str(binary), "--list-devices"], capture_output=True, text=True, env=_env(binary), timeout=30)
     return r.stdout + r.stderr
+
+
+def _env(binary: Path) -> dict:
+    """Where the server finds its shared libraries: LD_LIBRARY_PATH on Linux, PATH (DLL search) on Windows."""
+    var, sep = ("PATH", ";") if procs.WINDOWS else ("LD_LIBRARY_PATH", ":")
+    return {**os.environ, var: sep.join(lib_dirs(binary) + [os.environ.get(var, "")])}
 
 
 def server_binary() -> Path | None:
     """Tandem's own install first, then one on PATH."""
     if root().exists():
-        for d in sorted(root().iterdir(), reverse=True):
-            for p in d.rglob("llama-server"):
+        for d in sorted((x for x in root().iterdir() if x.is_dir()), reverse=True):
+            for p in d.rglob("llama-server" + EXE):
                 if os.access(p, os.X_OK):
                     return p
     found = shutil.which("llama-server")
@@ -146,10 +174,32 @@ def download(url: str, dest: Path, job=None, sha256: str | None = None, expected
     return dest
 
 
-def _safe_extract(tgz: Path, into: Path) -> None:
+def _safe_extract(archive: Path, into: Path) -> None:
     into.mkdir(parents=True, exist_ok=True)
-    with tarfile.open(tgz) as t:
+    if archive.suffix == ".zip":  # Windows builds
+        import zipfile
+        top = into.resolve()
+        with zipfile.ZipFile(archive) as z:
+            for m in z.infolist():
+                dest = (into / m.filename).resolve()
+                if m.filename.startswith(("/", "\\")) or (dest != top and top not in dest.parents):
+                    raise RuntimeError(f"refusing to extract {m.filename!r} outside the install folder")
+            z.extractall(into)
+        return
+    with tarfile.open(archive) as t:
         t.extractall(into, filter="data")  # refuses absolute paths, .. and device files
+
+
+def release_digests(tag: str) -> dict[str, str]:
+    """SHA-256 of each asset of the pinned llama.cpp release, as GitHub publishes it ("digest": "sha256:...")."""
+    try:
+        r = httpx.get(f"https://api.github.com/repos/ggml-org/llama.cpp/releases/tags/{tag}", timeout=30,
+                      headers={"Accept": "application/vnd.github+json", "User-Agent": "Tandem"}, follow_redirects=True)
+        r.raise_for_status()
+    except httpx.HTTPError:
+        return {}
+    return {a["name"]: a["digest"].split(":", 1)[1] for a in r.json().get("assets", [])
+            if str(a.get("digest") or "").startswith("sha256:")}
 
 
 def install(job=None, info: dict | None = None) -> dict:
@@ -158,9 +208,13 @@ def install(job=None, info: dict | None = None) -> dict:
     dest = install_dir(build["variant"])
     if job:
         job.message = build["why"]
+    digests = release_digests(cat["tag"])
     for asset in build["assets"]:
+        want = digests.get(asset) or (cat.get("sha256") or {}).get(asset)
+        if not want:
+            raise RuntimeError(f"no published SHA-256 for {asset}; not installing an unverified build")
         tgz = root() / "downloads" / asset
-        download(cat["url"].format(tag=cat["tag"], asset=asset), tgz, job)
+        download(cat["url"].format(tag=cat["tag"], asset=asset), tgz, job, sha256=want)
         _safe_extract(tgz, dest)
         tgz.unlink()
     binary = server_binary()
@@ -221,10 +275,9 @@ def log_file(port: int) -> Path:
 def running_pid(port: int) -> int | None:
     try:
         pid = int(pid_file(port).read_text())
-        os.kill(pid, 0)
-        return pid
     except (OSError, ValueError):
         return None
+    return pid if procs.pid_alive(pid) else None
 
 
 def server_args(binary: Path, model: Path, port: int, alias: str, *, ctx: int, gpu_layers: int | None = None,
@@ -254,12 +307,11 @@ def start(model: Path, port: int, alias: str, *, ctx: int = 32768, gpu_layers: i
     if not model.exists():
         raise FileNotFoundError(f"model file missing: {model}")
     root().mkdir(parents=True, exist_ok=True)
-    env = {**os.environ, "LD_LIBRARY_PATH": ":".join(lib_dirs(binary) + [os.environ.get("LD_LIBRARY_PATH", "")])}
     log = open(log_file(port), "w")  # noqa: SIM115 (the child owns it)
     proc = subprocess.Popen(server_args(binary, model, port, alias, ctx=ctx, gpu_layers=gpu_layers,
                                         cpu_moe=cpu_moe, embedding=embedding),
-                            stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env,
-                            start_new_session=True)
+                            stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=_env(binary),
+                            **procs.spawn_kwargs())
     pid_file(port).write_text(str(proc.pid))
     return proc.pid
 
@@ -287,14 +339,7 @@ def stop(port: int) -> bool:
     pid = running_pid(port)
     if not pid:
         return False
-    try:
-        os.killpg(pid, signal.SIGTERM)
-        for _ in range(50):
-            time.sleep(0.1)
-            os.kill(pid, 0)
-        os.killpg(pid, signal.SIGKILL)
-    except OSError:
-        pass
+    procs.stop_tree(pid, grace_s=5.0)  # SIGTERM to the group, or taskkill /T; forced after 5 s
     pid_file(port).unlink(missing_ok=True)
     return True
 
@@ -347,9 +392,8 @@ def stop_all(cfg) -> None:
     """Signal both servers first, then wait, so shutdown takes one grace period, not two."""
     ports = [p for p in (cfg.local.port, cfg.local.embed_port) if running_pid(p)]
     for p in ports:
-        try:
-            os.killpg(running_pid(p), signal.SIGTERM)
-        except (OSError, TypeError):
-            pass
+        pid = running_pid(p)
+        if pid:
+            procs.terminate_tree(pid)
     for p in ports:
         stop(p)

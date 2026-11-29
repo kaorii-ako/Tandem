@@ -32,11 +32,12 @@ def path_matches(scope: str | None, pattern: str) -> bool:
     """'~/a/**' matches ~/a and everything below it; other globs use fnmatch."""
     if not scope:
         return False
-    scope = _norm(scope)
-    if pattern.endswith("/**"):
-        base = _norm(pattern[:-3])
-        return scope == base or scope.startswith(base.rstrip("/") + "/")
-    return fnmatch.fnmatch(scope, os.path.expanduser(pattern)) or scope == _norm(pattern)
+    scope = os.path.normcase(_norm(scope))  # normcase: Windows paths ignore case and use either slash
+    if pattern.endswith(("/**", "\\**")):
+        base = os.path.normcase(_norm(pattern[:-3]))
+        sep = os.path.sep  # "\\" on Windows, where normcase also turned every "/" into it
+        return scope == base or scope.startswith(base.rstrip(sep) + sep)
+    return fnmatch.fnmatch(scope, os.path.normcase(os.path.expanduser(pattern))) or scope == os.path.normcase(_norm(pattern))
 
 
 def _match(rule, task) -> str | None:

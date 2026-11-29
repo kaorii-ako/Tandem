@@ -171,6 +171,8 @@ class Notifier:
             sp = self.conn.execute("SELECT space_id FROM tasks WHERE id=?", (r["task_id"],)).fetchone() \
                 if r["task_id"] else None
             wanted = set(space_events(self.conn, sp[0] if sp else None) or self.cfg.notify.events)
+            if d and d[0] == "notify" and self.cfg.proactive.quiet_now():
+                d = None  # quiet hours: reports wait in the app's chat instead of buzzing a phone
             if d and d[0] in wanted and channels(self.cfg):
                 kind, key, title, text = d
                 if time.time() - self.sent.get(key, 0) >= window:

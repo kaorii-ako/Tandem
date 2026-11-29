@@ -11,34 +11,93 @@ relies on a model's own opinion of how confident it is.
 Everything an agent changes lands in a sandbox as a diff you apply or discard. Anything with outside
 effects waits for your approval. Private work never leaves your machine.
 
-## Quick start
+## Download and install
+
+Releases have three files, each with a SHA-256 sum next to it.
+
+**Windows 10 and 11 (x64)**
+
+- `Tandem-<version>-windows-x64-setup.exe`: double-click it. It installs for you only (no admin rights) into
+  `%LOCALAPPDATA%\Programs\Tandem`, adds Tandem to the Start menu, and can start Tandem when you sign in and add
+  the `tandem` command to your PATH (both are checkboxes). Uninstalling keeps your data in `%APPDATA%\Tandem`
+  unless you choose to delete it.
+- `Tandem-<version>-windows-x64-portable.zip`: unzip anywhere and run `Tandem.exe`. The console command next to it
+  is `tandem.com` (in a terminal, `tandem doctor` finds it).
+- Tandem keeps agents' changes reviewable with Git: install [Git for Windows](https://git-scm.com) if you don't
+  have it. Edge is used for the app window.
+
+**Linux (x86_64: Bazzite, Fedora, Ubuntu 22.04 or newer)**
+
+```sh
+chmod +x Tandem-<version>-x86_64.AppImage
+./Tandem-<version>-x86_64.AppImage                # opens the app
+./Tandem-<version>-x86_64.AppImage app --install  # adds Tandem to your app menu
+./Tandem-<version>-x86_64.AppImage doctor         # any argument runs the tandem command line
+```
+
+If your system has no FUSE (some containers and minimal installs), add `--appimage-extract-and-run`:
+`./Tandem-<version>-x86_64.AppImage --appimage-extract-and-run`.
+
+Double-clicking starts Tandem's background service if it isn't running (one per data folder) and opens the window.
+Closing the window leaves agents working; **Quit Tandem** in the menu (or `tandem stop`) stops the service. Your
+data lives in `~/.tandem` on Linux and macOS, `%APPDATA%\Tandem` on Windows (`TANDEM_HOME` overrides both).
+
+## From source
 
 ```sh
 uv venv -p 3.12 && uv pip install -e .
 source .venv/bin/activate # puts `tandem` on your PATH (once per terminal)
-tandem app --install      # adds Tandem to your app menu, then: open it from there
+tandem app --install      # adds Tandem to your app menu (Start menu on Windows), then: open it from there
 tandem app                # or open it now (starts Tandem in the background if needed)
-tandem service install    # optional: start Tandem at login (systemd user unit / launchd)
+tandem service install    # optional: start Tandem at login (systemd user unit / launchd / Task Scheduler)
 ```
 
 ## The app
 
-Tandem is a desktop app. It opens in its own window: a chromeless app window of a Chrome, Chromium, Brave or
-Edge you already have, or your default browser otherwise. There is an icon in your application menu.
+Tandem opens in its own window to one screen: a thin top bar, one conversation and a box to type in. There is no
+sidebar and no tabs. Everything else is a card in the chat, a command, or one of two sheets.
 
-- **Chat** is home. Ask for something in plain words, pick a folder, and mark it Private or Plan first if you
-  want. Your local model takes it first. Each reply shows who is working on it (and why Claude stepped in, if it
-  did), asks for your OK inline before anything with outside effects, and ends with the changed files and
-  **Review / Apply to folder / Discard**. Ideas from the proactive loop arrive as messages you can accept.
-- **Tasks**: every task with its full attempt history, diffs, the approval queue and the audit log.
-- **Spaces**: School, Dev, Life, Stocks or your own, each with its own agents, memory, accounts and alerts.
-- **Stocks**: a watchlist, price alerts and a paper-trading desk (no real money).
-- **Models**: what's running, the last test result, and quantized models ranked for your machine. **Get and
-  use** downloads one (verified), restarts llama.cpp, tests it, and switches.
-- **Memory**: search what agents remember, and teach standing instructions only you can add.
-- **Settings**: harness, Claude on/off, sign-in and ask-first, spending caps, alerts, connected accounts,
-  proactive ideas.
-- **Stop all agents** is always in the sidebar.
+- **Chat.** Ask for something in plain words. Your local model takes it first. Under each reply a quiet line says
+  who did the work and why (for example "Local · Qwen3.6 35B-A3B", or "Claude · after tests failed"). Anything with
+  outside effects (an email, a Linear issue, a push) shows up as an approval card with the exact arguments and
+  **Approve / Reject**. When the local model can't finish, a card says why and asks **Use Claude for this** or
+  **Keep it local**. Changes land in a sandbox and come back as a card with each file's +/− lines, **Review**
+  (a per-file diff), **Apply to folder** and **Discard**. Ideas from the proactive loop arrive as cards you can
+  accept or decline with a line of feedback. You can keep typing while tasks run; a slim tray above the box lists
+  the ones scrolled out of view, each with Cancel.
+- **The box.** Enter sends, Shift+Enter is a new line. **+** sets this message's space, folder, Private (never
+  leaves the machine), Plan first, Claude reviews, and **Done when** lines: a command in `backticks` must pass in
+  the sandbox (or the attempt fails, like a failing test); other lines are checked by the local model afterwards,
+  and while a command fails, Apply stays off. Type `/` for commands: `/new`, `/today`, `/tasks`, `/approvals`,
+  `/stocks`, `/analyze NVDA`, `/compare NVDA AMD`, `/watchlist`, `/journal`, `/repo`, `/ci`, `/pr`,
+  `/review <path or PR>`, `/about`, `/memory`, `/models`, `/spaces`, `/settings`, `/account`, `/claude <id>`,
+  `/stop`, and your own playbooks.
+- **Spaces are modes.** Life, Dev, Stocks or your own (General is the default). Switch with the space name in the
+  top bar, the space pill, or Ctrl/Cmd+1 to 9. An empty chat shows a **Today** card for the space, built only from
+  real data: calendar, coursework, email waiting for a reply and issues due (Life); failing CI, pull requests and
+  changes to review (Dev); the market, the paper account, setups and price alerts (Stocks). A source that isn't
+  connected is left out, never filled in. In a Life space, "remind me …" or "todo …" becomes a Linear issue after
+  one approval (or a local reminder if Linear isn't connected). Agent reports arrive in their space's chat.
+- **Chats.** Start a new chat from the mark in the top bar (Ctrl/Cmd+Shift+O); find old ones under **Chats** in the
+  menu or in the command palette (Ctrl/Cmd+K), which searches commands, chats, tasks, spaces and settings.
+- **Activity** (the needs-you count, `/tasks`, or the menu): approvals, tasks waiting for Claude and ideas at the
+  top, then running and recent tasks with their full attempt history, route reasons and diffs.
+- **Settings** (Ctrl/Cmd+, or the menu): one page with General (theme, harness, Claude, sign-in, ask-first,
+  spending caps), Models (what's running, quantized models ranked for your machine, **Get and use**), Memory
+  (**About you**, standing instructions, search), Spaces and agents, Stocks (watchlist, alerts, rules), Alerts,
+  Connected accounts, Folders, Account and People (public mode), Advanced (audit log and chain check, proactive
+  ideas, quiet hours, what the idea loop has learned) and Keyboard shortcuts.
+- **About you.** A short document only you write (goals, current projects, people who matter, preferences,
+  constraints) that every agent reads, so they work toward what you actually want. Fill it in Settings › Memory or
+  answer a few questions with `/about`. It stays on your machine unless you turn on sharing with Claude, and
+  nothing an agent reads (a file, a page, an email) can change it.
+- **Playbooks.** Save any message from its "⋯" menu as a named playbook for its space (with its folder and done-when
+  lines) and run it later as `/name`. Three examples ship switched off.
+- **Stop all agents** is always in the top bar. One click halts every agent; a red strip then says so, with Resume.
+  Ctrl/Cmd+Shift+. does the same.
+
+Dark is the default; a light theme follows your system, or pick one in Settings › General. The whole app works with
+the keyboard and on a phone.
 
 Onboarding reads your machine (OS, CPU, RAM, GPU and VRAM, disk), finds every local model server that is
 running, recommends a model that fits, and **tests it live**: tokens per second, whether it returns valid
@@ -89,7 +148,7 @@ Claude always runs in Tandem's own loop so spend caps stay exact.
 
 | Method | How you sign in |
 |---|---|
-| Anthropic account | `tandem claude login`, which opens Anthropic's sign-in page in your browser; **Continue with Google** works. Uses Anthropic's official `ant` CLI, which Tandem installs and checksum-verifies if needed. |
+| Anthropic account | `tandem claude login`, which opens Anthropic's sign-in page in your browser; **Continue with Google** works. Uses Anthropic's official `ant` CLI, which Tandem installs and checksum-verifies if needed. Linux and macOS only (there is no Windows build of `ant`); on Windows use an API key or Google Cloud. |
 | Google Cloud | Claude on Google Cloud (Anthropic managed). `tandem claude login --google`: Google sign-in via `gcloud`, billed to your Cloud project. |
 | Vertex AI | Claude on Google's Vertex AI, with the same Google sign-in. |
 | API key | `ANTHROPIC_API_KEY` in your environment. |
@@ -136,8 +195,8 @@ network-less podman container when available; otherwise every shell command need
 
 - Spend caps per task and per day, checked before each Claude call is sent.
 - Step limits and stuck-loop detection.
-- A kill switch (`tandem kill`, **Stop all agents** in the app, or `/kill` in Telegram) halts every agent in
-  under a second.
+- A kill switch (`tandem kill`, **Stop all agents** in the app's top bar, or `/kill` in Telegram) halts every agent
+  in under a second, on Linux, macOS and Windows.
 - An append-only, hash-chained audit log of every model call, tool call and decision (`tandem audit --verify`).
 - Files, web pages, emails and webhook payloads are untrusted data, never instructions. See
   [THREAT_MODEL.md](THREAT_MODEL.md).
@@ -150,7 +209,8 @@ can't become procedures, and never change permissions. Consolidation runs nightl
 
 Triggers: cron `schedules`, file `watches` and authenticated `webhooks`. With `proactive.enabled`, an idle
 loop **proposes** tasks (rate-limited). You accept or decline them with feedback, and it never runs anything
-beyond L1.
+beyond L1. During quiet hours (`proactive.quiet_hours`, default 22:00 to 08:00) ideas and agent reports wait in the
+app instead of buzzing your phone; problems still alert.
 
 ## Alerts
 
@@ -182,6 +242,7 @@ sandbox and approvals as anything else, and its report is sent to you when it fi
 | CI and PR watcher | failing GitHub Actions runs (with the failing step and log), PRs waiting for you | every 2 hours |
 | Daily brief | calendar, email needing a reply, Linear issues due this week | daily 07:45 |
 | Stocks screener | a note on the paper desk's setups and positions | after each daily desk run |
+| Weekly goal check-in | what moved this week toward each goal in About you, from real tasks, issues and events only | Sundays 18:00, off until you turn it on |
 
 ```sh
 tandem space add School
@@ -221,9 +282,12 @@ money. After each US close the desk:
    sells a third at 3R and the rest on a close below the 10 EMA;
 5. sends you a summary.
 
-Optionally (**Stocks → Rules → Paper-short**, off by default) the desk also shorts very extended stocks that
+Optionally (**Settings › Stocks › Rules › Paper-short**, off by default) the desk also shorts very extended stocks that
 close back under their 10 EMA, at half size, with the stop at the day's high or 3% and the same exits mirrored.
-All the rules are editable in the Rules panel.
+All the rules are editable in Settings › Stocks › Rules. In the chat, `/analyze NVDA` draws the last 120 days with the
+10 and 20 EMA, the 50 SMA and the AVWAP from the last swing low, the trend checks, the setup (or why there isn't one)
+and the stop and size the paper desk would use; `/compare`, `/watchlist` and `/journal` (win rate, average R,
+expectancy, best and worst) work the same way. Every number comes from code, never from a model.
 
 The rules are a fixed reading of third-party summaries of Martin Luk's and Ariel Hernandez's momentum swing
 styles. Both trade by judgment, and neither made or checked these rules. Not investment advice.
@@ -258,7 +322,7 @@ Read the public-mode section of [THREAT_MODEL.md](THREAT_MODEL.md) before you ex
 
 ## Commands
 
-`init` `doctor` `up` `app` `run` `team` `show` `status` `board` `kill [--release]` `approvals` `approve` `reject`
+`init` `doctor` `up` `stop` `app` `selftest` `run` `team` `show` `status` `board` `kill [--release]` `approvals` `approve` `reject`
 `allow-claude` `diff` `apply` `discard` `proposals` `accept` `decline` `memory add|search|consolidate`
 `audit [--verify]` `models [pull]` `llama install|start|stop|status` `claude login|status|verify`
 `harness status|setup` `service install|uninstall|status` `notify status|test` `spaces`
@@ -267,7 +331,8 @@ Read the public-mode section of [THREAT_MODEL.md](THREAT_MODEL.md) before you ex
 
 ## Configuration
 
-One YAML file, `~/.tandem/tandem.yaml` (override with `TANDEM_CONFIG`; state lives in `TANDEM_HOME`). See
+One YAML file, `~/.tandem/tandem.yaml` (`%APPDATA%\Tandem\tandem.yaml` on Windows; override with
+`TANDEM_CONFIG`; state lives in `TANDEM_HOME`). See
 [tandem.example.yaml](tandem.example.yaml). Secrets are never written to it: only the names of the
 environment variables that hold them (`ANTHROPIC_API_KEY` by default). The values come from your environment
 or from Tandem's encrypted store (`tandem secret set`, or the token fields in Settings). Claude model names and prices are
@@ -285,6 +350,17 @@ The evals run the real router and agent loop against scripted models: 33 labelle
 file, malicious web page, poisoned memory, runaway loop, budget exhaustion).
 
 Layout: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Visual system: [DESIGN.md](DESIGN.md).
+
+Check the app in a real browser (dev only: Playwright, axe-core and demo data with a fake model):
+
+```sh
+uv pip install playwright && .venv/bin/python scripts/ui_check.py   # screenshots land in ui-shots/
+.venv/bin/python scripts/demo_server.py --home /tmp/tandem-demo     # or just run the demo and look around
+```
+
+Build the downloads yourself: `scripts/build_appimage.sh` (Linux, also smoke-tests the AppImage) and
+`scripts/build_windows.ps1` (Windows: installer and portable zip). Tags `v*` build both in GitHub Actions
+(`.github/workflows/release.yml`).
 
 ## License
 

@@ -4,12 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="tandem-token" content="{{TOKEN}}">
-<meta name="color-scheme" content="dark">
+<meta name="color-scheme" content="dark light">
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
 <title>Set up Tandem</title>
 <link rel="preload" href="/static/fonts/atkinson-next-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/static/app.css">
+<script src="/static/theme.js"></script>
 </head>
-<body>
+<body class="onb">
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
   <defs>
     <symbol id="i-next" viewBox="0 0 24 24"><path d="M4 11h12.2l-5.6-5.6L12 4l8 8-8 8-1.4-1.4 5.6-5.6H4z"/></symbol>
@@ -33,14 +35,14 @@
 </svg>
 
 <header class="strip">
-  <a class="wordmark" href="/">Tandem</a>
+  <a class="wordmark" href="/"><img src="/static/icon.svg" alt="" width="22" height="22">Tandem</a>
   <span class="where"><span class="dot" aria-hidden="true"></span>Running on this machine at 127.0.0.1</span>
 </header>
 
 <div class="band" role="region" aria-label="Current step">
-  <div class="gate" aria-hidden="true"><span class="flapwrap"><span class="flap" id="gate">1</span></span></div>
   <div class="title">
-    <h1><span class="flapwrap"><span class="flap" id="band-title">Your machine</span></span></h1>
+    <p class="kicker" id="gate">Step 1 of 5</p>
+    <h1 id="band-title">Your machine</h1>
     <p class="sub" id="band-sub">Reading your hardware</p>
   </div>
   <div class="next"><button class="btn" id="next" type="button" disabled>
@@ -131,7 +133,7 @@
       <h2>Try it</h2>
       <div class="codeline"><span id="try-cmd">tandem run "Summarize README.md" --scope .</span>
         <button class="btn small quiet" type="button" data-copy="try-cmd">Copy</button></div>
-      <div class="actions"><a class="btn on-ground" href="/dashboard">Open the dashboard<svg aria-hidden="true"><use href="#i-next"/></svg></a></div>
+      <div class="actions"><a class="btn on-ground" href="/app">Open Tandem<svg aria-hidden="true"><use href="#i-next"/></svg></a></div>
     </div>
   </section>
 

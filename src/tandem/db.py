@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import secrets
 import sqlite3
+import threading
 import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -11,8 +12,10 @@ from pathlib import Path
 
 from .config import home
 
-SCHEMA = (Path(__file__).parent / "schema.sql").read_text()
-VERSION = 8
+from . import resources
+
+SCHEMA = resources.path("schema.sql").read_text()
+VERSION = 9
 
 # Additive migrations, applied in order to databases created at an older version.
 MIGRATIONS = {
@@ -93,11 +96,74 @@ MIGRATIONS = {
     8: [  # paper shorts (very extended stocks that lose the 10 EMA), off unless stocks.allow_shorts
         "ALTER TABLE paper_positions ADD COLUMN side TEXT NOT NULL DEFAULT 'long' CHECK (side IN ('long','short'))",
     ],
+    9: [  # chat-first app: several chats (threads), space kinds and tints, "done when" criteria, playbooks
+        """CREATE TABLE threads (
+             id TEXT PRIMARY KEY, owner_id TEXT, title TEXT NOT NULL, space_id TEXT,
+             created_at TEXT NOT NULL, updated_at TEXT NOT NULL, archived INTEGER NOT NULL DEFAULT 0)""",
+        "CREATE INDEX threads_owner ON threads(owner_id, updated_at)",
+        "ALTER TABLE chat ADD COLUMN thread_id TEXT",
+        "ALTER TABLE chat ADD COLUMN kind TEXT",  # NULL = a plain message; e.g. stocks_summary for a desk card
+        "ALTER TABLE chat ADD COLUMN data TEXT",  # JSON numbers for a card (written by code, never by a model)
+        "CREATE INDEX chat_thread ON chat(thread_id, id)",
+        # every existing message goes into one thread per owner, titled "Earlier"
+        """INSERT INTO threads (id, owner_id, title, space_id, created_at, updated_at)
+             SELECT lower(hex(randomblob(12))), owner_id, 'Earlier', NULL, MIN(created_at), MAX(created_at)
+             FROM chat GROUP BY owner_id""",
+        "UPDATE chat SET thread_id = (SELECT t.id FROM threads t WHERE t.owner_id IS chat.owner_id AND t.title='Earlier')",
+        "ALTER TABLE spaces ADD COLUMN kind TEXT DEFAULT 'general'",  # life | dev | stocks | general
+        "ALTER TABLE spaces ADD COLUMN tint TEXT",  # one of the preset hue names, or NULL for the default accent
+        "UPDATE spaces SET kind='life' WHERE lower(name) IN ('life','school')",
+        "UPDATE spaces SET kind='dev' WHERE lower(name) IN ('dev','code','work')",
+        "UPDATE spaces SET kind='stocks' WHERE lower(name) IN ('stocks','trading','markets')",
+        "ALTER TABLE tasks ADD COLUMN criteria TEXT",  # JSON list of "done when" lines and their results
+        """CREATE TABLE playbooks (
+             id TEXT PRIMARY KEY, owner_id TEXT, space_id TEXT, name TEXT NOT NULL, text TEXT NOT NULL,
+             scope_dir TEXT, criteria TEXT NOT NULL DEFAULT '[]', enabled INTEGER NOT NULL DEFAULT 1,
+             example INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)""",
+        "CREATE INDEX playbooks_owner ON playbooks(owner_id, name)",
+    ],
 }
 
 
 class Conn(sqlite3.Connection):
+    """One connection serves the web thread pool and the daemon's event loop. Every statement, and every
+    transaction from BEGIN to COMMIT, holds one re-entrant lock, so threads never land inside each other's
+    transaction and lastrowid always belongs to the statement that set it. Statements are short; nothing
+    awaits while holding the lock (tx() is a plain `with`)."""
     has_vec = False
+
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self.lock = threading.RLock()
+
+    def execute(self, *a, **k):
+        return self._retry(super().execute, a, k)
+
+    def executemany(self, *a, **k):
+        return self._retry(super().executemany, a, k)
+
+    def _retry(self, fn, a, k):
+        """Run one statement under the lock. SQLite's own busy wait is short (BUSY_MS); when another process holds
+        the write lock, wait here with the lock released, so other threads (the event loop) keep going."""
+        deadline = time.monotonic() + BUSY_WAIT_S
+        while True:
+            with self.lock:
+                try:
+                    return fn(*a, **k)
+                except sqlite3.OperationalError as e:
+                    # inside our own transaction there is nothing to wait for: the lock is already ours
+                    if not _busy(e) or self.in_transaction or time.monotonic() > deadline:
+                        raise
+            time.sleep(0.02)
+
+
+BUSY_MS = 50  # SQLite waits this long for another process's write lock while holding ours...
+BUSY_WAIT_S = 10.0  # ...then we retry with ours released, up to this long in all
+
+
+def _busy(e: Exception) -> bool:
+    m = str(e).lower()
+    return "locked" in m or "busy" in m
 
 
 def now() -> str:
@@ -112,12 +178,14 @@ def new_id() -> str:
 def connect(path: Path | str | None = None, embed_dim: int = 768) -> Conn:
     path = Path(path) if path else home() / "tandem.db"
     path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path, timeout=10, isolation_level=None,
-                           check_same_thread=False, factory=Conn)
+    # One connection serves the web thread pool and the daemon. sqlite3's statement cache would hand the same
+    # prepared statement to two threads running the same SQL ("bad parameter or other API misuse"), so it is off.
+    conn = sqlite3.connect(path, timeout=BUSY_MS / 1000, isolation_level=None,
+                           check_same_thread=False, factory=Conn, cached_statements=0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
-    conn.execute("PRAGMA busy_timeout=10000")
+    conn.execute(f"PRAGMA busy_timeout={BUSY_MS}")
     try:
         import sqlite_vec
         conn.enable_load_extension(True)
@@ -162,17 +230,66 @@ def _split(script: str) -> list[str]:
 
 @contextmanager
 def tx(conn: sqlite3.Connection):
-    """BEGIN IMMEDIATE ... COMMIT. Re-entrant: nested use joins the outer transaction."""
-    if conn.in_transaction:
-        yield conn
+    """BEGIN IMMEDIATE ... COMMIT. Re-entrant: nested use (same thread) joins the outer transaction. The
+    connection's lock is held from BEGIN to COMMIT, so another thread waits instead of joining or ending this
+    one; while another *process* holds the write lock, the wait happens with our lock released, so the event
+    loop and other threads keep running."""
+    lock = getattr(conn, "lock", None)
+    if lock is None:  # a plain sqlite3 connection (tools)
+        if conn.in_transaction:
+            yield conn
+            return
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield conn
+        except BaseException:
+            _end(conn, "ROLLBACK")
+            raise
+        _commit(conn)
         return
-    conn.execute("BEGIN IMMEDIATE")
+    deadline = time.monotonic() + BUSY_WAIT_S
+    while True:
+        lock.acquire()
+        if conn.in_transaction:  # nested, same thread: join the outer transaction
+            try:
+                yield conn
+            finally:
+                lock.release()
+            return
+        try:
+            sqlite3.Connection.execute(conn, "BEGIN IMMEDIATE")
+            break
+        except sqlite3.OperationalError as e:
+            lock.release()
+            if not _busy(e) or time.monotonic() > deadline:
+                raise
+            time.sleep(0.02)
     try:
         yield conn
     except BaseException:
-        conn.execute("ROLLBACK")
+        _end(conn, "ROLLBACK")
         raise
-    conn.execute("COMMIT")
+    else:
+        _commit(conn)
+    finally:
+        lock.release()
+
+
+def _end(conn, sql: str) -> None:
+    """ROLLBACK only if a transaction is still open: SQLite ends it by itself after a full disk or an I/O
+    error, and a second ROLLBACK would hide the real error."""
+    if conn.in_transaction:
+        sqlite3.Connection.execute(conn, sql)
+
+
+def _commit(conn) -> None:
+    """A COMMIT that fails (a deferred foreign key, a full disk) must not leave the shared connection inside the
+    transaction: every later write would silently join it and never commit."""
+    try:
+        sqlite3.Connection.execute(conn, "COMMIT")
+    except BaseException:
+        _end(conn, "ROLLBACK")
+        raise
 
 
 def row(conn, sql: str, *args) -> sqlite3.Row | None:

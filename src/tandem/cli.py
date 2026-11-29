@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from pathlib import Path
 import json
 import sys
 
@@ -263,10 +264,12 @@ def cmd_up(a) -> int:
     from .web.app import create_app
     cfg = config.load()
     port = a.port or cfg.daemon.port
-    conn = _conn(cfg)
-    if killswitch.daemon_pid():
-        print(f"a Tandem daemon is already running (pid {killswitch.daemon_pid()})")
+    from .system.procs import InstanceLock
+    lock = InstanceLock(config.home() / "daemon.lock")
+    if not lock.acquire() or killswitch.daemon_pid():
+        print(f"a Tandem daemon is already running (pid {killswitch.daemon_pid() or '?'})")
         return 1
+    conn = _conn(cfg)
     from .notify import Notifier
     from .proposals import Proposer
     from .scheduler import Scheduler
@@ -290,6 +293,7 @@ def cmd_up(a) -> int:
     app = create_app(conn, daemon=daemon, port=port)
     server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning",
                                            proxy_headers=cfg.public.enabled, forwarded_allow_ips="127.0.0.1"))
+    app.state.quit = lambda: setattr(server, "should_exit", True)  # "Quit Tandem" in the app's menu
     where = "" if cfg.configured else "/onboarding"
     print(f"Tandem at http://127.0.0.1:{port}{where}   (Ctrl+C stops; `tandem kill` halts agents)")
 
@@ -316,7 +320,10 @@ def cmd_up(a) -> int:
             await hub.close()
             if cfg.local.managed:
                 llamacpp.stop_all(daemon.cfg)
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    finally:
+        lock.release()
     return 0
 
 
@@ -615,11 +622,17 @@ def cmd_diff(a) -> int:
 
 
 def cmd_apply(a) -> int:
-    from . import sandbox
+    from . import criteria, sandbox
     conn = _conn()
     tid, diff, ref = _last_diff(conn, a.task)
+    failed = [c["text"] for c in criteria.load(tasks.get(conn, tid))
+              if c.get("kind") == "command" and c.get("status") == "failed"]
+    if failed and not getattr(a, "force", False):  # same rule as the app: a failed done-when check needs --force
+        raise SystemExit(f"a done-when command failed ({failed[0][:80]}); review it, then tandem apply --force")
     sandbox.apply(sandbox.Sandbox.from_ref(ref), diff)
     audit.log(conn, "human:cli", "diff_applied", {"bytes": len(diff)}, task_id=tid)
+    if failed:
+        audit.log(conn, "human:cli", "applied_despite_failed_criteria", {"failed": failed[:5]}, task_id=tid)
     print("applied" if diff.strip() else "nothing to apply")
     return 0
 
@@ -845,9 +858,55 @@ def cmd_app(a) -> int:
     return 0
 
 
+def cmd_selftest(a) -> int:
+    """For packaged builds: are the bundled files there, and does the sqlite-vec extension load?"""
+    import json
+    import tempfile
+    from . import resources
+    from .db import connect
+    with tempfile.TemporaryDirectory() as d:
+        conn = connect(Path(d) / "selftest.db", embed_dim=4)
+        vec = bool(conn.has_vec)
+        vec_version = conn.execute("SELECT vec_version()").fetchone()[0] if vec else None
+        conn.close()
+    files = {f: resources.path(*f.split("/")).exists() for f in
+             ("web/static/app.html", "web/static/app.js", "web/static/fonts/atkinson-next-latin.woff2", "schema.sql",
+              "system/catalog.yaml", "agent/pi.Containerfile")}
+    out = {"version": resources.version(), "frozen": resources.frozen(), "sqlite_vec": vec, "vec_version": vec_version,
+           "files": files, "home": str(config.home())}
+    print(json.dumps(out, indent=2))
+    return 0 if vec and all(files.values()) else 1
+
+
+def cmd_stop(a) -> int:
+    """Quit the background service cleanly (what "Quit Tandem" in the app's menu does)."""
+    import httpx
+    cfg = config.load()
+    port = a.port or cfg.daemon.port
+    tok = config.home() / "token"
+    if not tok.exists():
+        print("Tandem is not running")
+        return 0
+    try:
+        r = httpx.post(f"http://127.0.0.1:{port}/api/quit", headers={"X-Tandem-Token": tok.read_text().strip()},
+                       json={}, timeout=5)
+    except httpx.HTTPError:
+        print("Tandem is not running")
+        return 0
+    print("Tandem is stopping" if r.status_code == 200 else f"could not stop it: {r.status_code} {r.text[:200]}")
+    return 0 if r.status_code == 200 else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
+    from . import resources
     p = argparse.ArgumentParser(prog="tandem", description="Local models do the legwork. Claude steps in when it matters.")
+    p.add_argument("--version", action="version", version=f"tandem {resources.version()}")
     sub = p.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("selftest", help="check a packaged build: bundled files and the sqlite-vec extension")
+    s.set_defaults(fn=cmd_selftest)
+    s = sub.add_parser("stop", help="quit the background service cleanly (agents stop; sandboxes are kept)")
+    s.add_argument("--port", type=int)
+    s.set_defaults(fn=cmd_stop)
 
     s = sub.add_parser("run", help="run a task")
     s.add_argument("spec")
@@ -967,6 +1026,8 @@ def build_parser() -> argparse.ArgumentParser:
                         ("discard", cmd_discard, "delete a task's sandbox")):
         s = sub.add_parser(name, help=h)
         s.add_argument("task")
+        if name == "apply":
+            s.add_argument("--force", action="store_true", help="apply even though a done-when command failed")
         s.set_defaults(fn=fn)
 
     s = sub.add_parser("proposals", help="tasks the idle loop suggests")

@@ -40,6 +40,7 @@ def make_cfg(tmp: Path, d: dict) -> Config:
     cfg.budget.per_task_usd = d.get("per_task_usd", 1.0)
     cfg.router.pin_local = Match(tags=["private"], paths=[p.format(tmp=tmp) for p in d.get("pin_paths", [])])
     cfg.limits.max_steps = d.get("max_steps", 8)
+    cfg.proactive.quiet_hours = d.get("quiet_hours", "")  # tests must not depend on the time of day
     for rule in d.get("autonomy", []):
         cfg.autonomy.append(type(cfg).model_fields["autonomy"].annotation.__args__[0](
             path=rule["path"].format(tmp=tmp), level=rule.get("level", "L1"), tools=rule.get("tools", [])))

@@ -62,25 +62,10 @@ const icon = (id) => {
 const say = (msg) => { $("#live").textContent = msg; };
 const gb = (x) => (x == null ? "unknown" : `${x} GB`);
 
-// The split-flap: the one motion this world owns. Old text falls away, new text drops in.
+// Step titles and status words change in place (no animation): calm, and the same under reduced motion.
 function flap(el, text) {
-  text = String(text);
-  el.dataset.target = text;
-  if (el.textContent === text || el.dataset.flipping) return;
-  if (reduceMotion.matches) { el.textContent = text; return; }
-  el.dataset.flipping = "1";
-  const out = el.animate(
-    [{ transform: "rotateX(0deg)", opacity: 1 }, { transform: "rotateX(-88deg)", opacity: 0.3 }],
-    { duration: 90, easing: "cubic-bezier(0.55, 0, 1, 0.45)" });
-  out.onfinish = () => {
-    el.textContent = el.dataset.target;
-    el.animate(
-      [{ transform: "rotateX(88deg)", opacity: 0.3 }, { transform: "rotateX(0deg)", opacity: 1 }],
-      { duration: 150, easing: "cubic-bezier(0.23, 1, 0.32, 1)" }).onfinish = () => {
-        delete el.dataset.flipping;
-        if (el.textContent !== el.dataset.target) flap(el, el.dataset.target);
-      };
-  };
+  el.dataset.target = String(text);
+  el.textContent = String(text);
 }
 const flapEl = (text, cls = "") => h("span", { class: "flapwrap" }, h("span", { class: `flap ${cls}` }, text));
 
@@ -136,7 +121,7 @@ function go(n) {
     if (on && prev !== n) { void sec.offsetWidth; sec.classList.add(n > prev ? "enter-fwd" : "enter-back"); }
   }
   const s = STEPS[n - 1];
-  flap($("#gate"), n);
+  $("#gate").textContent = `Step ${n} of 5`;
   flap($("#band-title"), s.title);
   $("#back").hidden = n === 1 || state.saved;
   renderRoute();
@@ -162,7 +147,7 @@ function updateNext() {
     ? `${state.scopes.filter((x) => x.path.trim()).length} folder(s) granted` : "Optional: grant folders now or later";
   if (state.step === 5) {
     sub = state.saved ? `Written to ${state.configPath}` : "Read it, then write it";
-    if (state.saved) { label = "Open the dashboard"; }
+    if (state.saved) { label = "Open Tandem"; }
   }
   btn.disabled = !ok;
   $("#next-label").textContent = label;
@@ -171,7 +156,7 @@ function updateNext() {
 
 $("#next").addEventListener("click", async () => {
   if (state.step < 5) return go(state.step + 1);
-  if (state.saved) { location.href = "/dashboard"; return; }
+  if (state.saved) { location.href = "/app"; return; }
   await save();
 });
 $("#back").addEventListener("click", () => go(Math.max(1, state.step - 1)));

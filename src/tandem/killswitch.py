@@ -1,5 +1,11 @@
-"""Global kill switch. State is a file (survives restarts, visible to every process);
-the daemon is also signalled so it reacts immediately instead of on its next poll."""
+"""Global kill switch. State is a file (survives restarts, visible to every process on every OS).
+
+How it stops things, on Linux, macOS and Windows alike:
+- every model and tool call checks the file first (`check()` raises Killed), so an agent stops between steps;
+- the daemon polls the file every 0.1 s while anything runs and cancels every running task at once (in-flight
+  HTTP requests and child processes included), so nothing waits for the next step;
+- where the OS has SIGUSR1 (not Windows), the daemon is also signalled so an idle daemon reacts at once.
+The halt-time guarantee (under one second) therefore never depends on a signal."""
 from __future__ import annotations
 
 import asyncio
@@ -31,19 +37,22 @@ def check() -> None:
 
 
 def daemon_pid() -> int | None:
+    from .system.procs import pid_alive  # os.kill(pid, 0) would *terminate* the process on Windows
     try:
         pid = int(pid_file().read_text())
-        os.kill(pid, 0)
-        return pid
     except (OSError, ValueError):
         return None
+    return pid if pid_alive(pid) else None
 
 
 def _poke() -> None:
+    sig = getattr(signal, "SIGUSR1", None)
+    if sig is None:
+        return  # Windows: the daemon's 0.1 s poll of the kill file does it
     pid = daemon_pid()
     if pid and pid != os.getpid():
         try:
-            os.kill(pid, signal.SIGUSR1)
+            os.kill(pid, sig)
         except OSError:
             pass
 

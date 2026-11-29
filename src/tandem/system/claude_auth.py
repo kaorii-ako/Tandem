@@ -23,7 +23,8 @@ import yaml
 
 from ..config import home
 
-CATALOG = Path(__file__).with_name("catalog.yaml")
+from .. import resources
+CATALOG = resources.path("system", "catalog.yaml")
 URL = re.compile(r"https://\S+")
 
 
@@ -101,7 +102,9 @@ def status(cfg) -> dict:
     return {
         "auth": c.auth,
         "api_key": {"env": c.api_key_env, "present": bool(os.environ.get(c.api_key_env))},
-        "account": {"ant": ant_path(), "signed_in": account_signed_in(cfg), "profile": active_profile(cfg)},
+        # Anthropic publishes the `ant` CLI for Linux and macOS only, so this sign-in is hidden on Windows
+        "account": {"ant": ant_path(), "signed_in": account_signed_in(cfg), "profile": active_profile(cfg),
+                    "available": platform.system() != "Windows"},
         "google": {"gcloud": shutil.which("gcloud"), "signed_in": google_adc_present(),
                    "project": c.gcp_project, "workspace_id": c.gcp_workspace_id, "region": c.gcp_region},
     }

@@ -28,7 +28,8 @@ from ..db import now
 from ..system import detect as detect_mod
 from ..system import probe as probe_mod
 
-STATIC = Path(__file__).parent / "static"
+from .. import resources
+STATIC = resources.path("web", "static")
 MODEL_NAME = re.compile(r"^[\w.\-:/]{1,128}$")
 
 
@@ -99,6 +100,7 @@ class TaskIn(BaseModel):
     verify: str | None = None
     pin_local: bool = False
     team: bool = False
+    criteria: list[str] = []
 
 
 class NameIn(BaseModel):
@@ -142,6 +144,52 @@ class ChatIn(BaseModel):
     pin_local: bool = False
     team: bool = False
     review: bool = False
+    thread_id: str | None = None  # omitted: your most recent chat (or a new one if you have none)
+    new_thread: bool = False  # start a new chat with this message
+    criteria: list[str] = []  # "done when" lines
+
+class ApplyIn(BaseModel):
+    force: bool = False  # apply even though a "done when" command failed
+
+
+class CardIn(BaseModel):
+    """A chat command whose result is a card: /today, /stocks, /analyze, /compare, /watchlist, /journal."""
+    command: str
+    args: str = ""
+    thread_id: str | None = None
+    space: str | None = None
+    new_thread: bool = False  # a card typed into an empty, new chat starts its own conversation
+
+class ThreadIn(BaseModel):
+    title: str | None = None
+    archived: bool | None = None
+    space: str | None = None
+
+class NewThreadIn(BaseModel):
+    title: str = "New chat"
+    space: str | None = None
+
+class PlaybookIn(BaseModel):
+    name: str
+    text: str
+    space: str | None = None
+    scope: str | None = None
+    criteria: list[str] = []
+
+class PlaybookUpdate(BaseModel):
+    name: str | None = None
+    text: str | None = None
+    enabled: bool | None = None
+    criteria: list[str] | None = None
+    scope: str | None = None
+    space: str | None = None
+
+class ProfileIn(BaseModel):
+    section: str
+    text: str = ""
+
+class ShareIn(BaseModel):
+    enabled: bool
 
 class UseModelIn(BaseModel):
     name: str
@@ -158,11 +206,15 @@ class SpaceIn(BaseModel):
     scope: str | None = None
     alert_events: list[str] = []
     accounts: list[str] = []
+    kind: str | None = None
+    tint: str | None = None
 
 class SpaceUpdate(BaseModel):
     description: str | None = None
     alert_events: list[str] | None = None
     accounts: list[str] | None = None
+    kind: str | None = None
+    tint: str | None = None
 
 class AgentIn(BaseModel):
     template: str = ""
@@ -213,6 +265,7 @@ class SettingsIn(BaseModel):
     proactive: bool | None = None
     keep_awake: bool | None = None
     desktop: bool | None = None
+    quiet_hours: str | None = None  # "22:00-08:00", or "" for none
 
 
 def build_config(cur: config_mod.Config, s: SetupIn) -> config_mod.Config:
@@ -254,8 +307,9 @@ def folder_rule(path: str, level: str) -> AutonomyRule:
         raise HTTPException(400, f"autonomy level must be L0 or L1 (L2 is never granted): {level}")
     if not p.is_dir():
         raise HTTPException(400, f"not a folder: {path}")
-    if p.resolve() in (Path("/"), Path.home().resolve()):
-        raise HTTPException(400, "share a project folder, not / or your whole home folder")
+    r = p.resolve()
+    if r == Path(r.anchor) or r == Path.home().resolve():  # / on Linux, any drive root (C:\) on Windows
+        raise HTTPException(400, "share a project folder, not a whole drive or your whole home folder")
     return AutonomyRule(path=str(p.resolve()), level=level)
 
 
@@ -275,7 +329,7 @@ def save_profile(conn, detected: dict | None = None, probe: dict | None = None) 
 # Public mode: paths only admins may use (machine setup, money, accounts, the shared paper desk, oversight).
 ADMIN_ONLY = ("/onboarding", "/dashboard", "/api/onboarding", "/api/jobs", "/api/llama", "/api/claude", "/api/harness",
               "/api/models", "/api/settings", "/api/notify", "/api/connectors", "/api/stocks", "/api/audit",
-              "/api/proposals", "/api/kill/release", "/api/users")
+              "/api/proposals", "/api/kill/release", "/api/users", "/api/quit")
 OPEN = {("GET", "/login"), ("POST", "/api/auth/login"), ("POST", "/api/auth/signup"), ("GET", "/api/auth/me")}
 COOKIE = "tandem_session"
 CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; "
@@ -611,8 +665,9 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
                 return {"running": True, "started": False}
             except httpx.HTTPError:
                 pass
+            from ..system.procs import spawn_kwargs
             subprocess.Popen([exe, "serve"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                             stdin=subprocess.DEVNULL, start_new_session=True)
+                             stdin=subprocess.DEVNULL, **spawn_kwargs(detached=True))
             audit.log(conn, "human:ui", "ollama_started", {})
             for _ in range(40):
                 await asyncio.sleep(0.25)
@@ -663,7 +718,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
     # ---------- jobs, managed llama.cpp, Claude sign-in, harnesses ----------
 
     from ..system import jobs as jobs_mod, llamacpp, claude_auth
-    from .. import connectors as connectors_mod, notify as notify_mod, spaces as spaces_mod
+    from .. import connectors as connectors_mod, notify as notify_mod, spaces as spaces_mod, threads as threads_mod
     from ..agent import harness as harness_mod
 
     def _job(kind, title, fn):
@@ -774,7 +829,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
 
     @app.get("/dashboard")
     def dashboard():
-        return RedirectResponse("/app#tasks")
+        return RedirectResponse("/app#tasks")  # the app maps old hashes: #tasks opens Activity
 
     # ---------- the app: chat, models, memory, settings ----------
 
@@ -783,7 +838,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         t = tasks.get(conn, tid)
         if not t:
             return {}
-        run = conn.execute("SELECT provider, model, attempt, steps, status, fail_signal, fail_detail, diff, role"
+        run = conn.execute("SELECT provider, model, attempt, steps, status, fail_signal, fail_detail, diff, role, started_at"
                            " FROM runs WHERE task_id=? ORDER BY started_at DESC LIMIT 1", (tid,)).fetchone()
         done = conn.execute("SELECT diff FROM runs WHERE task_id=? AND status='succeeded' AND diff IS NOT NULL"
                             " AND diff != '' ORDER BY started_at DESC LIMIT 1", (tid,)).fetchone()
@@ -797,19 +852,49 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         cfg = app.state.daemon.cfg if app.state.daemon else config_mod.load()
         asks = (admin and t["status"] == "held_for_claude" and cfg.claude.ask_first and not t["pin_local"]
                 and "claude_ok" not in t["tags"])
+        from .. import criteria as criteria_mod
+        crit = criteria_mod.load(t)
+        last = conn.execute("SELECT diff FROM runs WHERE task_id=? AND diff IS NOT NULL AND diff != '' AND"
+                            " sandbox_ref IS NOT NULL ORDER BY started_at DESC LIMIT 1", (tid,)).fetchone()
+        draft = [] if files else [l[6:] for l in (last["diff"] if last else "").splitlines() if l.startswith("+++ b/")]
+        discarded = conn.execute("SELECT 1 FROM audit_log WHERE task_id=? AND event='sandbox_discarded' LIMIT 1",
+                                 (tid,)).fetchone()
+        stats = {}
+        for l in (done["diff"] if done else (last["diff"] if last else "")).splitlines():
+            if l.startswith("+++ b/"):
+                cur = l[6:]
+                stats[cur] = [0, 0]
+            elif l.startswith("+") and not l.startswith("+++") and stats:
+                stats[cur][0] += 1
+            elif l.startswith("-") and not l.startswith("---") and stats:
+                stats[cur][1] += 1
         return {"id": tid, "status": t["status"], "title": t["title"], "result": (t["result"] or "")[:6000],
-                "can_allow_claude": asks,
+                "can_allow_claude": asks, "criteria": crit, "draft_files": draft, "file_stats": stats,
+                "discarded": bool(discarded), "agent_id": t.get("agent_id"), "space_id": t.get("space_id"),
+                "tags": t["tags"], "created_at": t["created_at"],
+                "kids": [dict(r) for r in conn.execute("SELECT id, title, status FROM tasks WHERE parent_id=?"
+                                                         " ORDER BY created_at", (tid,))] if kids else [],
                 "scope_dir": t["scope_dir"], "pin_local": bool(t["pin_local"]),
                 "run": dict(run) | {"diff": None} if run else None, "signals": [r[0] for r in prior],
                 "files": files, "applied": bool(applied), "approvals": apps,
                 "steps": {r["status"]: r["n"] for r in kids}, "updated_at": t["updated_at"]}
 
     @app.get("/api/chat")
-    def chat_list(request: Request, limit: int = 80):
+    def chat_list(request: Request, limit: int = 80, thread: str = ""):
         u = me(request)
         w, a = auth.visible(u)
+        if thread:
+            if not threads_mod.get(conn, u, thread):
+                raise HTTPException(404, "no such chat")
+            w, a = f"{w} AND thread_id = ?", [*a, thread]
         msgs = [dict(r) for r in conn.execute(f"SELECT * FROM chat WHERE {w} ORDER BY id DESC LIMIT ?",
                                               (*a, min(limit, 500)))][::-1]
+        for m in msgs:
+            if m.get("data"):
+                try:
+                    m["data"] = json.loads(m["data"])
+                except ValueError:
+                    m["data"] = None
         esc = _can_escalate(u)
         return {"messages": msgs, "tasks": {m["task_id"]: _task_view(m["task_id"], esc) for m in msgs if m["task_id"]},
                 "proposals": proposals_mod.pending(conn) if u.admin else [], "status": status(request)}
@@ -824,6 +909,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
 
     @app.post("/api/chat")
     def chat_send(b: ChatIn, request: Request):
+        from .. import capture, criteria as criteria_mod
         u = me(request)
         text = b.text.strip()
         if not text:
@@ -832,9 +918,35 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         space = spaces_mod.get_space(conn, b.space, u) if b.space else None
         if b.space and not space:
             raise HTTPException(400, "no such space")
+        crit = criteria_mod.parse(b.criteria)
+        if any(c["kind"] == "command" for c in crit) and not u.admin:
+            raise HTTPException(403, "only an admin can add a command to run (it runs on this machine)")
+        if b.thread_id and not b.new_thread:
+            th = threads_mod.get(conn, u, b.thread_id)
+            if not th:
+                raise HTTPException(404, "no such chat")
+        else:
+            th = None if b.new_thread else threads_mod.latest(conn, u)
+        if not th:
+            th = threads_mod.get(conn, u, threads_mod.create(conn, u, threads_mod.title_from(text),
+                                                             space["id"] if space else None))
+        elif th["title"] in ("New chat", "") and not conn.execute("SELECT 1 FROM chat WHERE thread_id=?", (th["id"],)).fetchone():
+            conn.execute("UPDATE threads SET title=? WHERE id=?", (threads_mod.title_from(text), th["id"]))
         w, a = auth.visible(u, "c.owner_id")
         prev = conn.execute("SELECT c.text, t.result FROM chat c LEFT JOIN tasks t ON c.task_id=t.id"
-                            f" WHERE c.role='user' AND {w} ORDER BY c.id DESC LIMIT 4", a).fetchall()[::-1]
+                            f" WHERE c.role='user' AND c.thread_id = ? AND {w} ORDER BY c.id DESC LIMIT 4",
+                            (th["id"], *a)).fetchall()[::-1]
+        what = capture.match(text) if space and space.get("kind") == "life" else None
+        if what:  # quick capture: no model, one approved write (or a local reminder)
+            tid = tasks.create(conn, f"Quick capture: {what}", title=f"Capture: {what}"[:80], source="chat",
+                               tags=[capture.TAG], space_id=space["id"], owner_id=u.id, max_level="L2",
+                               actor=f"human:{u.name if u.id else 'ui'}")
+            cid = conn.execute("INSERT INTO chat (role, text, task_id, owner_id, thread_id, created_at) VALUES"
+                               " ('user', ?, ?, ?, ?, ?)", (text, tid, u.id, th["id"], now())).lastrowid
+            threads_mod.touch(conn, th["id"])
+            if app.state.daemon:
+                app.state.daemon.poke()
+            return {"id": cid, "task_id": tid, "thread_id": th["id"], "capture": True}
         spec = text
         if prev:  # the user's own earlier words are instructions; earlier *answers* are only data
             spec = ("Earlier in this conversation the user asked:\n" + "\n".join(f"- {p['text'][:300]}" for p in prev)
@@ -844,12 +956,49 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         tid = tasks.create(conn, spec, title=text.splitlines()[0][:80], source="chat",
                            scope_dir=b.scope or (space["scope_dir"] if space else None), tags=tags,
                            pin_local=b.pin_local, inputs=inputs, space_id=space["id"] if space else None,
-                           owner_id=u.id, actor=f"human:{u.name if u.id else 'ui'}")
-        cid = conn.execute("INSERT INTO chat (role, text, task_id, owner_id, created_at) VALUES ('user', ?, ?, ?, ?)",
-                           (text, tid, u.id, now())).lastrowid
+                           owner_id=u.id, criteria=crit or None, actor=f"human:{u.name if u.id else 'ui'}")
+        cid = conn.execute("INSERT INTO chat (role, text, task_id, owner_id, thread_id, created_at) VALUES"
+                           " ('user', ?, ?, ?, ?, ?)", (text, tid, u.id, th["id"], now())).lastrowid
+        threads_mod.touch(conn, th["id"])
         if app.state.daemon:
             app.state.daemon.poke()
-        return {"id": cid, "task_id": tid}
+        return {"id": cid, "task_id": tid, "thread_id": th["id"]}
+
+    # ---------- chats (threads) ----------
+
+    @app.get("/api/threads")
+    def threads_list(request: Request, q: str = "", space: str = "", limit: int = 20, archived: bool = False):
+        u = me(request)
+        sp = spaces_mod.get_space(conn, space, u) if space else None
+        if space and not sp:
+            raise HTTPException(404, "no such space")
+        return {"threads": threads_mod.listing(conn, u, q, sp["id"] if sp else None, limit, archived)}
+
+    @app.post("/api/threads")
+    def threads_new(b: NewThreadIn, request: Request):
+        u = me(request)
+        sp = spaces_mod.get_space(conn, b.space, u) if b.space else None
+        if b.space and not sp:
+            raise HTTPException(400, "no such space")
+        return threads_mod.get(conn, u, threads_mod.create(conn, u, b.title.strip()[:80] or "New chat",
+                                                           sp["id"] if sp else None))
+
+    @app.post("/api/threads/{thread_id}")
+    def threads_edit(thread_id: str, b: ThreadIn, request: Request):
+        u = me(request)
+        sp = None
+        if b.space:
+            sp = spaces_mod.get_space(conn, b.space, u)
+            if not sp:
+                raise HTTPException(400, "no such space")
+        try:
+            t = threads_mod.update(conn, u, thread_id, title=b.title, archived=b.archived,
+                                   space_id=sp["id"] if sp else None)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        if not t:
+            raise HTTPException(404, "no such chat")
+        return t
 
 
     @app.post("/api/models/use")
@@ -964,7 +1113,8 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         return {"local": cfg.local.model_dump(), "claude": {**cfg.claude.model_dump(exclude={"prices"}),
                                                            "enabled": bool(cfg.claude.worker)},
                 "budget": cfg.budget.model_dump(), "harness": cfg.harness.model_dump(),
-                "autonomy": [a.model_dump() for a in cfg.autonomy], "proactive": cfg.proactive.enabled, "keep_awake": cfg.daemon.keep_awake, "desktop": cfg.desktop.enabled,
+                "autonomy": [a.model_dump() for a in cfg.autonomy], "proactive": cfg.proactive.enabled,
+                "quiet_hours": cfg.proactive.quiet_hours, "keep_awake": cfg.daemon.keep_awake, "desktop": cfg.desktop.enabled,
                 "claude_status": claude_auth.status(cfg), "harnesses": harness_mod.available(cfg),
                 "notify": {"channels": notify_mod.channels(cfg), "events": cfg.notify.events, **cfg.notify.model_dump()},
                 "connectors_cfg": cfg.connectors.model_dump(), "env": _env_status(cfg),
@@ -1006,6 +1156,11 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
             cfg.daemon.keep_awake = b.keep_awake
         if b.desktop is not None:
             cfg.desktop.enabled = b.desktop
+        if b.quiet_hours is not None:
+            try:
+                cfg.proactive.quiet_hours = config_mod.ProactiveCfg.check_quiet(b.quiet_hours)
+            except ValueError as e:
+                raise HTTPException(400, str(e))
         config_mod.save(cfg)
         audit.log(conn, "human:ui", "settings_changed", b.model_dump(exclude_none=True))
         if app.state.daemon:
@@ -1161,7 +1316,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
                 "SELECT id, title, status, agent_id, updated_at FROM tasks WHERE space_id=? AND parent_id IS NULL"
                 " ORDER BY updated_at DESC LIMIT 8", (s["id"],))]
         return {"spaces": out, "templates": spaces_mod.TEMPLATES, "events": list(spaces_mod.ALERT_EVENTS),
-                "accounts": list(spaces_mod.ACCOUNTS)}
+                "accounts": list(spaces_mod.ACCOUNTS), "kinds": list(spaces_mod.KINDS), "tints": list(spaces_mod.TINTS)}
 
     @app.post("/api/spaces")
     def spaces_create(b: SpaceIn, request: Request):
@@ -1172,7 +1327,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         try:
             return {"id": spaces_mod.create_space(conn, b.name, "human:ui", description=b.description,
                                                   scope_dir=b.scope or None, alert_events=b.alert_events,
-                                                  accounts=b.accounts, user=u)}
+                                                  accounts=b.accounts, user=u, kind=b.kind, tint=b.tint)}
         except ValueError as e:
             raise HTTPException(400, str(e))
 
@@ -1322,7 +1477,8 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         held = [t] + [tasks.get(conn, k["id"]) for k in kids if k["status"] == "held_for_claude"]
         asks = (_can_escalate(me(request)) and cfg.claude.ask_first and not t["pin_local"] and t["status"] == "held_for_claude"
                 and any("claude_ok" not in x["tags"] for x in held))
-        return {"task": t, "runs": runs, "children": kids, "can_allow_claude": asks}
+        # the same view the chat card uses, so Activity can apply or discard changes too
+        return {"task": t, "runs": runs, "children": kids, "can_allow_claude": asks, "view": _task_view(task_id, _can_escalate(me(request)))}
 
     @app.post("/api/tasks")
     def new_task(b: TaskIn, request: Request):
@@ -1335,8 +1491,12 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         tags = b.tags + (["team"] if b.team else [])
         if not _can_escalate(u):
             tags = [t for t in tags if t != "claude_ok"]  # no account of theirs to spend
+        from .. import criteria as criteria_mod
+        crit = criteria_mod.parse(b.criteria)
+        if any(c["kind"] == "command" for c in crit) and not u.admin:
+            raise HTTPException(403, "only an admin can add a command to run (it runs on this machine)")
         tid = tasks.create(conn, b.spec, scope_dir=b.scope or None, tags=tags, owner_id=u.id,
-                           verify=b.verify or None, pin_local=b.pin_local, source="ui",
+                           verify=b.verify or None, pin_local=b.pin_local, source="ui", criteria=crit or None,
                            actor=f"human:{u.name if u.id else 'ui'}")
         if app.state.daemon:
             app.state.daemon.poke()
@@ -1350,14 +1510,20 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         return r
 
     @app.post("/api/tasks/{task_id}/apply")
-    def apply_diff(task_id: str, request: Request):
-        _task(request, task_id)
+    def apply_diff(task_id: str, request: Request, b: ApplyIn | None = None):
+        t = _task(request, task_id)
+        from .. import criteria as criteria_mod
+        failed = [c["text"] for c in criteria_mod.load(t) if c.get("kind") == "command" and c.get("status") == "failed"]
+        if failed and not (b and b.force):  # a failed "done when" command: only an explicit "apply anyway"
+            raise HTTPException(409, f"a done-when command failed ({failed[0][:80]}); apply anyway to override")
         r = _sandboxed_run(task_id)
         try:
             sandbox_mod.apply(sandbox_mod.Sandbox.from_ref(r["sandbox_ref"]), r["diff"] or "")
         except sandbox_mod.SandboxError as e:
             raise HTTPException(409, str(e))
         audit.log(conn, "human:ui", "diff_applied", {"bytes": len(r["diff"] or "")}, task_id=task_id)
+        if failed:
+            audit.log(conn, "human:ui", "applied_despite_failed_criteria", {"failed": failed[:5]}, task_id=task_id)
         return {"applied": True}
 
     @app.post("/api/tasks/{task_id}/discard")
@@ -1443,6 +1609,268 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         ok, bad = audit.verify(conn) if verify else (None, None)  # O(log size): on demand only
         return {"verified": ok, "broken_at": bad,
                 "entries": [dict(r) for r in audit.tail(conn, min(max(n, 1), 500))][::-1]}
+
+    @app.post("/api/tasks/{task_id}/cancel")
+    async def cancel_task(task_id: str, request: Request):
+        """Stop one task (and its plan steps). Its sandbox is kept, so nothing is lost."""
+        t = _task(request, task_id)
+        u = me(request)
+        actor = f"human:{u.name if u.id else 'ui'}"
+        if t["status"] in ("done", "failed", "cancelled"):
+            return {"cancelled": False, "status": t["status"]}
+        d = app.state.daemon
+        was_running = d.cancel(task_id, "stopped by you") if d else False
+        if was_running:
+            await asyncio.sleep(0.05)  # let the cancellation reach the agent loop
+        ids = [task_id] + [r["id"] for r in conn.execute(
+            "SELECT id FROM tasks WHERE parent_id=? AND status NOT IN ('done','failed','cancelled')", (task_id,))]
+        for i in ids:
+            conn.execute("UPDATE approvals SET status='expired', decided_by=?, decided_at=? WHERE status='pending'"
+                         " AND run_id IN (SELECT id FROM runs WHERE task_id=?)", (actor, now(), i))
+            conn.execute("UPDATE runs SET status='killed', ended_at=? WHERE task_id=? AND status='running'", (now(), i))
+            if tasks.get(conn, i)["status"] not in ("done", "failed", "cancelled"):
+                tasks.set_status(conn, i, "cancelled", "stopped by you", actor=actor)
+        audit.log(conn, actor, "task_cancelled", {"running": was_running}, task_id=task_id)
+        return {"cancelled": True, "status": "cancelled"}
+
+    # ---------- the Today card, playbooks, the About you profile ----------
+
+    from .. import today as today_mod, playbooks as playbooks_mod, profile as profile_mod
+
+    @app.get("/api/today")
+    async def today(request: Request, space: str = ""):
+        u = me(request)
+        sp = spaces_mod.get_space(conn, space, u) if space else None
+        if space and not sp:
+            raise HTTPException(404, "no such space")
+        return await today_mod.build(conn, _cfg(), u, sp)
+
+    @app.get("/api/playbooks")
+    def playbooks_list(request: Request, space: str = ""):
+        u = me(request)
+        sp = spaces_mod.get_space(conn, space, u) if space else None
+        return {"playbooks": playbooks_mod.listing(conn, u, sp["id"] if sp else None)}
+
+    @app.post("/api/playbooks")
+    def playbooks_create(b: PlaybookIn, request: Request):
+        u = me(request)
+        _check_scope(u, b.scope)
+        sp = spaces_mod.get_space(conn, b.space, u) if b.space else None
+        if b.space and not sp:
+            raise HTTPException(400, "no such space")
+        from .. import criteria as criteria_mod
+        if any(c["kind"] == "command" for c in criteria_mod.parse(b.criteria)) and not u.admin:
+            raise HTTPException(403, "only an admin can add a command to run (it runs on this machine)")
+        try:
+            pid = playbooks_mod.create(conn, u, b.name, b.text, space_id=sp["id"] if sp else None, scope_dir=b.scope,
+                                       criteria=b.criteria, actor=f"human:{u.name if u.id else 'ui'}")
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        return playbooks_mod.get(conn, u, pid)
+
+    @app.post("/api/playbooks/{pid}")
+    def playbooks_update(pid: str, b: PlaybookUpdate, request: Request):
+        u = me(request)
+        if b.scope:
+            _check_scope(u, b.scope)
+        sp = None
+        if b.space:
+            sp = spaces_mod.get_space(conn, b.space, u)
+            if not sp:
+                raise HTTPException(400, "no such space")
+        try:
+            return playbooks_mod.update(conn, u, pid, actor=f"human:{u.name if u.id else 'ui'}", name=b.name,
+                                        text=b.text, enabled=b.enabled, criteria=b.criteria, scope_dir=b.scope,
+                                        space_id=(sp["id"] if sp else ("" if b.space == "" else None)))
+        except LookupError:
+            raise HTTPException(404, "no such playbook")
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/playbooks/{pid}/delete")
+    def playbooks_delete(pid: str, request: Request):
+        u = me(request)
+        try:
+            playbooks_mod.delete(conn, u, pid, f"human:{u.name if u.id else 'ui'}")
+        except LookupError:
+            raise HTTPException(404, "no such playbook")
+        return {"deleted": True}
+
+    def _memory():
+        from ..memory.store import Memory
+        return app.state.daemon.memory if app.state.daemon else Memory(conn, None)
+
+    @app.get("/api/profile")
+    def profile_get(request: Request):
+        return profile_mod.get(conn, me(request))
+
+    @app.post("/api/profile")
+    async def profile_set(b: ProfileIn, request: Request):
+        u = me(request)
+        try:
+            return await profile_mod.set_section(conn, _memory(), u, b.section, b.text,
+                                                 f"human:{u.name if u.id else 'ui'}")
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/profile/share")
+    async def profile_share(b: ShareIn, request: Request):
+        u = me(request)
+        return await profile_mod.set_shared(conn, _memory(), u, b.enabled, f"human:{u.name if u.id else 'ui'}")
+
+    # ---------- stock cards for the chat (numbers from code, paper only) ----------
+
+    from ..stocks import analysis as analysis_mod, data as stock_data
+
+    async def _stock_analysis(symbol: str, news: bool = False) -> dict:
+        try:
+            sym = stock_data.clean_symbol(symbol)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        cfg = _cfg()
+        bench = stock_data.clean_symbol(cfg.stocks.benchmark)
+        need = [x for x in (sym, bench) if desk_mod.refresh_due(conn, x)]  # missing, or behind the last close (hourly)
+        headlines, errors = [], {}
+        if need or news:
+            async with httpx.AsyncClient(timeout=15, follow_redirects=True) as http:
+                if need:
+                    errors = await desk_mod.refresh(conn, http, need)
+                if news:
+                    try:
+                        headlines = await stock_data.fetch_news(http, sym, 5)
+                    except Exception as e:  # headlines are optional; the numbers stand on their own
+                        errors["news"] = type(e).__name__
+        out = analysis_mod.analyze(conn, cfg, sym)
+        out["news"], out["errors"] = headlines, errors
+        return out
+
+    @app.get("/api/stocks/analyze/{symbol}")
+    async def stocks_analyze(symbol: str, news: bool = False):
+        return await _stock_analysis(symbol, news)
+
+    @app.get("/api/stocks/watchlist")
+    def stocks_watchlist():
+        return analysis_mod.watchlist(conn, _cfg())
+
+    @app.get("/api/stocks/journal")
+    def stocks_journal(n: int = 20):
+        return analysis_mod.journal(conn, _cfg(), max(1, min(n, 100)))
+
+    CARD_COMMANDS = ("stocks", "analyze", "compare", "watchlist", "journal", "today")
+
+    @app.post("/api/chat/card")
+    async def chat_card(b: CardIn, request: Request):
+        """Run a chat command and keep its card in the conversation.
+
+        The card's numbers come from the same code the GET routes use, never from a model, and the row is
+        written to `chat` so it is still there after a reload.
+        """
+        u = me(request)
+        cmd = b.command.strip().lower()
+        if cmd not in CARD_COMMANDS:
+            raise HTTPException(400, f"no such card: {b.command}")
+        if cmd != "today" and not u.admin:  # the paper desk is the admin's, as in Today and the slash commands
+            raise HTTPException(403, "the paper desk is the admin's")
+        syms = [x for x in re.split(r"[\s,]+", b.args.strip().upper()) if x][:2]
+        if cmd in ("analyze", "compare") and not syms:
+            raise HTTPException(400, f"/{cmd} needs a ticker")
+        sp = spaces_mod.get_space(conn, b.space, u) if b.space else None
+        if b.space and not sp:
+            raise HTTPException(400, "no such space")
+        if b.thread_id:
+            th = threads_mod.get(conn, u, b.thread_id)
+            if not th:
+                raise HTTPException(404, "no such chat")
+        else:
+            th = None if b.new_thread else threads_mod.latest(conn, u, sp["id"] if sp else None)
+        if not th:
+            th = threads_mod.get(conn, u, threads_mod.create(conn, u, f"/{cmd}" + (f" {b.args.strip()}" if b.args.strip() else ""),
+                                                             sp["id"] if sp else None))
+        if cmd == "today":  # the same card an empty chat shows, built for this person and space only
+            kind, title, data = "today", "Today", await today_mod.build(conn, _cfg(), u, sp)
+        elif cmd == "stocks":
+            kind, title, data = "stock_desk", "Stock desk", desk_mod.snapshot(conn, _cfg())
+        elif cmd == "watchlist":
+            kind, title, data = "stock_watchlist", "Watchlist", analysis_mod.watchlist(conn, _cfg())
+        elif cmd == "journal":
+            kind, title, data = "stock_journal", "Paper journal", analysis_mod.journal(conn, _cfg(), 20)
+        elif cmd == "analyze":
+            data = await _stock_analysis(syms[0], news=True)
+            kind, title = "stock_analysis", f"{data['symbol']} analysis"
+        else:
+            first = await _stock_analysis(syms[0])
+            second = await _stock_analysis(syms[1]) if len(syms) > 1 else None
+            kind, title, data = "stock_compare", " vs ".join(x["symbol"] for x in (first, second) if x), {"a": first, "b": second}
+        cid = conn.execute("INSERT INTO chat (role, text, owner_id, thread_id, kind, data, created_at) VALUES"
+                           " ('note', ?, ?, ?, ?, ?, ?)",
+                           (title, u.id, th["id"], kind, json.dumps(data, default=str), now())).lastrowid
+        threads_mod.touch(conn, th["id"])
+        return {"id": cid, "thread_id": th["id"], "kind": kind, "title": title,
+                "created_at": conn.execute("SELECT created_at FROM chat WHERE id=?", (cid,)).fetchone()[0]}
+
+    @app.get("/api/proposals/declined")
+    def proposals_declined(n: int = 5):
+        rows_ = conn.execute("SELECT id, title, feedback, decided_at FROM proposals WHERE status='rejected'"
+                             " AND feedback IS NOT NULL AND feedback != '' ORDER BY decided_at DESC LIMIT ?",
+                             (max(1, min(n, 20)),)).fetchall()
+        return [dict(r) for r in rows_]
+
+    # ---------- live updates (Server-Sent Events); the app polls when this isn't available ----------
+
+    # Renaming a chat is not here on purpose: it is bookkeeping, not something that happened in the conversation.
+    STREAM_EVENTS = ("task_created", "task_status", "approval_requested", "approval_decided", "approval_expired",
+                     "claude_allowed", "kill_engaged", "kill_released", "proposal_created", "proposal_accepted",
+                     "proposal_rejected", "diff_applied", "sandbox_discarded", "task_cancelled",
+                     "reminder_saved")
+
+    @app.get("/api/events")
+    async def events(request: Request, since: int = -1, max_s: float = 25.0):
+        import time as time_mod
+        u = me(request)
+        head = request.headers.get("last-event-id", "")
+        last = int(head) if head.isdigit() else since
+        if last < 0:
+            last = conn.execute("SELECT COALESCE(MAX(id), 0) FROM audit_log").fetchone()[0]
+        q = ",".join("?" * len(STREAM_EVENTS))
+        owners: dict[str, str | None] = {}
+
+        def visible_row(r) -> bool:
+            if not r["task_id"]:
+                return r["event"] in ("kill_engaged", "kill_released") or u.admin
+            if r["task_id"] not in owners:
+                t = conn.execute("SELECT owner_id FROM tasks WHERE id=?", (r["task_id"],)).fetchone()
+                owners[r["task_id"]] = t["owner_id"] if t else "?"
+            return auth.can_see(u, owners[r["task_id"]])
+
+        async def gen():
+            nonlocal last
+            yield "retry: 3000\n\n"
+            t0 = time_mod.monotonic()
+            while time_mod.monotonic() - t0 < max(0.2, min(max_s, 60)):
+                rows_ = conn.execute(f"SELECT id, event, task_id FROM audit_log WHERE id > ? AND event IN ({q})"
+                                     " ORDER BY id LIMIT 100", (last, *STREAM_EVENTS)).fetchall()
+                for r in rows_:
+                    last = r["id"]
+                    if visible_row(r):
+                        yield f"id: {r['id']}\nevent: change\ndata: {json.dumps({'event': r['event'], 'task': r['task_id']})}\n\n"
+                if not rows_:
+                    last = max(last, 0)
+                if await request.is_disconnected():
+                    return
+                await asyncio.sleep(0.4)
+            yield ": bye\n\n"
+
+        return StreamingResponse(gen(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+    @app.post("/api/quit")
+    def quit_tandem():
+        """Quit Tandem from the app: agents stop, the daemon exits cleanly (the window can then close)."""
+        audit.log(conn, "human:ui", "quit_requested", {})
+        fn = getattr(app.state, "quit", None)
+        if fn:
+            fn()
+        return {"quitting": bool(fn)}
 
     # ---------- webhooks ----------
 

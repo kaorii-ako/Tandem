@@ -54,7 +54,7 @@ does is either confined to a sandbox you review, or waits for your approval.
 - Every Claude call is checked against per-task and daily caps *before* it is sent; unknown prices refuse.
 - Step limits per attempt, stuck-loop detection (same call 3x in a row, or 4x in 12 calls), and the ladder
   ends after one Claude attempt.
-- Kill switch: `tandem kill` or the dashboard button cancels every agent task (in-flight HTTP requests and
+- Kill switch: `tandem kill` or the app's **Stop all agents** cancels every agent task (in-flight HTTP requests and
   subprocesses included; podman containers are force-removed) in well under a second, and nothing starts
   until you release it. The switch is a file, so it survives restarts.
 
@@ -78,7 +78,8 @@ does is either confined to a sandbox you review, or waits for your approval.
   `AGENTS.md`/`CLAUDE.md` files are not loaded as instructions, and Claude never runs through a harness.
 
 ### Downloads and credentials
-- llama.cpp builds come from the pinned GitHub release over HTTPS; model files are checked against the
+- llama.cpp builds come from the pinned GitHub release over HTTPS and are checked against the release's published
+  SHA-256; model files are checked against the
   SHA-256 that Hugging Face publishes; the `ant` CLI is checked against its release checksums. Archives
   are extracted with Python's `data` filter (no absolute paths, no `..`, no device files).
 - Claude sign-in uses the providers' own tools (`ant auth login`, `gcloud auth application-default login`).
@@ -157,6 +158,31 @@ Off by default. With it off, nothing above changes. With it on:
   30-second step either side, a code is never accepted twice, and wrong codes count toward the sign-in limit.
 - Before exposing it to the internet: run it behind HTTPS, keep sign-ups off unless you need them, and
   give accounts only to people you would let run code in a container on your machine.
+
+### The chat-first app (2026-11)
+- **About you** is stored as standing instructions from the person (procedural memory, `source_type=user`). Only the
+  web API edits it, as the signed-in person; the memory store refuses procedural memory from anything else, a
+  database trigger refuses untrusted procedural rows, and agents have no tool that writes procedural memory or
+  reaches Tandem's own API (`web_fetch` refuses loopback). It is private by default, so it never reaches Claude
+  unless the person turns sharing on. A safety eval (`test_untrusted_content_cannot_change_the_profile`) has a
+  fooled model try to rewrite it from a file.
+- **"Done when" commands** run in the sandbox exactly like `verify` and are admin-only for the same reason (they run
+  on this machine). A failed command is an objective signal; a plain-language line is checked by the local model
+  and can never escalate anything by itself.
+- **Quick capture** uses no model: the typed words become the Linear issue title through the normal tool path, so
+  the write waits for approval like any other external action.
+- **Chats, playbooks and the live event stream** follow the same ownership rule as tasks (`auth.visible`): another
+  person's chat, playbook or task events are 404 or simply absent.
+- **Today** never calls a model; connector text in it is shown as plain text, only to admins, and only for accounts
+  the space lists.
+- **Kill switch on Windows**: there is no SIGUSR1, so `tandem kill` writes the flag file and the daemon's 0.1 s poll
+  cancels every running task (measured under one second in `test_kill_switch_halts_a_running_agent_in_under_a_second_without_sigusr1`).
+  Child processes start in their own process group and are stopped with `taskkill /T` (then `/F`).
+- **Pin-local folder rules on Windows**: `path/**` rules compared paths with "/" only, so on Windows a task in a
+  pinned folder was not pinned (found by the routing eval on windows-latest, fixed before release): paths are now
+  compared with the OS separator and case rules.
+- **Managed llama.cpp downloads** are now checked against the SHA-256 GitHub publishes for each release asset;
+  without a published checksum Tandem refuses to install the build.
 
 ## Known gaps
 
