@@ -640,3 +640,4 @@ p.empty, div.empty { color: var(--text-2); }
   .scope-row { grid-template-columns: 1fr; }
   .models .row { grid-template-columns: 28px 1fr auto; }
 }
+.sheet-body:has(.sindex)::after { content: ""; display: block; min-height: 55vh; flex: none; }
