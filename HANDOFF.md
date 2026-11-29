@@ -230,8 +230,14 @@ A third agent that had not seen the work checked every item against the spec and
   audit hash chain stays intact under load and `lastrowid` is always right; name checks plus inserts for playbooks,
   spaces and a space's chat are one transaction. Test: `test_the_shared_connection_is_safe_across_threads`.
 - At 658c9b1: 291 passed, 1 skipped; evals 42 passed; `ui_check.py` all checks passed (three clean runs in a row).
-  A final short review of the lock and the release build on 658c9b1 were still running when the session ended:
-  check the latest `release` run in Actions.
+  AppImage rebuilt and smoke-tested on 658c9b1: 31,648,252 bytes, SHA-256
+  `a929a51b634e9843311ddb4ccb26bd0bf32faaac47b0ff8dde9c24334c92be48` (SMOKE OK). Check the latest `release` run in Actions.
+- A final review of the lock found no deadlocks and no write races (stress run: 0 errors, audit chain valid), but two
+  open items, not yet fixed:
+  1. `BEGIN IMMEDIATE` can wait out the 10 s `busy_timeout` while holding the lock when another process (a `tandem`
+     CLI command) holds the write lock, so the event loop stalls (measured 9.8 s). Fix: `PRAGMA busy_timeout=50`, and
+     in `db.tx()` (and autocommit writes in `Conn.execute`) retry with the lock released between tries until 10 s.
+  2. app.js `start()` sleeps once more after the last failed `/api/auth/me`; skip the wait on the final try.
 
 ## Final verification (commit 3109b15, the code as shipped)
 
