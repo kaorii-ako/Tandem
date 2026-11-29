@@ -217,6 +217,9 @@ A third agent that had not seen the work checked every item against the spec and
   smoke-tested, all green. Tags `v*` and Run workflow build releases; the branch trigger used for that run is gone.
 - `scripts/ui_check.py`: 156 screenshots at 1440, 1024 and 390 px in dark and light, all viewed uncropped; 0 serious or critical
   axe issues, 0 console errors, 0 failed `/api` calls, no horizontal overflow, every phone control at least 44x44.
+- AppImage rebuilt and smoke-tested in the cloud session on 8027336: `Tandem-0.2.0-x86_64.AppImage`, 31,644,152 bytes,
+  SHA-256 `2b35f68f8e2c9c57e7f14718a73b71322c47c6816ed28c7096c8c1764bd659f5`; selftest (sqlite-vec v0.1.9), `/api/status`,
+  serves the app, Quit stops it cleanly (`daemon_started` ... `daemon_stopped`). SMOKE OK.
 - `.venv/bin/pytest -q`: 286 passed, 1 skipped (baseline 227 passed, 1 skipped); routing and safety evals 42 passed.
 
 ## Windows: what CI checks, and what to check on a real Windows PC
