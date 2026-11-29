@@ -217,11 +217,13 @@ A third agent that had not seen the work checked every item against the spec and
    (Inno Setup compiles this on windows-latest in the release workflow; not compiled in the cloud session.)
 10. Stale numbers in this file. **Fixed** below.
 
-## Final verification (commit 0d85f37, the code as shipped)
+## Final verification (commit 3109b15, the code as shipped)
 
 - `ci` run 46266388657 on ubuntu-latest and windows-latest: green (unit tests, routing evals, safety evals).
-- `release` run 46260396438 (on 5df732e): the Windows installer, the portable zip and the AppImage built and
-  smoke-tested, all green. Tags `v*` and Run workflow build releases; the branch trigger used for that run is gone.
+- `release` run 46268055733 (Run workflow on 3109b15): tests on both OSes, then the Windows installer, the portable zip
+  and the AppImage (Ubuntu 22.04) built and smoke-tested, all green; publish skipped (no tag). The run before it caught
+  an Inno Setup compile error in the new uninstall code (a `{app}` inside a `{ }` comment), fixed in 3109b15.
+  Run workflow builds without publishing; a tag `v*` publishes a release.
 - `scripts/ui_check.py`: 156 screenshots at 1440, 1024 and 390 px in dark and light, all viewed uncropped; 0 serious or critical
   axe issues, 0 console errors, 0 failed `/api` calls, no horizontal overflow, every phone control at least 44x44.
 - AppImage rebuilt and smoke-tested in the cloud session on 0d85f37: `Tandem-0.2.0-x86_64.AppImage`, 31,640,056 bytes,
