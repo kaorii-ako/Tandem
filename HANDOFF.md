@@ -259,7 +259,7 @@ release runs; it could not run Windows itself). Its findings, fixed in c758fd4:
   viewed uncropped; no serious or critical axe issues, console errors, failed `/api` calls or overflow.
 - `release` runs on the branch (Run workflow, so publish is skipped): 46272418760 (658c9b1) and 46287541194 (b4eedbd)
   green, each running the tests on both OSes, building and smoke-testing the Windows installer, the portable zip and
-  the AppImage, and the real-Windows checks (managed llama.cpp, start at login). A run on c758fd4 was started last.
+  the AppImage, and the real-Windows checks (managed llama.cpp, start at login); and 46288485063 on c758fd4, green.
 - AppImage built and smoke-tested in the cloud session on c758fd4: `Tandem-0.2.0-x86_64.AppImage`, 31,648,248 bytes,
   SHA-256 `250c9f3196c9c0be86b0144522bd0a40befcb2e2fd49869bd7a77e7c4450102c` (selftest with sqlite-vec, `/api/status`,
   serves the app, stops cleanly).
