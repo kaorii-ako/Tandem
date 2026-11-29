@@ -20,7 +20,7 @@ TTL = 60.0
 EMPTY_PREFIXES = ("no ", "nothing ")
 
 # Writes that can change what Today shows: approvals, tasks (agent reports, held-for-Claude, unapplied diffs),
-# the stock desk's paper day, reminders. Comparing this revision catches a write from any path, including the
+# the stock desk (watchlist, alerts, positions, trades, new bars), reminders. Comparing this revision catches a write from any path, including the
 # daemon's background runs, not only the web API.
 WATCH_EVENTS = ("approval_requested", "approval_decided", "approval_expired", "task_created", "task_status",
                 "diff_applied", "sandbox_discarded", "notify", "reminder_saved")
@@ -31,7 +31,13 @@ def _revision(conn) -> tuple:
     return (conn.execute(f"SELECT COALESCE(MAX(id),0) FROM audit_log WHERE event IN ({q})",
                          WATCH_EVENTS).fetchone()[0],
             *conn.execute("SELECT COALESCE(MAX(updated_at),''), COUNT(*) FROM tasks").fetchone(),
-            *conn.execute("SELECT COUNT(*), COALESCE(MAX(decided_at),'') FROM approvals").fetchone())
+            *conn.execute("SELECT COUNT(*), COALESCE(MAX(decided_at),'') FROM approvals").fetchone(),
+            # the stock desk's lines: watchlist, alerts, open positions and trades
+            *conn.execute("SELECT (SELECT COUNT(*) FROM stock_watchlist),"
+                          " (SELECT COUNT(*) || ':' || COALESCE(MAX(fired_at),'') || ':' || COALESCE(SUM(status='active'),0)"
+                          "  FROM stock_alerts),"
+                          " (SELECT COUNT(*) || ':' || COALESCE(SUM(stop),0) || ':' || COALESCE(SUM(qty),0) FROM paper_positions),"
+                          " (SELECT COUNT(*) FROM paper_trades), (SELECT COALESCE(MAX(day),'') FROM stock_bars)").fetchone())
 
 
 def _lines(text: str, n: int, keep=lambda s: True) -> list[str]:

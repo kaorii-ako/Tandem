@@ -522,6 +522,32 @@ def test_command_cards_are_admin_only(public):
     assert alice.post("/api/chat/card", json={"command": "watchlist"}).status_code == 403
 
 
+def test_today_card_is_saved_in_the_chat_for_anyone(public):
+    """/today posts the same card into the chat, and it is still there after a reload; it is only yours."""
+    alice = signed_in(public, "alice")
+    sid = alice.post("/api/spaces", json={"name": "Life"}).json()["id"]
+    r = alice.post("/api/chat/card", json={"command": "today", "space": sid, "new_thread": True})
+    assert r.status_code == 200 and r.json()["kind"] == "today"
+    th = r.json()["thread_id"]
+    msgs = alice.get(f"/api/chat?thread={th}").json()["messages"]
+    card = [m for m in msgs if m["kind"] == "today"][0]
+    assert card["data"]["kind"] == "life" and "needs" in card["data"]["sections"]
+    bob = signed_in(public, "bob")
+    assert bob.post("/api/chat/card", json={"command": "today", "thread_id": th}).status_code == 404
+
+
+def test_today_stocks_lines_follow_the_watchlist(client, conn):
+    from tests.test_stocks import trend
+    from tandem.stocks import data
+    sid = client.post("/api/spaces", json={"name": "Stocks"}).json()["id"]
+    data.store(conn, "SPY", trend(260, 100, 0.001))
+    before = client.get(f"/api/today?space={sid}").json()["sections"]["regime"]
+    assert before["connected"] is False  # nothing watched yet
+    conn.execute("INSERT INTO stock_watchlist (symbol, added_at) VALUES ('SPY', '2026-11-29')")
+    after = client.get(f"/api/today?space={sid}").json()["sections"]["regime"]
+    assert after["connected"] is True  # not the cached card from a second ago
+
+
 def test_desk_summary_and_agent_reports_land_in_the_chat(client, conn, tmp_path):
     from tests.test_stocks import trend
     from tandem.stocks import data, desk

@@ -117,8 +117,8 @@ fetched once with `npm pack` into `scripts/.cache/` (or set `AXE_JS`). Screensho
 
 ## This pass (after the independent review)
 
-- **Command cards are messages.** `POST /api/chat/card` runs `/stocks`, `/analyze`, `/compare`, `/watchlist` and
-  `/journal` through the same code as the GET routes (the numbers never come from a model) and saves the card in the
+- **Command cards are messages.** `POST /api/chat/card` runs `/today`, `/stocks`, `/analyze`, `/compare`, `/watchlist`
+  and `/journal` through the same code as the GET routes (the numbers never come from a model) and saves the card in the
   chat (`chat.kind` / `chat.data`); a reload shows it again. A card typed into a new chat starts its own chat.
 - **Today is never stale.** The 60 s cache now carries a revision built from the writes that can change the card
   (relevant audit events, task state, approval state), so a decided approval, an applied diff or a finished agent
@@ -155,6 +155,30 @@ A separate agent that had not seen the work checked items 1-11 of the goal. Verd
    in `ui_check.py` run `/compare`, `/watchlist` and `/journal` and check them against the API.
 10. Temporary branch trigger in `release.yml`. **Removed.**
 11. Chat renames reached admins on the event stream. **Fixed** (renames are no longer stream events).
+
+### The second review: checking the fixes above
+
+A second agent that had not seen the work re-checked the fixes. Verdicts: Today freshness, the event stream, Stop all
+agents, phone tap targets, per-space chips, ideas in the newest chat, space order and the release trigger pass;
+command cards and playbooks partial. Its findings and what was done:
+
+1. A playbook with no done-when lines sent your pending lines with it, then put them back on your next message.
+   **Fixed**: the playbook's own lines (or none) go with it, and yours stay for your next message.
+2. `/today` was still a page-only card that vanished on reload, against the spec. **Fixed**: `/today` goes through
+   `POST /api/chat/card` too (open to everyone, built for that person and space only) and is saved in the chat.
+   Tests: `test_today_card_is_saved_in_the_chat_for_anyone`, and a reload flow in `ui_check.py`.
+3. The "Stop all agents failed" note was hidden by the refresh straight after. **Fixed**: it is a note in the chat
+   that stays.
+4. "Newest chat" (where ideas show) did not update after you posted in an older chat. **Fixed**: the chat list reloads
+   after every send.
+5. The stocks lines on Today could be up to 60 s old after a watchlist, alert, position or trade change. **Fixed**:
+   those tables are part of the cache revision. Test: `test_today_stocks_lines_follow_the_watchlist`.
+6. The phone tap-target check only looked at controls on screen and skipped whole containers. **Fixed**: it checks
+   every rendered control, scrolled or not, and only exempts links inside running text (WCAG 2.5.8's inline
+   exception), code and the audit table. Nothing failed under the stricter check.
+
+After these fixes: 281 passed, 1 skipped; routing and safety evals 42 passed; `ui_check.py` all checks passed
+(156 screenshots, all viewed uncropped, including the full-height onboarding pages).
 
 ## Final verification (commit 5df732e, the code as shipped)
 

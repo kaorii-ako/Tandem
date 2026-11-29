@@ -106,8 +106,8 @@ def check(page: Page, name: str, axe: str, full: bool = False):
     if page.viewport_size["width"] <= 400:  # phones: every visible control is at least 44x44 (WCAG 2.5.5)
         small = page.evaluate("""[...document.querySelectorAll('button, a[href], select, input:not([type=hidden]), summary, [role=option]')]
             .filter(e => { const r = e.getBoundingClientRect(); const cs = getComputedStyle(e);
-              return r.width && r.height && cs.visibility !== 'hidden' && r.bottom > 0 && r.top < innerHeight
-                && !e.closest('pre, .md, .wl, .audit, .sindex, .route, .legend, .criteria, .ladder, .news, .dated')
+              return r.width && r.height && cs.visibility !== 'hidden' && !e.closest('[hidden], details:not([open]) > :not(summary)')
+                && !e.closest('pre, .md p a, .md li a, .audit, .sindex, .route, .legend, .ladder, .dated')
                 && !(e.matches('input[type=checkbox], input[type=radio]') && e.closest('label') && e.closest('label').getBoundingClientRect().height >= 43.5)
                 && (r.height < 43.5 || r.width < 43.5) && !(e.matches('.linkish, input, select') && r.height >= 43.5) })
             .slice(0, 4).map(e => (e.getAttribute('aria-label') || e.textContent || e.tagName).trim().slice(0, 30) + ' ' +
@@ -377,6 +377,12 @@ def flows(p, s: Server, pub: Server, axe: str):
     page.wait_for_selector(".card:has-text('Paper journal')")
     expect(page.locator(".analysis").count() >= 1 and page.locator("table.wl tbody tr").count() == 3,
            "/analyze and /watchlist cards are still in the history after a reload")
+    page.fill("#msg", "/today")
+    page.keyboard.press("Enter")
+    page.wait_for_selector(".msg section.today")
+    page.reload()
+    page.wait_for_selector(".card:has-text('Paper journal')")
+    expect(page.locator(".msg section.today").count() >= 1, "/today's card is still in the chat after a reload")
     # 12. save a message as a playbook and run it from the slash menu
     open_app(page, s, first_thread)
     page.hover(".msg.user")

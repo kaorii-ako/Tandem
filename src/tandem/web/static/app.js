@@ -124,8 +124,7 @@ async function stopAll() {
     shout(`All agents stopped in ${Math.round(performance.now() - t0)} ms`);
   } catch (x) {
     shout(`Stop failed: ${x.message}. Try again, or run tandem kill.`);  // never claim agents stopped when they didn't
-    $("#conn-note").hidden = false;
-    $("#conn-note").textContent = `Stop all agents failed: ${x.message}`;
+    localNote(`Stop all agents failed: ${x.message}. Agents may still be running. Try again, or run tandem kill.`);
   }
   refresh(true);
 }
@@ -302,6 +301,7 @@ const NOTE_CARDS = {
     d.b ? cards.analysisCard(d.b, { compact: true }) : null),
   stock_watchlist: (d) => cards.watchlistCard(d),
   stock_journal: (d) => cards.journalCard(d),
+  today: (d) => cards.todayCard(d, todayAction) || h("p", { class: "muted" }, "Nothing for today from your connected sources."),
 };
 function noteCard(m) {
   const build = m.kind && NOTE_CARDS[m.kind];
@@ -475,8 +475,8 @@ async function sendText(text, fromComposer = false) {
       if (S.local.has("new")) { S.local.set(r.thread_id, S.local.get("new")); S.local.delete("new"); }
       S.thread = r.thread_id; S.threadSpace = S.space; store.set("thread", r.thread_id);
       history.replaceState(null, "", `#chat/${r.thread_id}`);
-      loadThreads();
     }
+    await loadThreads();  // keeps "newest chat" current, so ideas follow the chat you just used
     await refresh(true);
     if (wasEmpty) settleDock(first);
   } catch (x) { say(x.message); localNote(`That didn't go through: ${x.message}`); }
@@ -662,10 +662,7 @@ async function stockCmd(kind, arg = "") {
   } catch (x) { localNote(x.message); }
 }
 
-async function todayHere() {
-  const d = await api(`/api/today${S.space ? `?space=${S.space}` : ""}`).catch((x) => { localNote(x.message); return null; });
-  if (d) addLocal(() => cards.todayCard(d, todayAction) || h("p", { class: "muted" }, "Nothing for today from your connected sources."));
-}
+async function todayHere() { await stockCmd("today"); }  // saved like the stock cards, so it is still there after a reload
 
 // ---------- playbooks ----------
 
@@ -677,7 +674,7 @@ async function runPlaybook(p) {
   const o = S.opts;
   const keep = { scope: o.scope, criteria: o.criteria };
   if (p.scope_dir && S.user.admin) o.scope = p.scope_dir;
-  if (p.criteria?.length) o.criteria = [...p.criteria];
+  o.criteria = p.criteria?.length ? [...p.criteria] : [];  // lines you had pending stay for your next message
   await sendText(p.text);
   o.scope = keep.scope;  // the playbook's folder and done-when lines were for that one message
   o.criteria = keep.criteria;

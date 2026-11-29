@@ -149,7 +149,7 @@ class ChatIn(BaseModel):
     criteria: list[str] = []  # "done when" lines
 
 class CardIn(BaseModel):
-    """A chat command whose result is a card: /stocks, /analyze, /compare, /watchlist, /journal."""
+    """A chat command whose result is a card: /today, /stocks, /analyze, /compare, /watchlist, /journal."""
     command: str
     args: str = ""
     thread_id: str | None = None
@@ -1745,7 +1745,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
     def stocks_journal(n: int = 20):
         return analysis_mod.journal(conn, _cfg(), max(1, min(n, 100)))
 
-    CARD_COMMANDS = ("stocks", "analyze", "compare", "watchlist", "journal")
+    CARD_COMMANDS = ("stocks", "analyze", "compare", "watchlist", "journal", "today")
 
     @app.post("/api/chat/card")
     async def chat_card(b: CardIn, request: Request):
@@ -1755,11 +1755,11 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         written to `chat` so it is still there after a reload.
         """
         u = me(request)
-        if not u.admin:  # the paper desk is the admin's, as in Today and the slash commands
-            raise HTTPException(403, "the paper desk is the admin's")
         cmd = b.command.strip().lower()
         if cmd not in CARD_COMMANDS:
             raise HTTPException(400, f"no such card: {b.command}")
+        if cmd != "today" and not u.admin:  # the paper desk is the admin's, as in Today and the slash commands
+            raise HTTPException(403, "the paper desk is the admin's")
         syms = [x for x in re.split(r"[\s,]+", b.args.strip().upper()) if x][:2]
         if cmd in ("analyze", "compare") and not syms:
             raise HTTPException(400, f"/{cmd} needs a ticker")
@@ -1775,7 +1775,9 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         if not th:
             th = threads_mod.get(conn, u, threads_mod.create(conn, u, f"/{cmd}" + (f" {b.args.strip()}" if b.args.strip() else ""),
                                                              sp["id"] if sp else None))
-        if cmd == "stocks":
+        if cmd == "today":  # the same card an empty chat shows, built for this person and space only
+            kind, title, data = "today", "Today", await today_mod.build(conn, _cfg(), u, sp)
+        elif cmd == "stocks":
             kind, title, data = "stock_desk", "Stock desk", desk_mod.snapshot(conn, _cfg())
         elif cmd == "watchlist":
             kind, title, data = "stock_watchlist", "Watchlist", analysis_mod.watchlist(conn, _cfg())
