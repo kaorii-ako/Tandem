@@ -232,26 +232,37 @@ A third agent that had not seen the work checked every item against the spec and
 - At 658c9b1: 291 passed, 1 skipped; evals 42 passed; `ui_check.py` all checks passed (three clean runs in a row).
   AppImage rebuilt and smoke-tested on 658c9b1: 31,648,252 bytes, SHA-256
   `a929a51b634e9843311ddb4ccb26bd0bf32faaac47b0ff8dde9c24334c92be48` (SMOKE OK). Check the latest `release` run in Actions.
-- A final review of the lock found no deadlocks and no write races (stress run: 0 errors, audit chain valid), but two
-  open items, not yet fixed:
-  1. `BEGIN IMMEDIATE` can wait out the 10 s `busy_timeout` while holding the lock when another process (a `tandem`
-     CLI command) holds the write lock, so the event loop stalls (measured 9.8 s). Fix: `PRAGMA busy_timeout=50`, and
-     in `db.tx()` (and autocommit writes in `Conn.execute`) retry with the lock released between tries until 10 s.
-  2. app.js `start()` sleeps once more after the last failed `/api/auth/me`; skip the wait on the final try.
+- The final review of the lock found two items, fixed in b4eedbd: another process (a `tandem` CLI command) holding the
+  write lock no longer blocks other threads (SQLite's own busy wait is 50 ms; `Conn.execute` and `db.tx()` retry for up
+  to 10 s with the connection lock released; test `test_another_process_holding_the_write_lock_never_stalls_other_threads`),
+  and the app no longer waits after the last failed `/api/auth/me`.
 
-## Final verification (commit 3109b15, the code as shipped)
+### Final review against items 1-10 (at b4eedbd)
 
-- `ci` run 46266388657 on ubuntu-latest and windows-latest: green (unit tests, routing evals, safety evals).
-- `release` run 46268055733 (Run workflow on 3109b15): tests on both OSes, then the Windows installer, the portable zip
-  and the AppImage (Ubuntu 22.04) built and smoke-tested, all green; publish skipped (no tag). The run before it caught
-  an Inno Setup compile error in the new uninstall code (a `{app}` inside a `{ }` comment), fixed in 3109b15.
-  Run workflow builds without publishing; a tag `v*` publishes a release.
-- `scripts/ui_check.py`: 156 screenshots at 1440, 1024 and 390 px in dark and light, all viewed uncropped; 0 serious or critical
-  axe issues, 0 console errors, 0 failed `/api` calls, no horizontal overflow, every phone control at least 44x44.
-- AppImage rebuilt and smoke-tested in the cloud session on 0d85f37: `Tandem-0.2.0-x86_64.AppImage`, 31,640,056 bytes,
-  SHA-256 `a664a9ca0c21aae7a4a3213cb7248e72dab70c1cc1bc744d57b9e84d4806e74a`; selftest (sqlite-vec v0.1.9), `/api/status`,
-  serves the app, Quit stops it cleanly (`daemon_started` ... `daemon_stopped`). SMOKE OK.
-- `.venv/bin/pytest -q`: 286 passed, 1 skipped (baseline 227 passed, 1 skipped); routing and safety evals 42 passed.
+A last independent reviewer checked every goal item against the spec: all ten PASS (item 10 from the code and the
+release runs; it could not run Windows itself). Its findings, fixed in c758fd4:
+
+1. A COMMIT that failed (a deferred foreign key, a full disk) left the shared connection inside the transaction, so
+   later writes silently joined it. **Fixed**: a failed COMMIT rolls back (`db._commit`); test
+   `test_a_failed_commit_never_leaves_the_connection_inside_a_transaction`.
+2. ROLLBACK after SQLite had already ended the transaction hid the real error. **Fixed**: ROLLBACK only when one is open.
+3. Resume and Activity › Stop said they worked even when the call failed. **Fixed**: they say "Resume failed" /
+   "Stop failed" instead.
+4. Known limit, not fixed: a write on the daemon's event-loop thread still waits (up to 10 s) while *another process*
+   holds the write lock, and the kill-file poll waits with it. CLI writes are short, so this is rare; moving the
+   daemon's writes off the loop (`asyncio.to_thread`) would remove it.
+
+## Final verification (commit c758fd4, the code as shipped)
+
+- Tests: 293 passed, 1 skipped (baseline 227 passed, 1 skipped); routing and safety evals 42 passed.
+- `scripts/ui_check.py` on c758fd4: all checks passed, 156 screenshots at 1440, 1024 and 390 px in dark and light, all
+  viewed uncropped; no serious or critical axe issues, console errors, failed `/api` calls or overflow.
+- `release` runs on the branch (Run workflow, so publish is skipped): 46272418760 (658c9b1) and 46287541194 (b4eedbd)
+  green, each running the tests on both OSes, building and smoke-testing the Windows installer, the portable zip and
+  the AppImage, and the real-Windows checks (managed llama.cpp, start at login). A run on c758fd4 was started last.
+- AppImage built and smoke-tested in the cloud session on c758fd4: `Tandem-0.2.0-x86_64.AppImage`, 31,648,248 bytes,
+  SHA-256 `250c9f3196c9c0be86b0144522bd0a40befcb2e2fd49869bd7a77e7c4450102c` (selftest with sqlite-vec, `/api/status`,
+  serves the app, stops cleanly).
 
 ## Windows: what CI checks, and what to check on a real Windows PC
 
