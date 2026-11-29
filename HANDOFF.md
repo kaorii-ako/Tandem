@@ -1,99 +1,180 @@
-# Handoff: Tandem → fully autonomous personal agent
-updated: 2026-11-28
-status: build plan and polish pass done on branch `claude/vibrant-bohr-6g3vc0`; next is testing on the laptop
+# Handoff: Tandem → chat-first app, Windows and Linux downloads
+updated: 2026-11-29
+status: docs/REDESIGN_SPEC.md built on branch `claude/minimal-ui` (pushed, not merged); next is testing on the laptop
+and on a Windows PC
 
-Read this first. It holds every decision the user made, so a fresh session (local or cloud) can continue without asking again.
+Read this first. It holds every decision the user made, so a fresh session (local or cloud) can continue without
+asking again.
 
 ## Where things stand
-- All seven build-plan steps are built, tested and pushed: Claude ask-first, alerts (Discord, Telegram, ntfy),
-  watchdog, stocks paper desk, spaces and agents, connectors, public multi-user mode.
-- Tests: `uv venv && uv pip install -e '.[dev]' && .venv/bin/pytest -q` gives 216 passed, 1 skipped (podman), on Python 3.13 and on
-  3.12 (the CI version). GitHub Actions has never run for this repository, not even on main: the workflow is
-  active, so Actions is probably disabled or out of minutes on the account. Check repository Settings > Actions.
-- The stock desk ran against **live Yahoo data** (a personal cloud environment `tandem` was created that allows
-  query1/query2.finance.yahoo.com): 251 daily bars, no weekend dates, last close equal to Yahoo's quote, news and
-  intraday quotes parse, unknown symbols are reported.
-- Leftovers from before are done: the Tasks detail Markdown fix (inline code was invisible on the result box,
-  and fenced code blocks rendered their `#` comments as headings) and the README (new sections for alerts,
-  spaces, connectors, stocks and public mode). Real Claude sign-in is still untested (needs the user's account).
-- Every other external service is tested against mocks only (Discord, Telegram, ntfy, Google, Linear, Notion,
-  Composio, OpenAI/Anthropic for per-user accounts): they need the user's tokens. See "Test on the laptop".
 
-## Decisions (from the user, 2026-11-28)
-- **Reference:** Linger (github.com/simplexai-labs/linger, installed at ~/Linger). Use it for ideas only. Its frontend license is restrictive: do not copy its code, branding or look.
-- **Alerts:** Discord DM (bot), Telegram bot, phone push via ntfy. DM when the system or a task has a problem, an approval is waiting, or Claude is needed.
-- **Autonomy:** runs on its own for reads, fixes, tests, drafts and branches. Asks for a yes before sending email/messages, pushing to main, deleting, spending money or trading.
-- **Claude usage:** as low as possible. Claude is used **only after the user says yes** for that task (ask in a DM; never call Claude on its own). Everything else runs on the local model.
-- **Local model:** best tool-calling model that fits an RTX 5060 laptop (8 GB VRAM) + 30 GB RAM: Qwen3.6-35B-A3B (MoE, GPU + CPU offload, `cpu_moe`). Already ranked first in `src/tandem/system/catalog.yaml`.
-- **Accounts:** both direct connections built into Tandem (GitHub, Google: Gmail/Drive/Calendar/Classroom, Linear team KAO, Notion) and Composio for everything else.
-- **School:** Google Classroom, Gmail + Calendar, Linear (team KAO, project "School (brother)" also exists), Notion.
-- **Stocks:** watchlist + price/news alerts + a **built-in paper-trading simulator** (no brokerage, no real money, free delayed prices). Strategy style: momentum swing trading in the manner of **Martin Luk** (pullbacks in strong stocks to the 10/20 EMA or AVWAP, tight ~3% stops, low win rate with big winners, partial profits at 3R+) and **Ariel Hernandez** (relative-strength leaders in leading groups, breakouts and pullbacks, small risk, scale exposure with market conditions; shorts stocks very extended from the 50-day SMA). Both are discretionary; encode them as a screener + alert + paper rules, and say so in the UI. Sources are third-party summaries, not verified statements.
-- **Spaces + agents:** users create Spaces (e.g. School, Dev, Life, Stocks), each with its own agents, memory, accounts and alert rules. Agents can be made from scratch or from templates.
-- **Public:** it should become a public, multi-user app over the internet. Each user downloads the recommended local model and signs in with their own Claude, Codex or other account. No shared GPU, no billing needed.
-- **Order:** the user asked for everything at once; ship in working, tested slices.
+- **The app is one screen**: a thin top bar, one centered conversation, one composer. No sidebar, tab bar, status
+  band or side panel at any width. Everything else is an inline card, a slash command, the "+" menu, the command
+  palette (Ctrl/Cmd+K), the menu button, or one of two sheets (Activity, Settings). See the coverage checklist below.
+- **New backend (additive, migration 9)**: chats (`threads`, `chat.thread_id`; old messages went into one chat
+  titled "Earlier"), space `kind` and `tint`, task `criteria` ("done when"), `playbooks`. New endpoints:
+  `GET/POST /api/threads`, `POST /api/threads/{id}`, `GET /api/chat?thread=`, `POST /api/tasks/{id}/cancel`,
+  `GET /api/today?space=`, `GET/POST /api/playbooks`, `POST /api/playbooks/{id}[/delete]`, `GET/POST /api/profile`,
+  `POST /api/profile/share`, `GET /api/stocks/analyze/{symbol}`, `GET /api/stocks/watchlist`,
+  `GET /api/stocks/journal`, `GET /api/proposals/declined`, `GET /api/events` (Server-Sent Events, polling is the
+  fallback), `POST /api/quit`. No existing route was removed or changed shape. `POST /api/chat` without a
+  `thread_id` uses your latest chat, as before.
+- **Daily use**: Today card per space kind from real data only (lines are left out when a source isn't connected);
+  quick capture in Life ("remind me …" / "todo …": a Linear issue after one approval, or a local reminder);
+  "done when" lines (commands must pass in the sandbox; plain lines are ticked by the local model and never
+  escalate); About you (procedural memory from the person only, private by default, safety eval covers rewrite
+  attempts from a file); `/analyze`, `/compare`, `/watchlist`, `/journal` (numbers from code, chart as inline SVG);
+  playbooks (three examples ship switched off); weekly goal check-in agent template (created paused); quiet hours
+  for reports and ideas (`proactive.quiet_hours`, default 22:00-08:00); declined-idea feedback in Settings ›
+  Advanced; agent reports and the desk summary now arrive as chat messages in their space.
+- **Visual system**: rewritten (DESIGN.md, PRODUCT.md, `.impeccable/design.json`). Dark default, light theme,
+  one accent, contrast table in DESIGN.md. The concourse band, gate numeral and split-flap are gone.
+- **Windows**: kill switch works without SIGUSR1 (flag file + 0.1 s daemon poll; a test measures the halt under
+  one second), child processes run in their own group and stop with `taskkill /T` then `/F`, managed llama.cpp
+  picks Windows CUDA/Vulkan/CPU zips and verifies the SHA-256 GitHub publishes (it now refuses unverified builds
+  on every OS), start at login uses Task Scheduler (falls back to the per-user Run key), `tandem app --install`
+  makes a Start menu shortcut with Windows' own scripting host, Edge is the app window, data in `%APPDATA%\Tandem`,
+  one daemon per data folder (file lock), **Quit Tandem** in the menu / `tandem stop`. The Anthropic-account
+  sign-in is hidden on Windows (no `ant` build); API key and Google Cloud work. Without Git, a sandbox now fails
+  with "install Git for Windows" instead of crashing.
+- **Downloads**: `packaging/tandem.spec` (PyInstaller one-folder), `packaging/linux/` (AppRun, desktop entry, icon),
+  `packaging/windows/tandem.iss` (Inno Setup, per-user), `scripts/build_appimage.sh`, `scripts/smoke_test.sh`,
+  `scripts/build_windows.ps1`, `.github/workflows/release.yml` (tags `v*` and Run workflow). Version comes from
+  `pyproject.toml` (now 0.2.0). On Windows the console command is `tandem.com` next to the windowed `Tandem.exe`
+  (Windows file names ignore case, so `tandem.exe` can't sit next to `Tandem.exe`; `.com` is found first in a
+  terminal, like Visual Studio's devenv.com).
+- **AppImage built and smoke-tested in the cloud session** (Ubuntu 24.04 container, so glibc 2.39; CI builds the
+  release one on Ubuntu 22.04): `Tandem-0.2.0-x86_64.AppImage`, 31,631,864 bytes,
+  SHA-256 `5babe1771dcdf79d5414716d0e0a2c18d272e0c6a46bb45019ba886d787bd131`. Smoke test: `selftest` (bundled files,
+  sqlite-vec v0.1.9 loads), `up` answers `/api/status`, serves `/onboarding` and every static file, **Quit**
+  stops it with exit 0 and `daemon_stopped` last in the audit log; `--appimage-extract-and-run` works without FUSE.
+- **Tests**: 272 passed, 1 skipped (podman) on Linux (baseline was 227 passed, 1 skipped). GitHub Actions does run
+  on this repository now (runs 29-33+), on ubuntu-latest and windows-latest; the first Windows run found 15
+  failures, fixed in commit 22f6a9f (see "Windows" below for the current state).
+- **UI check**: `scripts/ui_check.py` passes at 1440, 1024 and 390 px in dark and light: no console errors, no
+  failed `/api` requests, no horizontal overflow, no serious or critical axe-core issues on 26 screens per
+  combination (156 screenshots), plus 26 scripted flows. Every screenshot was looked at.
 
-## What was built (one commit per step)
-1. **Claude ask-first** (`claude.ask_first: true`). The router holds the task; `Gateway.complete()` refuses
-   Claude without the human-granted `claude_ok` tag. Yes = `tandem allow-claude <id>`, the app's
-   **Use Claude for this** button, or `/claude <id>` in Telegram. Team plans fall back to the local planner.
-2. **Notifier** (`notify.py`). Tails `audit_log` with a cursor in the `kv` table. Telegram replies `/yes`
-   `/no` `/claude` `/kill` `/status` are accepted only from `notify.telegram_chat_id`; the backlog is dropped
-   on first start. A `notify` audit event is the generic "DM the user". `tandem notify status|test`.
-3. **Watchdog** (`watchdog.py`). Disk, memory, model server (restarts managed llama.cpp), stuck runs,
-   failed `systemctl --user` units. Alerts once when a problem starts and once when it clears.
-4. **Stocks** (`stocks/`). Yahoo chart and search API, screener, market regime from SPY, paper broker, price
-   and news alerts, daily DM, Stocks view, `tandem stocks`. Shorting is a watch only: the desk trades long.
-5. **Spaces and agents** (`spaces.py`). Four templates: school_brief, dev_watcher, life_brief,
-   stocks_screener. Cron-scheduled runs DM their report. School and Life templates are pinned local. The
-   stocks screener has no cron: the desk starts it after each new trading day (cron is local time, and
-   Bangkok's 16:40 is before the US open).
-6. **Connectors** (`connectors.py`). GitHub, Google (installed-app OAuth with PKCE, tokens in
-   `~/.tandem/connectors/google.json`), Linear (GraphQL), Notion, Composio (v3 execute). Reads run alone,
-   writes need approval. `tandem connect [google]`.
-7. **Public mode** (`auth.py`, `public:` config). Users, scrypt, sessions, per-session CSRF, per-owner rows,
-   admin-only machine features, guest tasks limited to sandbox tools. A self-review found and fixed four
-   ways a non-admin could have acted as the machine owner (harness launch, MCP tools, a plan's `verify`
-   command, the proposer reading their memories). See THREAT_MODEL.md "Public (multi-user) mode".
-   Each user's own Claude/Codex account was added in the polish pass (below).
+## Coverage checklist: the old app → where it lives now
 
-## Polish pass (after the build plan)
-- Public mode: each person's own model account (Claude API key or OpenAI-compatible, encrypted, own yes and
-  daily cap; API address must be public HTTPS), an Account view, two-factor sign-in (TOTP), password change,
-  user management in the app. This closes the "each user signs in with their own Claude/Codex" decision.
-- Settings: alerts and connected accounts are edited in the app. Tokens go to an encrypted store
-  (`~/.tandem/secrets.json` + `vault.key`) that `tandem` loads at start. This fixed a real bug: the systemd
-  service started `tandem up` with no environment, so env-var tokens never reached it. `tandem secret set`.
-- Host commands (verify, approved shell, harnesses) now run without Tandem's tokens in their environment.
-- Composio tool search; optional paper shorts (Stocks > Rules); a rules editor for the stock desk.
-- Fixes found while checking in a browser: buttons that never re-enabled after an error, Settings unreadable on
-  phones, the signed-in line crowding the phone top bar.
+| Feature (README "The app", before) | Where it is now |
+|---|---|
+| Chat: ask in plain words, local model first | The main screen (composer at the bottom; centered when the chat is empty) |
+| Pick a folder | Composer "+" › Folder (pill), `/repo`; sharing folders: Settings › Folders |
+| Private / Plan first / Claude reviews | Composer "+" menu (removable pills) |
+| Choose a space | Top-bar space name, the space pill, "+" › Space, Ctrl/Cmd+1-9, palette |
+| Who is working and why Claude stepped in | Route line under each reply; Details expands the attempts |
+| Inline OK before outside effects | Approval card in the reply; also Activity › Needs you |
+| Changed files, Review / Apply to folder / Discard | Changes card in the reply (per-file diff, criteria); Activity row detail |
+| Ideas from the proactive loop | Idea card in the chat; Activity › Needs you; feedback history in Settings › Advanced |
+| Use Claude for this (held tasks) | Claude card in the reply; Activity › Needs you; `/claude <id>`; Telegram `/claude` |
+| Tasks: every task with attempts and diffs | Activity sheet (needs-you count, menu › Activity, `/tasks`, palette, `#tasks`) |
+| Approval queue | Activity › Needs you (`/approvals`) |
+| Audit log + Verify chain | Settings › Advanced |
+| Spaces with agents, memory, accounts, alerts | Pick: space switcher; manage: Settings › Spaces and agents (`/spaces`, `#spaces`) |
+| Stocks: watchlist, price alerts, paper desk | `/stocks`, `/analyze`, `/compare`, `/watchlist`, `/journal` cards; desk summary card in the Stocks chat; watchlist, alerts, rules, run now, reset: Settings › Stocks (`#stocks`) |
+| Models: what's running, last test, Get and use | Settings › Models (`/models`, `#models`); model name in the composer and the running popover |
+| Memory: search, teach standing instructions | Settings › Memory (`/memory`, `#memory`), with About you (`/about` asks in chat) |
+| Settings: harness, Claude on/off, sign-in, ask-first, caps | Settings › General |
+| Alerts, connected accounts | Settings › Alerts, Settings › Connected accounts |
+| Proactive ideas on/off | Settings › Advanced (with quiet hours) |
+| Keep awake, desktop control | Settings › General |
+| Account (public mode), People | Settings › Account (`/account`, `#account`), Settings › People (admins) |
+| Stop all agents (sidebar) | Top bar, always visible, one click; Ctrl/Cmd+Shift+.; `/stop`; red strip with Resume |
+| Engine dot and spend (sidebar foot) | Running indicator popover in the top bar; top of Settings › General |
+| Onboarding | `/onboarding`, restyled, same flow; ends with "Open Tandem" |
+| Sign in (public mode) | `/login`, restyled |
+| `dashboard.html` | Removed (unused); `/dashboard` redirects to `/app#tasks`, which opens Activity |
+
+## How to run the UI check
+
+```sh
+uv pip install playwright            # uses the system Chromium at /opt/pw-browsers/chromium (CHROMIUM=... to change)
+.venv/bin/python scripts/ui_check.py # all widths and themes, then the flows; ~10 minutes
+ONLY=screens VIEWS=1440-dark .venv/bin/python scripts/ui_check.py   # one combination, quicker
+ONLY=flows .venv/bin/python scripts/ui_check.py
+.venv/bin/python scripts/demo_server.py --home /tmp/tandem-demo --port 7799   # click around by hand
+```
+
+It starts `scripts/demo_server.py` (fake model, seeded spaces, chats, a real sandbox diff, an approval, a held
+task, an idea, stock bars, paper trades; connectors answer canned text unless `--no-connectors`). axe-core is
+fetched once with `npm pack` into `scripts/.cache/` (or set `AXE_JS`). Screenshots go to `ui-shots/` (gitignored).
 
 ## Test on the laptop (in this order)
-1. `git checkout claude/vibrant-bohr-6g3vc0 && uv venv && uv pip install -e '.[dev]' && .venv/bin/pytest -q`.
-2. `tandem stocks add NVDA PLTR && tandem stocks run` (already verified against live Yahoo from the cloud).
-3. Alerts: Settings > Alerts, paste the Telegram bot token and chat id, Send test. With `tandem up` running,
-   send `/status` to the bot.
-4. Accounts: `GITHUB_TOKEN`, then `tandem space add Dev && tandem agent add Dev --template dev_watcher &&
-   tandem agent run <id>`. Google needs a Google Cloud OAuth client of type Desktop app (paste its id and
-   secret in Settings > Connected accounts), then Connect Google. Composio search and execute follow the v3 docs.
-5. Claude ask-first end to end with the real local model: a task that fails locally should DM "Claude needed".
-6. Public mode only after the steps above, behind HTTPS. Add a second user, give them their own model key on
-   the Account page, and check one of their failing tasks asks them (not you) before using it.
+
+1. `git checkout claude/minimal-ui && uv venv -p 3.12 && uv pip install -e '.[dev]' && .venv/bin/pytest -q`.
+2. `tandem app`: the existing database migrates (your old chat appears as one chat titled "Earlier"). Check the
+   Life, Dev and Stocks spaces' Today cards with your real accounts connected; a disconnected one must show nothing.
+3. A real local model: send a task with a `done when` command (for example `` `pytest -q` ``) in a Dev chat; a
+   failing command must fail the attempt and keep Apply off.
+4. Quick capture in Life with Linear connected: "remind me to …" shows one approval card; approving creates the issue.
+5. `/analyze NVDA` against live Yahoo prices (needs network to query1.finance.yahoo.com).
+6. Real Claude sign-in and the ask-first card ("Use Claude for this") on a task the local model can't finish.
+7. Real alerts: a report during quiet hours must not buzz the phone but must appear in the chat.
+8. The AppImage on Bazzite: download it from a release (or `scripts/build_appimage.sh` on an Ubuntu 22.04 box or
+   toolbox), `chmod +x`, double-click: the window opens, closing it leaves agents running, menu › Quit Tandem stops
+   it. Then `./Tandem-*.AppImage app --install` and open it from the app menu.
+
+## Windows: what CI checks, and what to check on a real Windows PC
+
+CI (`.github/workflows/ci.yml`) runs the whole suite on windows-latest on every push, including the measured kill
+switch test and the process-group test. `release.yml` builds the installer and portable zip on windows-latest and
+smoke-tests the frozen `tandem.com` (selftest with sqlite-vec, `/api/status`, the app page, kill switch seen by the
+daemon, `tandem stop`). Still to check by hand on a Windows 10/11 PC:
+
+1. Run `Tandem-<version>-windows-x64-setup.exe` as a normal user (no admin prompt). Tick "Start Tandem when I sign
+   in". Tandem appears in the Start menu with its icon; it opens in an Edge app window.
+2. Onboarding detects the GPU (NVIDIA via nvidia-smi) and RAM; Models › Get and use downloads the Windows llama.cpp
+   zip (CUDA for NVIDIA, Vulkan for AMD/Intel) and a model, starts it, and the probe passes. Note: the asset names
+   for the pinned tag are in `catalog.yaml` (`llamacpp.windows` can override them) and were not checked against a
+   real release from the cloud.
+3. Send a task, then press Stop all agents while it runs: the reply says halted within a second. `tandem kill` in a
+   terminal (it resolves to `tandem.com`) does the same.
+4. Task Manager: stopping a model (Settings › Models › Stop) leaves no `llama-server.exe` behind.
+5. Sign out and in: Tandem starts by itself (Task Scheduler task "Tandem", or the Run key if scheduling was denied).
+   `tandem service status` says which.
+6. A Dev task on a git folder with a `` `python -m pytest -q` `` done-when line: the command runs (quotes intact).
+7. Uninstall from Settings › Apps: it asks whether to delete `%APPDATA%\Tandem` and keeps it when you say No.
+8. The portable zip: unzip, run `Tandem.exe`; `tandem.com doctor` in that folder.
+
+## Decisions (from the user)
+- **Reference:** Linger (github.com/simplexai-labs/linger) and LifeOS (github.com/danielmiessler/LifeOS): ideas
+  only. No code, branding, look, wording or colors from Linger; none of LifeOS's invented terms in the UI. Both are
+  credited in DESIGN.md as inspirations.
+- **UI:** single-screen, minimalist chat (Grok-style): one conversation, one composer, no tab bar, no side panels.
+  New features must be a message, card, command, "+" option, palette entry or Settings section.
+- **Downloads:** Windows installer + portable Tandem.exe; Linux x86_64 AppImage (Bazzite and Ubuntu 22.04+).
+- **Alerts:** Discord DM (bot), Telegram bot, phone push via ntfy. DM when the system or a task has a problem, an
+  approval is waiting, or Claude is needed.
+- **Autonomy:** runs on its own for reads, fixes, tests, drafts and branches. Asks for a yes before sending
+  email/messages, pushing to main, deleting, spending money or trading.
+- **Claude usage:** as low as possible, only after the user says yes for that task.
+- **Local model:** Qwen3.6-35B-A3B on an RTX 5060 laptop (8 GB VRAM) + 30 GB RAM, Tandem-managed llama.cpp.
+- **Accounts:** GitHub, Google (Gmail/Drive/Calendar/Classroom), Linear team KAO, Notion, Composio.
+- **Stocks:** watchlist, price/news alerts, built-in paper trading only, Martin Luk / Ariel Hernandez styles as a
+  fixed rule reading of third-party summaries, labeled as such. Not investment advice.
+- **Spaces + agents**, **public multi-user mode**, **ship in working, tested slices**: unchanged.
 
 ## Gotchas
-- Cloud sessions can't reach the user's local model, llama.cpp or files; write code + tests there, test against the real setup on the laptop.
-- User's Ollama was broken; use Tandem-managed llama.cpp.
+- Cloud sessions can't reach the user's local model, llama.cpp or files; write code + tests there, test on the laptop.
 - Never store secrets in tandem.yaml: only env var names.
-- The cloud container has a real `GITHUB_TOKEN`; `conftest.py` clears connector env vars so tests stay isolated.
-- `owner_id` NULL means the local user or the system. Single-user installs never set it.
-- Long shell heredocs with JS template strings trip the session's safety check; write edit scripts to the
-  scratchpad and run them.
-- In the app's JS, capture `e.currentTarget` before any `await` (it is null afterwards).
+- `owner_id` NULL means the local user or the system.
+- In the app's JS, capture `e.currentTarget` before any `await`. Use `fill(el, ...)` (core.js), not
+  `replaceChildren`, when a child can be null: replaceChildren prints "null".
+- CSS class names are global: `.route` is onboarding's step strip, `.routeline` is the chat's route line; `.plain`
+  vs `.plainlist`; `.plus` (diff counts) vs `.plusbtn`; `.space` is gone (use `.spaceblock`).
+- A held task that gets "Use Claude" restarts at rung 1 (local) before Claude; that is the existing ladder.
+- Windows: `os.kill(pid, 0)` terminates a process; use `system/procs.pid_alive`. Patch `procs.WINDOWS` or
+  `config._on_windows` in tests, never `os.name` (pathlib breaks).
+- appimagetool needs `desktop-file-validate` (desktop-file-utils).
 
 ## Files that matter
-- `src/tandem/router.py`, `models/gateway.py`, `agent/loop.py`: routing and Claude calls (ask-first gate)
-- `src/tandem/daemon.py`, `scheduler.py`, `notify.py`, `watchdog.py`, `stocks/desk.py`: background work
-- `src/tandem/spaces.py`, `connectors.py`, `auth.py`, `permissions.py`: agents, accounts, ownership, tool rules
-- `src/tandem/vault.py`, `models/accounts.py`: encryption at rest, secrets, per-user model accounts
-- `src/tandem/config.py`, `db.py` (migrations 2-8), `schema.sql`: config and storage
-- `src/tandem/web/app.py`, `web/static/app.js`, `login.html`: API and desktop app UI
+- `src/tandem/web/static/`: `app.html`, `app.css`, `core.js` (helpers, Markdown, diffs), `overlay.js` (sheet,
+  popover), `cards.js` (inline cards, chart, Today), `sheets.js` (Activity, Settings), `app.js` (top bar, chat,
+  composer, slash commands, palette, routing, SSE)
+- `src/tandem/threads.py`, `today.py`, `criteria.py`, `capture.py`, `playbooks.py`, `profile.py`,
+  `stocks/analysis.py`: the new backend; `web/app.py` routes
+- `src/tandem/system/procs.py` (processes, locks, Windows memory), `resources.py` (bundled files), `service.py`,
+  `desktop.py`, `llamacpp.py`, `killswitch.py`, `daemon.py`
+- `packaging/`, `scripts/build_appimage.sh`, `scripts/smoke_test.sh`, `scripts/build_windows.ps1`,
+  `scripts/ui_check.py`, `scripts/demo_server.py`, `.github/workflows/`
