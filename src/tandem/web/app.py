@@ -154,6 +154,7 @@ class CardIn(BaseModel):
     args: str = ""
     thread_id: str | None = None
     space: str | None = None
+    new_thread: bool = False  # a card typed into an empty, new chat starts its own conversation
 
 class ThreadIn(BaseModel):
     title: str | None = None
@@ -1770,7 +1771,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
             if not th:
                 raise HTTPException(404, "no such chat")
         else:
-            th = threads_mod.latest(conn, u, sp["id"] if sp else None)
+            th = None if b.new_thread else threads_mod.latest(conn, u, sp["id"] if sp else None)
         if not th:
             th = threads_mod.get(conn, u, threads_mod.create(conn, u, f"/{cmd}" + (f" {b.args.strip()}" if b.args.strip() else ""),
                                                              sp["id"] if sp else None))

@@ -503,9 +503,10 @@ def test_command_cards_are_saved_in_the_chat_and_keep_their_numbers(client, conn
     assert wl["data"] == client.get("/api/stocks/watchlist").json()
     cmp_ = [x for x in client.get(f"/api/chat?thread={th}").json()["messages"] if x["kind"] == "stock_compare"][0]
     assert cmp_["data"]["a"]["symbol"] == "NVDA" and cmp_["data"]["b"]["symbol"] == "SPY"
-    # a card made in a brand-new chat opens one and lands in it
-    fresh = client.post("/api/chat/card", json={"command": "watchlist"}).json()
-    assert fresh["thread_id"] and client.get(f"/api/chat?thread={fresh['thread_id']}").status_code == 200
+    # a card made in a brand-new chat opens one and lands in it, not in the last chat of that space
+    fresh = client.post("/api/chat/card", json={"command": "watchlist", "new_thread": True}).json()
+    assert fresh["thread_id"] != th and client.get(f"/api/chat?thread={fresh['thread_id']}").status_code == 200
+    assert len([m for m in client.get("/api/chat").json()["messages"] if m["kind"] == "stock_watchlist"]) == 2
 
 
 def test_command_cards_need_a_real_command_and_a_ticker(client):

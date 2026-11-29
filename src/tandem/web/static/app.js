@@ -630,10 +630,16 @@ async function stockCmd(kind, arg = "") {
   if (!syms.length && (cmd === "analyze" || cmd === "compare")) { prefill(`/${kind} `); return; }
   try {
     // The server computes the numbers and saves the card, so it survives a reload.
-    const r = await api("/api/chat/card", { command: cmd, args: syms.join(" "), thread_id: S.thread, space: S.space || null });
+    const r = await api("/api/chat/card", { command: cmd, args: syms.join(" "), thread_id: S.thread, space: S.space || null,
+      new_thread: !S.thread });
     if (cmd === "stocks") S.stocksCache = null;
-    S.thread = r.thread_id; S.threadSpace = S.space || ""; S.sig = "";
-    store.set("thread", r.thread_id);
+    if (!S.thread) {  // the card opened a new chat: keep it, the way a typed message does
+      if (S.local.has("new")) { S.local.set(r.thread_id, S.local.get("new")); S.local.delete("new"); }
+      S.thread = r.thread_id; S.threadSpace = S.space || ""; store.set("thread", r.thread_id);
+      history.replaceState(null, "", `#chat/${r.thread_id}`);
+      loadThreads();
+    }
+    S.sig = "";
     await refresh(true);
   } catch (x) { localNote(x.message); }
 }
