@@ -20,7 +20,7 @@ Read this first. It holds every decision the user made, so a fresh session (loca
   Composio, OpenAI/Anthropic for per-user accounts): they need the user's tokens. See "Test on the laptop".
 
 ## Desktop session (2026-11-28/29, Bazzite, Ryzen 5 9600X, 30 GB RAM, RX 6800 16 GB)
-Run it: `.venv/bin/pytest -q` (228 passed, 1 skipped), then `.venv/bin/tandem app`. The daemon now runs as a
+Run it: `.venv/bin/pytest -q` (230 passed, 1 skipped), then `.venv/bin/tandem app`. The daemon now runs as a
 systemd user service (`tandem service install`; logs `journalctl --user -u tandem` and `~/.tandem/tandem.log`).
 - **AMD GPUs**: `system/detect.py::_sysfs_gpus` reads VRAM from `/sys/class/drm` (no rocm-smi needed; skips iGPUs).
   The Models view re-reads hardware on every load, so an old cached profile can't hide the GPU.
@@ -39,6 +39,15 @@ systemd user service (`tandem service install`; logs `journalctl --user -u tande
   it. If it was refused, `flatpak permission-remove screenshot screenshot` resets it. The model gets the path and size, not pixels yet (no vision projector wired).
 - **Claude**: off unless turned on, and asks first per task by default (unchanged).
 - Linger was used for ideas only; no code, names or look copied.
+- **New look (2026-11-29)**: the user asked for a calm light layout like their reference screenshots. Done in
+  Tandem's own CSS (`web/static/app.css`, last two sections): warm light theme with automatic dark mode, a 64 px
+  icon rail with hover labels, each view on a rounded content card, and a **Chats** list in Chat: "Tandem" is the
+  general conversation and every space is its own (`GET /api/chat?space=<id>`; sending while a space is
+  selected files the task in it). Empty chats suggest space-specific starters (School, Dev, Life, Stocks).
+- **Spaces for everything**: each preset (School, Dev, Life, Stocks) adds a starter agent that needs no account
+  (`study_plan`, `repo_check`, `weekly_review`, `trade_plan`; stocks stays paper-only). Account agents (Google,
+  GitHub) stay in the template list until you connect the account.
+- After pulling code changes, restart the daemon (`.venv/bin/tandem app`); static files reload on their own.
 
 ## Decisions (from the user, 2026-11-28)
 - **Reference:** Linger (github.com/simplexai-labs/linger, installed at ~/Linger). Use it for ideas only. Its frontend license is restrictive: do not copy its code, branding or look.
