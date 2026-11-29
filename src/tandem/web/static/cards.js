@@ -11,6 +11,7 @@ export const LIVE = { queued: "Queued", running: "Working", waiting_approval: "N
   done: "Done", failed: "Couldn't finish", cancelled: "Stopped" };
 export const KIND = { running: "run", waiting_approval: "warn", held_for_claude: "warn", done: "go", failed: "stop", cancelled: "" };
 const decided = new Map();  // approval id -> one-line summary, so a decided card collapses at once
+const decidedFor = new Map();  // task id -> approval ids decided here, so the line stays after the card is gone
 
 const act = (fn) => async (e) => {
   const b = e.currentTarget;
@@ -35,9 +36,12 @@ export function taskReply(t, m, opts = {}) {
   const tools = h("div", { class: "reply-tools" });
   if (t.status === "queued") body.append(statusLine(t, "Waiting for a free agent"));
   if (t.status === "running") body.append(runningLine(t));
-  if (t.status === "waiting_approval") {
+  for (const id of decidedFor.get(t.id) || []) {
+    if (!(t.approvals || []).some((a) => a.id === id)) body.append(h("p", { class: "decided" }, icon("check"), decided.get(id)));
+  }
+  if (t.status === "waiting_approval" && t.approvals?.length) {
     body.append(h("p", {}, "I need your OK before I do this:"));
-    for (const a of t.approvals || []) body.append(approvalCard(a));
+    for (const a of t.approvals) body.append(approvalCard(a));
   }
   if (t.status === "held_for_claude") body.append(askFirstCard(t));
   if (t.status === "failed" || t.status === "cancelled") {
@@ -110,6 +114,8 @@ export function approvalCard(a) {
   const decide = (approve) => act(async (b) => {
     await api(`/api/approvals/${a.id}`, { approve });
     decided.set(a.id, `${approve ? "Approved" : "Rejected"} · ${what}`);
+    const k = a.task_id || b.closest("[data-task]")?.dataset.task;
+    if (k) decidedFor.set(k, [...(decidedFor.get(k) || []), a.id]);
     say(approve ? `Approved: ${what}` : `Rejected: ${what}`);
     b.closest(".card").replaceWith(approvalCard(a));
     hooks.refresh(true);

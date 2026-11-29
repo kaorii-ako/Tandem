@@ -85,7 +85,8 @@ def watch(page: Page, label: list):
             problem(f"[{label[0]}] console error: {m.text[:300]}")
     page.on("console", console)
     page.on("pageerror", lambda e: problem(f"[{label[0]}] uncaught: {str(e)[:300]}"))
-    page.on("requestfailed", lambda r: "/api/" in r.url and "/api/events" not in r.url
+    # ERR_ABORTED: the browser cancelled a request because the test navigated away; not a failure of the app
+    page.on("requestfailed", lambda r: "/api/" in r.url and "/api/events" not in r.url and "ERR_ABORTED" not in (r.failure or "")
             and problem(f"[{label[0]}] request failed: {r.method} {r.url} {r.failure}"))
     page.on("response", lambda r: "/api/" in r.url and r.status >= 400
             and problem(f"[{label[0]}] {r.status} from {r.request.method} {r.url}"))
@@ -401,9 +402,9 @@ def main():
     if SCRATCH.exists():
         shutil.rmtree(SCRATCH)
     SCRATCH.mkdir(parents=True)
-    if SHOTS.exists():
+    if SHOTS.exists() and os.environ.get("ONLY") != "flows":
         shutil.rmtree(SHOTS)
-    SHOTS.mkdir()
+    SHOTS.mkdir(exist_ok=True)
     axe = axe_source()
     servers = [Server("main", 7811), Server("off", 7812, "--no-connectors"), Server("onb", 7813, "--fresh"),
                Server("pub", 7814, "--public")]

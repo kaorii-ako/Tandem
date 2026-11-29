@@ -114,6 +114,8 @@ def main():
         last = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
         if "Quick capture" in last:
             return fake.finish("ok")
+        if "fundraiser" in last:  # this one fails locally on purpose, so the ladder reaches Claude
+            return fake.bad_json()
         return fake.finish("Here's a short answer from the local model.\n\n- It ran on **Qwen3.6 35B-A3B** on this machine.\n"
                            "- Nothing left your computer.\n\n```sh\n# a fenced comment is code, not a heading\ntandem doctor\n```")
 
