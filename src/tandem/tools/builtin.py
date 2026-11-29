@@ -51,7 +51,7 @@ async def fs_read(env: Env, a: dict) -> str:
 async def fs_write(env: Env, a: dict) -> str:
     p = env.sandbox.resolve(a["path"])
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(a["content"])
+    p.write_text(a["content"], encoding="utf-8", newline="")  # exactly what the agent wrote: no CRLF on Windows
     return f"wrote {len(a['content'])} chars to {a['path']}"
 
 
@@ -76,7 +76,7 @@ async def grep(env: Env, a: dict) -> str:
         for f in files:
             fp = os.path.join(dirpath, f)
             try:
-                with open(fp, errors="replace") as fh:
+                with open(fp, encoding="utf-8", errors="replace") as fh:
                     for i, line in enumerate(fh, 1):
                         if rx.search(line):
                             hits.append(f"{os.path.relpath(fp, env.sandbox.root)}:{i}: {line.rstrip()[:200]}")
