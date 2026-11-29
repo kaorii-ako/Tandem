@@ -238,6 +238,29 @@ def test_today_dev_stocks_general_and_needs(client, conn, monkeypatch, tmp_path)
     assert s["regime"]["connected"] is False  # nothing watched yet: no line at all
 
 
+def test_today_is_never_stale_after_a_write(client, conn):
+    """A write anywhere (the API, an agent finishing, another process) is reflected by the next Today read."""
+    sid = client.post("/api/spaces", json={"name": "Life"}).json()["id"]
+    tid = tasks.create(conn, "email the teacher", space_id=sid)
+    rid = start_run(SimpleNamespace(conn=conn), tasks.get(conn, tid), Route("run", 1, "local", "m", "r"))
+    aid = approvals.request(conn, rid, tid, "gmail_send", {"to": "t@school"}, "external")
+    items = client.get(f"/api/today?space={sid}").json()["sections"]["needs"]["items"]
+    assert any(i.get("approval") == aid for i in items)
+    assert client.post(f"/api/approvals/{aid}", json={"approve": False}).status_code == 200
+    items = client.get(f"/api/today?space={sid}").json()["sections"]["needs"]["items"]
+    assert not [i for i in items if i.get("approval") == aid]  # decided: gone, not shown for 60 more seconds
+
+    held = tasks.create(conn, "hard one", space_id=sid)
+    items = client.get(f"/api/today?space={sid}").json()["sections"]["needs"]["items"]
+    assert not any(i.get("task") == held for i in items)
+    tasks.set_status(conn, held, "held_for_claude", "waiting for your OK")  # a write outside the API, like the daemon's
+    items = client.get(f"/api/today?space={sid}").json()["sections"]["needs"]["items"]
+    assert any(i.get("task") == held for i in items)
+    tasks.set_status(conn, held, "done", "ok")
+    items = client.get(f"/api/today?space={sid}").json()["sections"]["needs"]["items"]
+    assert not any(i.get("task") == held for i in items)
+
+
 def test_today_hides_connectors_from_non_admins(public, monkeypatch):
     _connect(monkeypatch, {"google:calendar_events": "2026-11-29 09:00 Secret meeting"})
     a = signed_in(public, "alice")

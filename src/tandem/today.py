@@ -2,7 +2,9 @@
 
 No model is called. A source that isn't connected is reported as `connected: false` and has no items, so the
 app leaves that line out instead of inventing one. Connector text is untrusted: the app shows it as plain
-text and never as instructions. Results are cached for 60 seconds per person and space.
+text and never as instructions. Results are cached for 60 seconds per person and space, and the cache is
+thrown away as soon as the data behind it changes (a revision read from the database), so a card never shows
+a decided approval, an applied diff or a finished agent report.
 """
 from __future__ import annotations
 
@@ -13,9 +15,23 @@ import time
 from . import approvals, connectors
 from .auth import User, visible
 
-CACHE: dict[tuple, tuple[float, dict]] = {}
+CACHE: dict[tuple, tuple[float, tuple, dict]] = {}
 TTL = 60.0
 EMPTY_PREFIXES = ("no ", "nothing ")
+
+# Writes that can change what Today shows: approvals, tasks (agent reports, held-for-Claude, unapplied diffs),
+# the stock desk's paper day, reminders. Comparing this revision catches a write from any path, including the
+# daemon's background runs, not only the web API.
+WATCH_EVENTS = ("approval_requested", "approval_decided", "approval_expired", "task_created", "task_status",
+                "diff_applied", "sandbox_discarded", "notify", "reminder_saved")
+
+
+def _revision(conn) -> tuple:
+    q = ",".join("?" * len(WATCH_EVENTS))
+    return (conn.execute(f"SELECT COALESCE(MAX(id),0) FROM audit_log WHERE event IN ({q})",
+                         WATCH_EVENTS).fetchone()[0],
+            *conn.execute("SELECT COALESCE(MAX(updated_at),''), COUNT(*) FROM tasks").fetchone(),
+            *conn.execute("SELECT COUNT(*), COALESCE(MAX(decided_at),'') FROM approvals").fetchone())
 
 
 def _lines(text: str, n: int, keep=lambda s: True) -> list[str]:
@@ -119,9 +135,10 @@ def _stocks(conn, cfg, user: User) -> dict:
 
 async def build(conn, cfg, user: User, space: dict | None) -> dict:
     key = (user.id, space["id"] if space else None)
+    rev = _revision(conn)
     hit = CACHE.get(key)
-    if hit and time.time() - hit[0] < TTL:
-        return hit[1]
+    if hit and hit[1] == rev and time.time() - hit[0] < TTL:
+        return hit[2]
     kind = (space or {}).get("kind") or "general"
     sid = space["id"] if space else None
     sections: dict[str, dict] = {"needs": _needs(conn, user, sid)}
@@ -146,7 +163,7 @@ async def build(conn, cfg, user: User, space: dict | None) -> dict:
     elif kind == "stocks":
         sections.update(_stocks(conn, cfg, user))
     out = {"space": sid, "kind": kind, "sections": sections, "built_at": time.time()}
-    CACHE[key] = (time.time(), out)
+    CACHE[key] = (time.time(), rev, out)
     return out
 
 
