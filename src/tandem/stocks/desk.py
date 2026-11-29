@@ -129,8 +129,29 @@ def daily_from_bars(conn, cfg, actor: str = "stocks") -> dict:
     summary = {"ok": True, "new_day": True, "day": latest, "regime": res["regime"], "entries": entries,
                "exits": exits, "stats": stats, "rows": res["rows"]}
     audit.log(conn, actor, "notify", {"title": f"Stocks after the close ({latest})", "text": summary_text(summary)})
+    _post_to_chat(conn, summary)
     summary["agents"] = _run_screener_agents(conn)
     return summary
+
+
+def _post_to_chat(conn, sm: dict) -> None:
+    """The in-app copy of the daily summary: a card in the Stocks space's chat (numbers only, from code)."""
+    import json
+    from .. import threads
+    sp = conn.execute("SELECT id, name FROM spaces WHERE kind='stocks' AND owner_id IS NULL AND archived=0"
+                      " ORDER BY created_at LIMIT 1").fetchone()
+    if not sp:
+        return
+    th = threads.for_space(conn, None, sp["id"], f"{sp['name']} reports")
+    card = {"day": sm["day"], "regime": sm["regime"], "stats": sm["stats"],
+            "entries": [{k: t[k] for k in ("symbol", "side", "qty", "price", "reason")} for t in sm["entries"]],
+            "exits": [{k: t[k] for k in ("symbol", "side", "qty", "price", "reason", "r_multiple")} for t in sm["exits"]],
+            "watch": [{"symbol": x["symbol"], "label": st["label"]} for x in sm["rows"] for st in x["setups"]
+                      if not st.get("trade")][:8]}
+    conn.execute("INSERT INTO chat (role, text, owner_id, thread_id, kind, data, created_at) VALUES"
+                 " ('note', ?, NULL, ?, 'stocks_summary', ?, ?)",
+                 (f"Stocks after the close ({sm['day']})", th, json.dumps(card), now()))
+    threads.touch(conn, th)
 
 
 def _run_screener_agents(conn) -> list[str]:

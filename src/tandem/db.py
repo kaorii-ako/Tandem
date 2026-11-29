@@ -12,7 +12,7 @@ from pathlib import Path
 from .config import home
 
 SCHEMA = (Path(__file__).parent / "schema.sql").read_text()
-VERSION = 8
+VERSION = 9
 
 # Additive migrations, applied in order to databases created at an older version.
 MIGRATIONS = {
@@ -92,6 +92,32 @@ MIGRATIONS = {
     ],
     8: [  # paper shorts (very extended stocks that lose the 10 EMA), off unless stocks.allow_shorts
         "ALTER TABLE paper_positions ADD COLUMN side TEXT NOT NULL DEFAULT 'long' CHECK (side IN ('long','short'))",
+    ],
+    9: [  # chat-first app: several chats (threads), space kinds and tints, "done when" criteria, playbooks
+        """CREATE TABLE threads (
+             id TEXT PRIMARY KEY, owner_id TEXT, title TEXT NOT NULL, space_id TEXT,
+             created_at TEXT NOT NULL, updated_at TEXT NOT NULL, archived INTEGER NOT NULL DEFAULT 0)""",
+        "CREATE INDEX threads_owner ON threads(owner_id, updated_at)",
+        "ALTER TABLE chat ADD COLUMN thread_id TEXT",
+        "ALTER TABLE chat ADD COLUMN kind TEXT",  # NULL = a plain message; e.g. stocks_summary for a desk card
+        "ALTER TABLE chat ADD COLUMN data TEXT",  # JSON numbers for a card (written by code, never by a model)
+        "CREATE INDEX chat_thread ON chat(thread_id, id)",
+        # every existing message goes into one thread per owner, titled "Earlier"
+        """INSERT INTO threads (id, owner_id, title, space_id, created_at, updated_at)
+             SELECT lower(hex(randomblob(12))), owner_id, 'Earlier', NULL, MIN(created_at), MAX(created_at)
+             FROM chat GROUP BY owner_id""",
+        "UPDATE chat SET thread_id = (SELECT t.id FROM threads t WHERE t.owner_id IS chat.owner_id AND t.title='Earlier')",
+        "ALTER TABLE spaces ADD COLUMN kind TEXT DEFAULT 'general'",  # life | dev | stocks | general
+        "ALTER TABLE spaces ADD COLUMN tint TEXT",  # one of the preset hue names, or NULL for the default accent
+        "UPDATE spaces SET kind='life' WHERE lower(name) IN ('life','school')",
+        "UPDATE spaces SET kind='dev' WHERE lower(name) IN ('dev','code','work')",
+        "UPDATE spaces SET kind='stocks' WHERE lower(name) IN ('stocks','trading','markets')",
+        "ALTER TABLE tasks ADD COLUMN criteria TEXT",  # JSON list of "done when" lines and their results
+        """CREATE TABLE playbooks (
+             id TEXT PRIMARY KEY, owner_id TEXT, space_id TEXT, name TEXT NOT NULL, text TEXT NOT NULL,
+             scope_dir TEXT, criteria TEXT NOT NULL DEFAULT '[]', enabled INTEGER NOT NULL DEFAULT 1,
+             example INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)""",
+        "CREATE INDEX playbooks_owner ON playbooks(owner_id, name)",
     ],
 }
 

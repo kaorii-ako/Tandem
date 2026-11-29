@@ -124,6 +124,14 @@ def apply(sb: Sandbox, diff: str) -> None:
     git(sb.source_top, "apply", "--whitespace=nowarn", input=diff)
 
 
+def shell_argv(command: str) -> list[str]:
+    """How to run one shell command line on this OS (POSIX sh, or cmd.exe on Windows)."""
+    import os
+    if os.name == "nt":
+        return ["cmd.exe", "/d", "/s", "/c", command]
+    return ["sh", "-c", command]
+
+
 async def run_cmd(argv: list[str], cwd: Path, timeout: float, max_chars: int = 20000) -> tuple[int, str]:
     """Run a command; kill it on timeout or cancellation (kill switch)."""
     from .vault import scrubbed_env  # host commands never see Tandem's tokens or API keys

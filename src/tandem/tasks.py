@@ -17,7 +17,7 @@ def create(conn, spec: str, *, title: str | None = None, source: str = "cli",
            max_level: str = "L2", parent_id: str | None = None,
            budget_usd: float | None = None, max_steps: int | None = None,
            space_id: str | None = None, agent_id: str | None = None, tools: list[str] | None = None,
-           owner_id: str | None = None, actor: str = "human:cli") -> str:
+           owner_id: str | None = None, criteria: list[dict] | None = None, actor: str = "human:cli") -> str:
     tid = new_id()
     tags = list(tags or [])
     if CLAUDE_OK in tags and not (actor.startswith("human:") or actor == "planner"):
@@ -32,6 +32,8 @@ def create(conn, spec: str, *, title: str | None = None, source: str = "cli",
          scope, json.dumps(tags or []), verify, json.dumps(output_schema) if output_schema else None,
          int(pin_local), max_level, parent_id, budget_usd, max_steps, space_id, agent_id,
          json.dumps(tools) if tools is not None else None, owner_id, ts, ts))
+    if criteria:
+        conn.execute("UPDATE tasks SET criteria=? WHERE id=?", (json.dumps(criteria), tid))
     audit.log(conn, actor, "task_created", {"title": title, "source": source, "scope_dir": scope,
                                             "tags": tags or [], "pin_local": pin_local, "space": space_id,
                                             "agent": agent_id, "owner": owner_id}, task_id=tid)

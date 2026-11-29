@@ -96,7 +96,8 @@ async def shell(env: Env, a: dict) -> str:
         name = f"tandem-{new_id()}"
         argv = podman_argv(env.sandbox, cfg.sandbox.image, a["command"], name)
     else:  # approved by a human (tier external): run on the host, in the sandbox folder
-        argv = ["sh", "-c", a["command"]]
+        from ..sandbox import shell_argv
+        argv = shell_argv(a["command"])
     try:
         code, out = await run_cmd(argv, env.sandbox.root, timeout=240, max_chars=cfg.limits.tool_output_chars)
     finally:

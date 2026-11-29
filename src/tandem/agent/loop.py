@@ -194,11 +194,17 @@ async def _finish(ctx, task, rid, sb, out, fail, final: str) -> Outcome:
             return fail("schema_invalid", str(e).splitlines()[0][:500])
     if task.get("verify"):
         killswitch.check()
-        code, output = await sandbox_mod.run_cmd(["sh", "-c", task["verify"]], sb.root, timeout=900)
+        code, output = await sandbox_mod.run_cmd(sandbox_mod.shell_argv(task["verify"]), sb.root, timeout=900)
         audit.log(ctx.conn, f"agent:{rid}", "verify", {"command": task["verify"], "exit": code,
                                                         "tail": output[-500:]}, task_id=task["id"], run_id=rid)
         if code != 0:
             return fail("tests_failed", f"`{task['verify']}` exited {code}:\n{output[-3000:]}")
+    if task.get("criteria"):
+        from .. import criteria
+        if criteria.commands(task):
+            problem = await criteria.run_commands(ctx, task, rid, sb)
+            if problem:  # a failed "done when" command is a failed verify: an objective signal
+                return fail("tests_failed", problem)
     out.diff = sb.diff()
     out.ok = True
     end_run(ctx, rid, "succeeded", diff=out.diff)
@@ -291,6 +297,9 @@ async def run_task(ctx: Ctx, task_id: str) -> str:
                         rung = route.rung + 1
                         continue
             if outcome.ok:
+                if task.get("criteria"):
+                    from .. import criteria
+                    await criteria.check_plain(ctx, task, outcome)  # never escalates
                 tasks.set_status(ctx.conn, task_id, "done", outcome.final)
                 await _remember(ctx, task, outcome)
                 return "done"
@@ -305,8 +314,9 @@ async def run_task(ctx: Ctx, task_id: str) -> str:
         audit.log(ctx.conn, "router", "privacy_block", {"error": str(e)}, task_id=task_id)
         tasks.set_status(ctx.conn, task_id, "failed", f"blocked: {e}")
         return "failed"
-    except asyncio.CancelledError:  # the daemon cancels tasks when the kill switch engages
-        _mark_killed(ctx, task_id)
+    except asyncio.CancelledError:  # the daemon cancels tasks when the kill switch engages (or you stop one)
+        cur = asyncio.current_task()
+        _mark_killed(ctx, task_id, getattr(cur, "tandem_reason", None) or "halted by kill switch")
         raise
     except Exception as e:
         ctx.conn.execute("UPDATE runs SET status='failed', fail_signal='provider_error', fail_detail=?, ended_at=?"
@@ -338,7 +348,7 @@ def sandbox_for(ctx: Ctx, task: dict):
     return sandbox_mod.create(task["id"], task.get("scope_dir"))
 
 
-def _mark_killed(ctx: Ctx, task_id: str) -> None:
+def _mark_killed(ctx: Ctx, task_id: str, why: str = "halted by kill switch") -> None:
     ctx.conn.execute("UPDATE runs SET status='killed', ended_at=? WHERE task_id=? AND status='running'",
                      (now(), task_id))
-    tasks.set_status(ctx.conn, task_id, "cancelled", "halted by kill switch")
+    tasks.set_status(ctx.conn, task_id, "cancelled", why)

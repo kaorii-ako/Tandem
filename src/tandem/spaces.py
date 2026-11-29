@@ -16,6 +16,14 @@ from .db import new_id, now, row, rows
 
 ALERT_EVENTS = ("failed", "held", "claude", "approval", "watchdog", "notify")
 ACCOUNTS = ("github", "google", "linear", "notion", "composio")
+KINDS = ("life", "dev", "stocks", "general")
+TINTS = ("blue", "violet", "green", "amber", "rose", "teal")  # presets; the app holds their colors per theme
+KIND_BY_NAME = {"life": "life", "school": "life", "home": "life", "dev": "dev", "code": "dev", "work": "dev",
+                "stocks": "stocks", "trading": "stocks", "markets": "stocks"}
+
+
+def kind_for(name: str) -> str:
+    return KIND_BY_NAME.get(name.strip().lower(), "general")
 MEMORY_TOOLS = ["memory_search", "memory_note"]
 
 TEMPLATES = {
@@ -84,6 +92,7 @@ def _valid_cron(expr: str) -> None:
 def _space_view(r) -> dict:
     s = dict(r)
     s["alert_events"], s["accounts"] = json.loads(s["alert_events"]), json.loads(s["accounts"])
+    s["kind"] = s.get("kind") or "general"
     return s
 
 
@@ -120,7 +129,7 @@ def list_spaces(conn, user: User | None = LOCAL) -> list[dict]:
 
 def create_space(conn, name: str, actor: str, *, description: str = "", scope_dir: str | None = None,
                  alert_events: list[str] | None = None, accounts: list[str] | None = None,
-                 user: User = LOCAL) -> str:
+                 user: User = LOCAL, kind: str | None = None, tint: str | None = None) -> str:
     name = name.strip()
     if not name or len(name) > 60:
         raise ValueError("a space needs a name of 1-60 characters")
@@ -128,6 +137,9 @@ def create_space(conn, name: str, actor: str, *, description: str = "", scope_di
         raise ValueError(f"there is already a space called {name}")
     _check(alert_events or [], ALERT_EVENTS, "alert event")
     _check(accounts or [], ACCOUNTS, "account")
+    kind = kind or kind_for(name)
+    _check([kind], KINDS, "space kind")
+    _check([tint] if tint else [], TINTS, "tint")
     if scope_dir:
         from pathlib import Path
         p = Path(scope_dir).expanduser()
@@ -135,10 +147,10 @@ def create_space(conn, name: str, actor: str, *, description: str = "", scope_di
             raise ValueError(f"not a folder: {scope_dir}")
         scope_dir = str(p.resolve())
     sid = new_id()
-    conn.execute("INSERT INTO spaces (id, name, description, scope_dir, alert_events, accounts, owner_id, created_at)"
-                 " VALUES (?,?,?,?,?,?,?,?)", (sid, name, description[:500], scope_dir,
-                                               json.dumps(alert_events or []), json.dumps(accounts or []), user.id,
-                                               now()))
+    conn.execute("INSERT INTO spaces (id, name, description, scope_dir, alert_events, accounts, owner_id, created_at,"
+                 " kind, tint) VALUES (?,?,?,?,?,?,?,?,?,?)", (sid, name, description[:500], scope_dir,
+                                                         json.dumps(alert_events or []), json.dumps(accounts or []),
+                                                         user.id, now(), kind, tint))
     audit.log(conn, actor, "space_created", {"space": sid, "name": name, "accounts": accounts or []})
     return sid
 
@@ -156,6 +168,12 @@ def update_space(conn, space_id: str, actor: str, user: User | None = LOCAL, **f
         sets["accounts"] = json.dumps(fields["accounts"])
     if fields.get("description") is not None:
         sets["description"] = fields["description"][:500]
+    if fields.get("kind") is not None:
+        _check([fields["kind"]], KINDS, "space kind")
+        sets["kind"] = fields["kind"]
+    if fields.get("tint") is not None:
+        _check([fields["tint"]] if fields["tint"] else [], TINTS, "tint")
+        sets["tint"] = fields["tint"] or None
     if sets:
         conn.execute(f"UPDATE spaces SET {', '.join(f'{k}=?' for k in sets)} WHERE id=?", (*sets.values(), s["id"]))
         audit.log(conn, actor, "space_updated", {"space": s["id"], **{k: fields[k] for k in sets}})
@@ -263,6 +281,12 @@ def run_agent(conn, agent_id: str, actor: str, user: User | None = LOCAL) -> str
                        pin_local=bool(a["pin_local"]), space_id=a["space_id"], agent_id=a["id"],
                        tools=a["tools"] or None, owner_id=s["owner_id"], actor=actor)
     conn.execute("UPDATE agents SET last_run_at=? WHERE id=?", (now(), a["id"]))
+    # the report arrives in the space's chat as an agent message (its reply renders as the task runs)
+    from . import threads
+    th = threads.for_space(conn, s["owner_id"], s["id"], f"{s['name']} reports")
+    conn.execute("INSERT INTO chat (role, text, task_id, owner_id, thread_id, kind, created_at) VALUES"
+                 " ('agent', ?, ?, ?, ?, 'agent_report', ?)", (a["name"], tid, s["owner_id"], th, now()))
+    threads.touch(conn, th)
     return tid
 
 

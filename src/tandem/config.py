@@ -148,6 +148,32 @@ class ProactiveCfg(Strict):
     idle_minutes: float = 30
     max_per_day: int = 5
     max_pending: int = 10
+    # local time; ideas and agent reports are kept (they show in the app) but not sent as alerts. "" = none
+    quiet_hours: str = "22:00-08:00"
+
+    @staticmethod
+    def check_quiet(v: str) -> str:
+        import re
+        v = (v or "").strip()
+        if v and not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d", v):
+            raise ValueError("quiet hours look like 22:00-08:00 (or leave them empty)")
+        return v
+
+    @field_validator("quiet_hours")
+    @classmethod
+    def _quiet(cls, v):
+        return cls.check_quiet(v)
+
+    def quiet_now(self, t=None) -> bool:
+        from datetime import datetime
+        if not self.quiet_hours:
+            return False
+        t = t or datetime.now()
+        a, b = self.quiet_hours.split("-")
+        now_m = t.hour * 60 + t.minute
+        am = int(a[:2]) * 60 + int(a[3:])
+        bm = int(b[:2]) * 60 + int(b[3:])
+        return am <= now_m < bm if am <= bm else (now_m >= am or now_m < bm)
 
 
 class MemoryCfg(Strict):
