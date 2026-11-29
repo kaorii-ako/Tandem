@@ -45,6 +45,11 @@ jobs:
           choco install innosetup -y --no-progress
           ./scripts/build_windows.ps1
 
+      - name: Real-Windows checks (managed llama.cpp, start at login)
+        if: matrix.kind == 'windows'
+        shell: pwsh
+        run: ./scripts/windows_integration.ps1
+
       - uses: actions/upload-artifact@v4
         with:
           name: tandem-${{ matrix.kind }}
