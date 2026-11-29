@@ -60,7 +60,7 @@ if ($r.Content -notmatch "Set up Tandem") { throw "onboarding page content missi
 Start-Sleep -Milliseconds 500
 if (-not (Invoke-RestMethod "http://127.0.0.1:$Port/api/status").killed) { throw "kill switch not seen by the daemon" }
 & "$App\tandem.com" kill --release
-& "$App\tandem.com" stop
+& "$App\tandem.com" stop --port $Port   # this daemon listens on $Port, not the configured default
 if (-not $p.WaitForExit(15000)) { Stop-Process -Id $p.Id -Force; throw "still running 15 s after tandem stop" }
 Write-Host "SMOKE OK (exit $($p.ExitCode))"
 Remove-Item -Recurse -Force $env:TANDEM_HOME -ErrorAction SilentlyContinue
