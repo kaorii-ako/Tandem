@@ -137,12 +137,33 @@ class Conn(sqlite3.Connection):
         self.lock = threading.RLock()
 
     def execute(self, *a, **k):
-        with self.lock:
-            return super().execute(*a, **k)
+        return self._retry(super().execute, a, k)
 
     def executemany(self, *a, **k):
-        with self.lock:
-            return super().executemany(*a, **k)
+        return self._retry(super().executemany, a, k)
+
+    def _retry(self, fn, a, k):
+        """Run one statement under the lock. SQLite's own busy wait is short (BUSY_MS); when another process holds
+        the write lock, wait here with the lock released, so other threads (the event loop) keep going."""
+        deadline = time.monotonic() + BUSY_WAIT_S
+        while True:
+            with self.lock:
+                try:
+                    return fn(*a, **k)
+                except sqlite3.OperationalError as e:
+                    # inside our own transaction there is nothing to wait for: the lock is already ours
+                    if not _busy(e) or self.in_transaction or time.monotonic() > deadline:
+                        raise
+            time.sleep(0.02)
+
+
+BUSY_MS = 50  # SQLite waits this long for another process's write lock while holding ours...
+BUSY_WAIT_S = 10.0  # ...then we retry with ours released, up to this long in all
+
+
+def _busy(e: Exception) -> bool:
+    m = str(e).lower()
+    return "locked" in m or "busy" in m
 
 
 def now() -> str:
@@ -159,12 +180,12 @@ def connect(path: Path | str | None = None, embed_dim: int = 768) -> Conn:
     path.parent.mkdir(parents=True, exist_ok=True)
     # One connection serves the web thread pool and the daemon. sqlite3's statement cache would hand the same
     # prepared statement to two threads running the same SQL ("bad parameter or other API misuse"), so it is off.
-    conn = sqlite3.connect(path, timeout=10, isolation_level=None,
+    conn = sqlite3.connect(path, timeout=BUSY_MS / 1000, isolation_level=None,
                            check_same_thread=False, factory=Conn, cached_statements=0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
-    conn.execute("PRAGMA busy_timeout=10000")
+    conn.execute(f"PRAGMA busy_timeout={BUSY_MS}")
     try:
         import sqlite_vec
         conn.enable_load_extension(True)
@@ -210,11 +231,11 @@ def _split(script: str) -> list[str]:
 @contextmanager
 def tx(conn: sqlite3.Connection):
     """BEGIN IMMEDIATE ... COMMIT. Re-entrant: nested use (same thread) joins the outer transaction. The
-    connection's lock is held throughout, so another thread waits instead of joining or ending this one."""
+    connection's lock is held from BEGIN to COMMIT, so another thread waits instead of joining or ending this
+    one; while another *process* holds the write lock, the wait happens with our lock released, so the event
+    loop and other threads keep running."""
     lock = getattr(conn, "lock", None)
-    if lock is not None:
-        lock.acquire()
-    try:
+    if lock is None:  # a plain sqlite3 connection (tools)
         if conn.in_transaction:
             yield conn
             return
@@ -225,9 +246,33 @@ def tx(conn: sqlite3.Connection):
             conn.execute("ROLLBACK")
             raise
         conn.execute("COMMIT")
-    finally:
-        if lock is not None:
+        return
+    deadline = time.monotonic() + BUSY_WAIT_S
+    while True:
+        lock.acquire()
+        if conn.in_transaction:  # nested, same thread: join the outer transaction
+            try:
+                yield conn
+            finally:
+                lock.release()
+            return
+        try:
+            sqlite3.Connection.execute(conn, "BEGIN IMMEDIATE")
+            break
+        except sqlite3.OperationalError as e:
             lock.release()
+            if not _busy(e) or time.monotonic() > deadline:
+                raise
+            time.sleep(0.02)
+    try:
+        yield conn
+    except BaseException:
+        sqlite3.Connection.execute(conn, "ROLLBACK")
+        raise
+    else:
+        sqlite3.Connection.execute(conn, "COMMIT")
+    finally:
+        lock.release()
 
 
 def row(conn, sql: str, *args) -> sqlite3.Row | None:

@@ -805,3 +805,27 @@ def test_the_shared_connection_is_safe_across_threads(tmp_path):
     for t in ts:
         t.join()
     assert len(made) == 1 and len(fails) == 5
+
+
+def test_another_process_holding_the_write_lock_never_stalls_other_threads(tmp_path):
+    """A `tandem` CLI command holds the write lock: a web thread's write waits for it, but reads on other
+    threads (the event loop) go straight through, and the write still lands once the lock is free."""
+    import threading
+    import time as _t
+    from tandem import audit
+    path = tmp_path / "busy.db"
+    app_conn = db.connect(path, embed_dim=4)
+    cli_conn = db.connect(path, embed_dim=4)  # another process, in effect: its own connection
+    cli_conn.execute("BEGIN IMMEDIATE")
+    done = []
+    w = threading.Thread(target=lambda: done.append(audit.log(app_conn, "human:ui", "e", {})))
+    w.start()
+    _t.sleep(0.2)  # the writer is now waiting for the CLI's lock
+    t0 = _t.perf_counter()
+    app_conn.execute("SELECT COUNT(*) FROM audit_log").fetchone()
+    read_s = _t.perf_counter() - t0
+    _t.sleep(0.5)
+    cli_conn.execute("COMMIT")
+    w.join(5)
+    assert read_s < 0.2, f"a read waited {read_s:.2f}s behind another process's lock"
+    assert done and audit.verify(app_conn) == (True, None)
