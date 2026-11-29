@@ -35,7 +35,8 @@ systemd user service (`tandem service install`; logs `journalctl --user -u tande
 - **Desktop control** (`tools/desktop.py`, Settings toggle, off by default): screenshot via xdg-desktop-portal
   (saved to `~/.tandem/screens/`), mouse/keyboard/scroll via ydotool with Tandem's own ydotoold socket. Every
   action waits in Approvals; guests never get these tools. A screenshot fails while the screen is locked (the
-  error says so). The model gets the path and size, not pixels yet (no vision projector wired).
+  error says so). On GNOME the first screenshot pops a one-time "Allow" prompt; Tandem waits up to ~2 min for
+  it. If it was refused, `flatpak permission-remove screenshot screenshot` resets it. The model gets the path and size, not pixels yet (no vision projector wired).
 - **Claude**: off unless turned on, and asks first per task by default (unchanged).
 - Linger was used for ideas only; no code, names or look copied.
 
