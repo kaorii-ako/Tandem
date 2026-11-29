@@ -1,4 +1,5 @@
 import asyncio
+import json
 import time
 from datetime import datetime
 
@@ -64,7 +65,7 @@ def test_webhook_needs_its_token(conn, tmp_path, monkeypatch):
 
 
 def test_proposals_rate_limited_and_capped_at_l1(conn, tmp_path):
-    good = '{"title": "Add a README", "spec": "Write README.md", "why": "none exists", "scope_dir": "%s"}' % tmp_path
+    good = json.dumps({"title": "Add a README", "spec": "Write README.md", "why": "none exists", "scope_dir": str(tmp_path)})
     d = daemon(conn, tmp_path, local=[fake.say(good)])
     d.cfg.autonomy = [AutonomyRule(path=str(tmp_path), level="L1")]
     d.cfg.proactive.enabled = True

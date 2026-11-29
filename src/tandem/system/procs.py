@@ -146,3 +146,18 @@ def windows_memory() -> tuple[float, float] | None:
     if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):  # type: ignore[attr-defined]
         return None
     return m.ullTotalPhys / 1073741824, m.ullAvailPhys / 1073741824
+
+
+def rmtree(path, ignore_errors: bool = False) -> None:
+    """shutil.rmtree that also removes read-only files (git's object files are read-only on Windows)."""
+    import shutil
+    import stat
+
+    def force(func, p, _exc):
+        try:
+            os.chmod(p, stat.S_IWRITE)
+            func(p)
+        except OSError:
+            if not ignore_errors:
+                raise
+    shutil.rmtree(path, onexc=force)

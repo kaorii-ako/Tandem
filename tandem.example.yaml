@@ -1,4 +1,4 @@
-# Tandem configuration. Lives at ~/.tandem/tandem.yaml (or $TANDEM_CONFIG).
+# Tandem configuration. Lives at ~/.tandem/tandem.yaml (%APPDATA%\Tandem\tandem.yaml on Windows), or $TANDEM_CONFIG.
 # `tandem init` or the onboarding page writes this for you. Secrets are never stored here:
 # only the NAMES of environment variables that hold them.
 
@@ -91,6 +91,9 @@ proactive:
   idle_minutes: 30
   max_per_day: 5
   max_pending: 10
+  # Local time. Ideas and agent reports are kept (they wait in the app's chat) but not sent as alerts.
+  # Problems (a failed task, an approval, the watchdog) still alert. "" turns quiet hours off.
+  quiet_hours: "22:00-08:00"
 
 memory:
   consolidate_cron: "0 3 * * *"

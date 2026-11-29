@@ -1,4 +1,5 @@
 """Public mode, part 2: each person's own model account, two-factor sign-in, password changes, user admin."""
+from conftest import private_mode
 import asyncio
 import os
 import time
@@ -67,7 +68,7 @@ def test_vault_round_trip_and_key_file():
     tok = vault.seal("secret value")
     assert "secret value" not in tok and vault.unseal(tok) == "secret value"
     p = config.home() / "vault.key"
-    assert oct(p.stat().st_mode & 0o777) == "0o600"
+    assert private_mode(p)
     with pytest.raises(ValueError):
         vault.unseal(tok[:-4] + "AAAA")
 

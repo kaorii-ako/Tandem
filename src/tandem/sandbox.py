@@ -73,7 +73,8 @@ class Sandbox:
     def remove(self) -> None:
         if self.kind == "worktree" and self.source_top:
             git(self.source_top, "worktree", "remove", "--force", self.top, check=False)
-        shutil.rmtree(self.top, ignore_errors=True)
+        if Path(self.top).exists():
+            _rmtree(self.top, ignore_errors=True)
 
 
 def _snapshot(top: Path, msg: str) -> str:
@@ -88,7 +89,7 @@ def create(task_id: str, scope_dir: str | None) -> Sandbox:
                            "(on Windows: Git for Windows, git-scm.com), then try again.")
     dest = home() / "sandboxes" / task_id
     if dest.exists():
-        shutil.rmtree(dest)
+        _rmtree(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     if not scope_dir:
         dest.mkdir()
@@ -127,15 +128,23 @@ def apply(sb: Sandbox, diff: str) -> None:
     git(sb.source_top, "apply", "--whitespace=nowarn", input=diff)
 
 
-from .system.procs import kill_tree, shell_argv, spawn_kwargs  # noqa: E402  (re-exported: shell_argv)
+from .system.procs import WINDOWS, kill_tree, shell_argv, spawn_kwargs  # noqa: E402  (re-exported: shell_argv)
+from .system.procs import rmtree as _rmtree  # noqa: E402
 
 
 async def run_cmd(argv: list[str], cwd: Path, timeout: float, max_chars: int = 20000) -> tuple[int, str]:
     """Run a command; kill it on timeout or cancellation (kill switch)."""
     from .vault import scrubbed_env  # host commands never see Tandem's tokens or API keys
-    proc = await asyncio.create_subprocess_exec(*argv, cwd=cwd, stdout=asyncio.subprocess.PIPE,
-                                                stderr=asyncio.subprocess.STDOUT, env=scrubbed_env(),
-                                                **spawn_kwargs())
+    if WINDOWS and argv[:4] == ["cmd.exe", "/d", "/s", "/c"]:
+        # a list would be re-quoted with backslashes, which cmd.exe doesn't understand; the shell form wraps the
+        # command line in one pair of quotes that cmd strips again, so the user's own quotes survive intact
+        proc = await asyncio.create_subprocess_shell(argv[4], cwd=cwd, stdout=asyncio.subprocess.PIPE,
+                                                     stderr=asyncio.subprocess.STDOUT, env=scrubbed_env(),
+                                                     **spawn_kwargs())
+    else:
+        proc = await asyncio.create_subprocess_exec(*argv, cwd=cwd, stdout=asyncio.subprocess.PIPE,
+                                                    stderr=asyncio.subprocess.STDOUT, env=scrubbed_env(),
+                                                    **spawn_kwargs())
     try:
         out, _ = await asyncio.wait_for(proc.communicate(), timeout)
     except (asyncio.TimeoutError, asyncio.CancelledError) as e:

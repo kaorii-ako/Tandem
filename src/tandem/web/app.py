@@ -295,8 +295,9 @@ def folder_rule(path: str, level: str) -> AutonomyRule:
         raise HTTPException(400, f"autonomy level must be L0 or L1 (L2 is never granted): {level}")
     if not p.is_dir():
         raise HTTPException(400, f"not a folder: {path}")
-    if p.resolve() in (Path("/"), Path.home().resolve()):
-        raise HTTPException(400, "share a project folder, not / or your whole home folder")
+    r = p.resolve()
+    if r == Path(r.anchor) or r == Path.home().resolve():  # / on Linux, any drive root (C:\) on Windows
+        raise HTTPException(400, "share a project folder, not a whole drive or your whole home folder")
     return AutonomyRule(path=str(p.resolve()), level=level)
 
 

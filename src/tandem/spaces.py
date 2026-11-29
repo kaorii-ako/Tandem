@@ -63,6 +63,18 @@ TEMPLATES = {
             "reply (who and what), Linear issues assigned to me that are due this week, and anything in memory "
             "I asked to be reminded about. Read only: do not send or change anything."),
     },
+    "goal_checkin": {
+        # off until you switch it on (it is created paused); private: your goals never leave the machine
+        "name": "Weekly goal check-in", "space": "Life", "schedule": "0 18 * * 0", "pin_local": True, "paused": True,
+        "accounts": ["google", "linear"],
+        "tools": ["linear_issues", "calendar_events", *MEMORY_TOOLS],
+        "instructions": (
+            "Once a week, check in on my goals. My goals are in the 'About me (Goals)' instructions you were given.\n"
+            "For each goal, list what actually moved this week, using only facts you can see: tasks Tandem finished "
+            "(search memory for this week's task notes), Linear issues I closed or moved, and calendar events. "
+            "If nothing moved for a goal, say so plainly. Do not guess or invent progress. End with one suggestion "
+            "for next week per goal. Under 200 words. Read only: do not send or change anything."),
+    },
     "stocks_screener": {
         # no cron: the stock desk starts it after each new trading day, whatever your time zone
         "name": "Stocks screener", "space": "Stocks", "schedule": "", "pin_local": False,
@@ -226,9 +238,9 @@ def create_agent(conn, space_id: str, actor: str, *, template: str = "", name: s
     aid = new_id()
     try:
         conn.execute("INSERT INTO agents (id, space_id, name, instructions, tools, schedule, template, pin_local,"
-                     " notify, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                     " notify, enabled, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                      (aid, s["id"], name[:80], instructions[:8000], json.dumps(tools), schedule, template, int(pin),
-                      int(notify), now()))
+                      int(notify), 0 if t.get("paused") else 1, now()))
     except Exception as e:
         if "UNIQUE" in str(e):
             raise ValueError(f"{s['name']} already has an agent called {name}") from None

@@ -1,3 +1,4 @@
+from conftest import private_mode
 import pytest
 from fastapi.testclient import TestClient
 
@@ -54,6 +55,7 @@ def test_memory_teach_and_search(client):
 def test_launcher_entry(tmp_path, monkeypatch):
     from tandem.system import desktop
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # where expanduser looks on Windows
     monkeypatch.setattr(desktop.platform, "system", lambda: "Linux")
     desktop.install_launcher()
     entry = (tmp_path / ".local/share/applications/tandem.desktop").read_text()
@@ -79,15 +81,17 @@ def test_app_starts_on_a_fresh_install(tmp_path, monkeypatch):
     monkeypatch.setattr(desktop, "up", lambda port: bool(started))
     monkeypatch.setattr(desktop.time, "sleep", lambda s: None)
     assert desktop.ensure_daemon(7799) is True
-    assert fresh.is_dir() and oct(fresh.stat().st_mode & 0o777) == "0o700"
+    assert fresh.is_dir() and private_mode(fresh)
     assert (fresh / "tandem.log").exists() and started[0][-3:] == ["up", "--port", "7799"]
 
 
 def test_launcher_uses_this_installs_tandem(monkeypatch, tmp_path):
     import sys
     from tandem.system import desktop, service
-    fake = tmp_path / "venv" / "bin"
+    win = sys.platform == "win32"
+    fake = tmp_path / "venv" / ("Scripts" if win else "bin")
     fake.mkdir(parents=True)
-    (fake / "tandem").write_text("#!/bin/sh\n")
+    exe = fake / ("tandem.exe" if win else "tandem")
+    exe.write_text("#!/bin/sh\n")
     monkeypatch.setattr(sys, "executable", str(fake / "python"))
-    assert service._exe() == str(fake / "tandem") == desktop.tandem_cmd()
+    assert service._exe() == str(exe) == desktop.tandem_cmd()

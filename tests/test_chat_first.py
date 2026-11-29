@@ -536,3 +536,13 @@ def test_quiet_hours_setting_and_declined_feedback(client, conn):
                  " ('p1','Tidy repo','x','y','idle','L1','t')")
     proposals.reject(conn, "p1", "human:ui", "not during exams")
     assert client.get("/api/proposals/declined").json()[0]["feedback"] == "not during exams"
+
+
+def test_weekly_goal_checkin_is_off_until_switched_on(client, conn):
+    life = client.post("/api/spaces", json={"name": "Life"}).json()["id"]
+    aid = client.post(f"/api/spaces/{life}/agents", json={"template": "goal_checkin"}).json()["id"]
+    a = spaces.get_agent(conn, aid)
+    assert a["enabled"] == 0 and a["pin_local"] == 1 and a["schedule"] == "0 18 * * 0"
+    assert aid not in [x["id"] for x in spaces.due_agents(conn, datetime(2026, 11, 29, 18, 0))]  # a Sunday, 18:00
+    client.post(f"/api/agents/{aid}", json={"enabled": True})
+    assert aid in [x["id"] for x in spaces.due_agents(conn, datetime(2026, 11, 29, 18, 0))]

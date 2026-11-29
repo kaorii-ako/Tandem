@@ -2,10 +2,10 @@
 version: 1
 slug: "src-tandem-web-static-onboarding-html"
 primary_target: "src/tandem/web/static/onboarding.html"
-related_targets: ["src/tandem/web/static/dashboard.html"]
+related_targets: ["src/tandem/web/static/app.html"]
 ---
 
-Scope: Tandem onboarding (first run, `/onboarding`), later inherited by the dashboard. Visitor mode: Operate.
+Scope: Tandem onboarding (first run, `/onboarding`), restyled with the chat app (DESIGN.md). Visitor mode: Operate.
 Audience: developers running local models on their own machine, first run at a desk. Job: get a working local model configured and probed, optionally add Claude, scope a folder, write tandem.yaml. Success: a probed, ready local model in under five minutes.
 Constraints: vanilla HTML/CSS/JS, no build step, works offline (self-hosted font), 127.0.0.1 only, keyboard-first, reduced motion/transparency/contrast honored, no invented claims.
 
