@@ -260,3 +260,14 @@ def test_sandbox_without_git_says_how_to_fix_it(monkeypatch):
     monkeypatch.setattr(sandbox.shutil, "which", lambda name: None)
     with pytest.raises(sandbox.SandboxError, match="Git for Windows"):
         sandbox.create("t1", None)
+
+
+def test_pin_local_folder_rule_matches_windows_paths(monkeypatch):
+    """A '/**' rule must match below the folder whatever the separator and case (the Windows routing eval caught this)."""
+    import ntpath
+    from tandem import router
+    monkeypatch.setattr(router.os, "path", ntpath)  # Windows path rules; pathlib is patched to match
+    monkeypatch.setattr(router, "_norm", lambda p: ntpath.normpath(p))
+    assert router.path_matches(r"C:\Users\me\Secret\notes", r"C:\Users\me\secret/**")
+    assert router.path_matches(r"C:\Users\me\secret", "C:/Users/me/secret/**")
+    assert not router.path_matches(r"C:\Users\me\secretive\notes", r"C:\Users\me\secret/**")

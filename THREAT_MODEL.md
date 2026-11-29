@@ -178,6 +178,9 @@ Off by default. With it off, nothing above changes. With it on:
 - **Kill switch on Windows**: there is no SIGUSR1, so `tandem kill` writes the flag file and the daemon's 0.1 s poll
   cancels every running task (measured under one second in `test_kill_switch_halts_a_running_agent_in_under_a_second_without_sigusr1`).
   Child processes start in their own process group and are stopped with `taskkill /T` (then `/F`).
+- **Pin-local folder rules on Windows**: `path/**` rules compared paths with "/" only, so on Windows a task in a
+  pinned folder was not pinned (found by the routing eval on windows-latest, fixed before release): paths are now
+  compared with the OS separator and case rules.
 - **Managed llama.cpp downloads** are now checked against the SHA-256 GitHub publishes for each release asset;
   without a published checksum Tandem refuses to install the build.
 
