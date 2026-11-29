@@ -3,6 +3,7 @@ name: release
 on:
   push:
     tags: ["v*"]
+    branches: ["claude/minimal-ui"]  # TEMPORARY: verify the Windows build before merge; remove after
   workflow_dispatch:
 
 permissions:
