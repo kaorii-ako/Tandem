@@ -129,7 +129,9 @@ def get_space(conn, ref: str, user: User | None = LOCAL) -> dict | None:
 def list_spaces(conn, user: User | None = LOCAL) -> list[dict]:
     out = []
     w, args = _vis(user)
-    for r in rows(conn, f"SELECT * FROM spaces WHERE archived=0 AND {w} ORDER BY created_at", *args):
+    # rowid breaks ties: spaces made in the same millisecond keep their creation order, so Ctrl/Cmd+1..9
+    # and the space switcher never change meaning between calls
+    for r in rows(conn, f"SELECT * FROM spaces WHERE archived=0 AND {w} ORDER BY created_at, rowid", *args):
         s = _space_view(r)
         s["agents"] = [_agent_view(a) for a in rows(conn, "SELECT * FROM agents WHERE space_id=? ORDER BY created_at",
                                                      s["id"])]
