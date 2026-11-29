@@ -447,6 +447,57 @@ def test_analyze_watchlist_and_journal(client, conn):
     assert [t["id"] for t in j["trades"]] == ["t2", "t1"]
 
 
+def test_command_cards_are_saved_in_the_chat_and_keep_their_numbers(client, conn):
+    """A card a slash command shows is a real message, and its numbers still come from code after a reload."""
+    from tandem.stocks import desk
+    _bars(conn, "SPY", step=0.001)
+    _bars(conn, "NVDA", step=0.006)
+    desk.add_symbol(conn, "NVDA", "human:ui")
+    th = client.post("/api/threads", json={"title": "Stocks"}).json()["id"]
+
+    r = client.post("/api/chat/card", json={"command": "analyze", "args": "nvda", "thread_id": th})
+    assert r.status_code == 200, r.text
+    card = r.json()
+    assert card["kind"] == "stock_analysis" and card["thread_id"] == th
+
+    live = client.get("/api/stocks/analyze/NVDA").json()
+    saved = [m for m in client.get(f"/api/chat?thread={th}").json()["messages"] if m["kind"] == "stock_analysis"]
+    assert len(saved) == 1
+    m = saved[0]
+    assert m["role"] == "note" and m["data"]["last"] == live["last"]
+    assert m["data"]["checks"] == live["checks"] and m["data"]["chart"]["close"] == live["chart"]["close"]
+    # the same row is there on a later read: the card is in the conversation history, not only on screen
+    again = [x for x in client.get(f"/api/chat?thread={th}").json()["messages"] if x["kind"] == "stock_analysis"]
+    assert [x["id"] for x in again] == [m["id"]]
+
+    for command, args, kind in (("compare", "NVDA SPY", "stock_compare"), ("watchlist", "", "stock_watchlist"),
+                                ("journal", "", "stock_journal"), ("stocks", "", "stock_desk")):
+        r = client.post("/api/chat/card", json={"command": command, "args": args, "thread_id": th})
+        assert r.status_code == 200, (command, r.text)
+        rows = [x for x in client.get(f"/api/chat?thread={th}").json()["messages"] if x["kind"] == kind]
+        assert len(rows) == 1 and rows[0]["data"]
+    wl = [x for x in client.get(f"/api/chat?thread={th}").json()["messages"] if x["kind"] == "stock_watchlist"][0]
+    assert wl["data"] == client.get("/api/stocks/watchlist").json()
+    cmp_ = [x for x in client.get(f"/api/chat?thread={th}").json()["messages"] if x["kind"] == "stock_compare"][0]
+    assert cmp_["data"]["a"]["symbol"] == "NVDA" and cmp_["data"]["b"]["symbol"] == "SPY"
+    # a card made in a brand-new chat opens one and lands in it
+    fresh = client.post("/api/chat/card", json={"command": "watchlist"}).json()
+    assert fresh["thread_id"] and client.get(f"/api/chat?thread={fresh['thread_id']}").status_code == 200
+
+
+def test_command_cards_need_a_real_command_and_a_ticker(client):
+    th = client.post("/api/threads", json={}).json()["id"]
+    assert client.post("/api/chat/card", json={"command": "rm-rf", "thread_id": th}).status_code == 400
+    assert client.post("/api/chat/card", json={"command": "analyze", "thread_id": th}).status_code == 400
+    assert client.post("/api/chat/card", json={"command": "analyze", "args": "$$$", "thread_id": th}).status_code == 400
+    assert client.post("/api/chat/card", json={"command": "watchlist", "thread_id": "nope"}).status_code == 404
+
+
+def test_command_cards_are_admin_only(public):
+    alice = signed_in(public, "alice")  # the paper desk is the admin's
+    assert alice.post("/api/chat/card", json={"command": "watchlist"}).status_code == 403
+
+
 def test_desk_summary_and_agent_reports_land_in_the_chat(client, conn, tmp_path):
     from tests.test_stocks import trend
     from tandem.stocks import data, desk

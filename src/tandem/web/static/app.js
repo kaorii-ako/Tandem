@@ -273,8 +273,7 @@ function renderChat(resetScroll) {
     if (it.c) { out.push(h("div", { class: "msg agent" }, it.c.build())); continue; }
     const m = it.m;
     if (m.role === "user") out.push(userMsg(m));
-    if (m.role === "note" && m.kind === "stocks_summary" && m.data) out.push(h("div", { class: "msg agent" }, cards.summaryCard(m.data)));
-    else if (m.role === "note") out.push(h("div", { class: "msg agent" }, md(m.text)));
+    if (m.role === "note") out.push(h("div", { class: "msg agent" }, noteCard(m)));
     const t = m.task_id && d.tasks[m.task_id];
     if (t && (m.role === "user" || m.role === "agent")) out.push(h("div", { class: "msg agent", id: `t-${t.id}` }, cards.taskReply(t, m)));
   }
@@ -285,6 +284,21 @@ function renderChat(resetScroll) {
   renderSend();
   if (resetScroll || atBottom) scrollTo({ top: document.documentElement.scrollHeight, behavior: "auto" });
   for (const a of d.messages.length ? Object.values(d.tasks).flatMap((t) => t.approvals || []) : []) announceApproval(a);
+}
+
+// Cards a command saved into the conversation. Their numbers came from code, so a reload shows the same card.
+const NOTE_CARDS = {
+  stocks_summary: (d) => cards.summaryCard(d),
+  stock_desk: (d) => cards.stockSnapshotCard(d),
+  stock_analysis: (d) => cards.analysisCard(d),
+  stock_compare: (d) => h("div", { class: "compare" }, cards.analysisCard(d.a, { compact: true }),
+    d.b ? cards.analysisCard(d.b, { compact: true }) : null),
+  stock_watchlist: (d) => cards.watchlistCard(d),
+  stock_journal: (d) => cards.journalCard(d),
+};
+function noteCard(m) {
+  const build = m.kind && NOTE_CARDS[m.kind];
+  return build && m.data ? build(m.data) : md(m.text);
 }
 
 const announced = new Set();
@@ -611,20 +625,16 @@ async function allowClaudeCmd(ref) {
 }
 
 async function stockCmd(kind, arg = "") {
+  const cmd = kind === "snapshot" ? "stocks" : kind;
+  const syms = arg.toUpperCase().split(/[\s,]+/).filter(Boolean);
+  if (!syms.length && (cmd === "analyze" || cmd === "compare")) { prefill(`/${kind} `); return; }
   try {
-    if (kind === "snapshot") { const d = await api("/api/stocks"); S.stocksCache = d; addLocal(() => cards.stockSnapshotCard(d)); return; }
-    if (kind === "watchlist") { const d = await api("/api/stocks/watchlist"); addLocal(() => cards.watchlistCard(d)); return; }
-    if (kind === "journal") { const d = await api("/api/stocks/journal"); addLocal(() => cards.journalCard(d)); return; }
-    const syms = arg.toUpperCase().split(/[\s,]+/).filter(Boolean);
-    if (!syms.length) { prefill(`/${kind} `); return; }
-    localEcho(`/${kind} ${syms.join(" ")}`);
-    if (kind === "analyze") {
-      const a = await api(`/api/stocks/analyze/${encodeURIComponent(syms[0])}?news=true`);
-      addLocal(() => cards.analysisCard(a));
-    } else {
-      const [a, b] = await Promise.all(syms.slice(0, 2).map((s) => api(`/api/stocks/analyze/${encodeURIComponent(s)}`)));
-      addLocal(() => h("div", { class: "compare" }, cards.analysisCard(a, { compact: true }), b ? cards.analysisCard(b, { compact: true }) : null));
-    }
+    // The server computes the numbers and saves the card, so it survives a reload.
+    const r = await api("/api/chat/card", { command: cmd, args: syms.join(" "), thread_id: S.thread, space: S.space || null });
+    if (cmd === "stocks") S.stocksCache = null;
+    S.thread = r.thread_id; S.threadSpace = S.space || ""; S.sig = "";
+    store.set("thread", r.thread_id);
+    await refresh(true);
   } catch (x) { localNote(x.message); }
 }
 

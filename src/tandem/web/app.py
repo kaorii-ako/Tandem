@@ -148,6 +148,13 @@ class ChatIn(BaseModel):
     new_thread: bool = False  # start a new chat with this message
     criteria: list[str] = []  # "done when" lines
 
+class CardIn(BaseModel):
+    """A chat command whose result is a card: /stocks, /analyze, /compare, /watchlist, /journal."""
+    command: str
+    args: str = ""
+    thread_id: str | None = None
+    space: str | None = None
+
 class ThreadIn(BaseModel):
     title: str | None = None
     archived: bool | None = None
@@ -1703,8 +1710,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
 
     from ..stocks import analysis as analysis_mod, data as stock_data
 
-    @app.get("/api/stocks/analyze/{symbol}")
-    async def stocks_analyze(symbol: str, news: bool = False):
+    async def _stock_analysis(symbol: str, news: bool = False) -> dict:
         try:
             sym = stock_data.clean_symbol(symbol)
         except ValueError as e:
@@ -1726,6 +1732,10 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         out["news"], out["errors"] = headlines, errors
         return out
 
+    @app.get("/api/stocks/analyze/{symbol}")
+    async def stocks_analyze(symbol: str, news: bool = False):
+        return await _stock_analysis(symbol, news)
+
     @app.get("/api/stocks/watchlist")
     def stocks_watchlist():
         return analysis_mod.watchlist(conn, _cfg())
@@ -1733,6 +1743,56 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
     @app.get("/api/stocks/journal")
     def stocks_journal(n: int = 20):
         return analysis_mod.journal(conn, _cfg(), max(1, min(n, 100)))
+
+    CARD_COMMANDS = ("stocks", "analyze", "compare", "watchlist", "journal")
+
+    @app.post("/api/chat/card")
+    async def chat_card(b: CardIn, request: Request):
+        """Run a chat command and keep its card in the conversation.
+
+        The card's numbers come from the same code the GET routes use, never from a model, and the row is
+        written to `chat` so it is still there after a reload.
+        """
+        u = me(request)
+        if not u.admin:  # the paper desk is the admin's, as in Today and the slash commands
+            raise HTTPException(403, "the paper desk is the admin's")
+        cmd = b.command.strip().lower()
+        if cmd not in CARD_COMMANDS:
+            raise HTTPException(400, f"no such card: {b.command}")
+        syms = [x for x in re.split(r"[\s,]+", b.args.strip().upper()) if x][:2]
+        if cmd in ("analyze", "compare") and not syms:
+            raise HTTPException(400, f"/{cmd} needs a ticker")
+        sp = spaces_mod.get_space(conn, b.space, u) if b.space else None
+        if b.space and not sp:
+            raise HTTPException(400, "no such space")
+        if b.thread_id:
+            th = threads_mod.get(conn, u, b.thread_id)
+            if not th:
+                raise HTTPException(404, "no such chat")
+        else:
+            th = threads_mod.latest(conn, u, sp["id"] if sp else None)
+        if not th:
+            th = threads_mod.get(conn, u, threads_mod.create(conn, u, f"/{cmd}" + (f" {b.args.strip()}" if b.args.strip() else ""),
+                                                             sp["id"] if sp else None))
+        if cmd == "stocks":
+            kind, title, data = "stock_desk", "Stock desk", desk_mod.snapshot(conn, _cfg())
+        elif cmd == "watchlist":
+            kind, title, data = "stock_watchlist", "Watchlist", analysis_mod.watchlist(conn, _cfg())
+        elif cmd == "journal":
+            kind, title, data = "stock_journal", "Paper journal", analysis_mod.journal(conn, _cfg(), 20)
+        elif cmd == "analyze":
+            data = await _stock_analysis(syms[0], news=True)
+            kind, title = "stock_analysis", f"{data['symbol']} analysis"
+        else:
+            first = await _stock_analysis(syms[0])
+            second = await _stock_analysis(syms[1]) if len(syms) > 1 else None
+            kind, title, data = "stock_compare", " vs ".join(x["symbol"] for x in (first, second) if x), {"a": first, "b": second}
+        cid = conn.execute("INSERT INTO chat (role, text, owner_id, thread_id, kind, data, created_at) VALUES"
+                           " ('note', ?, ?, ?, ?, ?, ?)",
+                           (title, u.id, th["id"], kind, json.dumps(data, default=str), now())).lastrowid
+        threads_mod.touch(conn, th["id"])
+        return {"id": cid, "thread_id": th["id"], "kind": kind, "title": title,
+                "created_at": conn.execute("SELECT created_at FROM chat WHERE id=?", (cid,)).fetchone()[0]}
 
     @app.get("/api/proposals/declined")
     def proposals_declined(n: int = 5):
