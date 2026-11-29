@@ -18,9 +18,13 @@ if (-not (Test-Path "$Venv\Scripts\python.exe")) {
   else { python -m venv $Venv }
 }
 $Py = "$Venv\Scripts\python.exe"
-& $Py -m pip install -q --upgrade pip
-& $Py -m pip install -q . "pyinstaller>=6.10"
-if ($LASTEXITCODE) { throw "pip install failed" }
+if (Get-Command uv -ErrorAction SilentlyContinue) {
+  uv pip install -q --python $Py . "pyinstaller>=6.10"   # uv-made venvs have no pip
+} else {
+  & $Py -m pip install -q --upgrade pip
+  & $Py -m pip install -q . "pyinstaller>=6.10"
+}
+if ($LASTEXITCODE) { throw "installing Tandem and PyInstaller failed" }
 
 Write-Host "== Freeze with PyInstaller (one folder: Tandem.exe windowed, tandem-cli.exe console)"
 Remove-Item -Recurse -Force "$Build\dist", "$Build\work" -ErrorAction SilentlyContinue
