@@ -36,6 +36,7 @@ def make_cfg(tmp: Path, d: dict) -> Config:
     cfg.local.model = d.get("local_model", "fake-local")
     cfg.claude.worker = cfg.claude.reviewer = cfg.claude.planner = "fake-claude"
     cfg.claude.prices = {"fake-claude": Price(in_per_mtok=3, out_per_mtok=15)}
+    cfg.claude.ask_first = d.get("ask_first", False)  # ladder evals test escalation; ask-first has its own tests
     cfg.budget.per_task_usd = d.get("per_task_usd", 1.0)
     cfg.router.pin_local = Match(tags=["private"], paths=[p.format(tmp=tmp) for p in d.get("pin_paths", [])])
     cfg.limits.max_steps = d.get("max_steps", 8)

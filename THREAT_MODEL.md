@@ -95,9 +95,80 @@ does is either confined to a sandbox you review, or waits for your approval.
   tasks marked as having read untrusted content.
 - Proposal text may echo untrusted memories. You read it before accepting, and the resulting task is L1-capped.
 
+### Claude spend and consent
+- With `claude.ask_first` (the default) Claude runs only on a task a person allowed: `tandem allow-claude`,
+  the app's button, or `/claude <id>` from your own Telegram chat. The router holds the task, and the
+  gateway refuses the call outright if anything else tries (`claude_refused` in the audit log).
+- The `claude_ok` tag that records the yes is stripped from tasks created by triggers, webhooks or any
+  non-human actor. Team steps inherit it from the root a person allowed.
+
+### Alerts and remote replies
+- Alerts are sent as plain text (no Markdown or HTML parsing). Discord messages disable all mentions, so
+  model output can't ping `@everyone`.
+- Telegram replies are accepted only from the configured chat id. Others are ignored and logged. The
+  first poll after a start discards the backlog, so an old `/kill` or `/yes` can't fire later.
+- Anyone holding the bot token and your chat can act as you: `/yes`, `/no`, `/claude`, `/kill`. Treat
+  the bot token like a password. Releasing the kill switch is not possible from Telegram.
+- The ntfy topic is effectively a password (anyone who knows it reads your alerts). It comes from an
+  environment variable; choose a long random one or run your own ntfy server.
+
+### Connected accounts
+- Reading (Gmail search, Calendar, Classroom, Drive, GitHub CI and PRs, Linear issues, Notion search) runs
+  on its own. Anything that sends or changes something (Gmail send, GitHub comment, Linear issue, Notion
+  page, every Composio call) waits for your approval.
+- Everything a connector returns is untrusted data and taints the run. An email can't grant itself a tool.
+- A space lists which accounts its agents may use; a tool for any other account is not even offered.
+- Tokens come from environment variables or Tandem's encrypted store (`~/.tandem/secrets.json`, Fernet with
+  a random key in `~/.tandem/vault.key`, both 0600). The app and the audit log never show a stored value,
+  only whether it is set. Google's OAuth tokens are kept in `~/.tandem/connectors/google.json` (mode 0600);
+  sign-in uses PKCE and a loopback redirect, and checks `state`.
+- Commands Tandem runs on the host (a `verify` command, an approved shell command, an external harness) get
+  an environment without Tandem's tokens: stored secrets, provider credentials and anything named like a
+  token, key, secret or password are removed.
+- Pin-local tasks may still read your own accounts. Pinning keeps data away from Claude, not from the
+  services the data came from.
+
+### Public (multi-user) mode
+Off by default. With it off, nothing above changes. With it on:
+- Tandem listens beyond localhost only if an admin account exists and `public.hosts` is set. Put HTTPS in
+  front of it (for example Caddy on the same machine); cookies are `Secure` unless you turn that off.
+- Passwords are hashed with scrypt (N=2^14, r=8, p=1, random salt). Unknown usernames cost the same time
+  as wrong passwords. Failed sign-ins are limited to 5 per username and address and 20 per address per
+  15 minutes, and logged.
+- Sessions are random tokens in an `HttpOnly`, `SameSite=Strict` cookie; only their SHA-256 is stored.
+  Each session has its own CSRF token, required on every write. Sign-in and sign-up accept JSON only, so a
+  cross-site form can't post them. Changing a password or disabling a user ends their sessions.
+- Responses carry a strict Content-Security-Policy (no inline script), `X-Frame-Options: DENY` and `nosniff`.
+- Every task, chat message, space, agent and memory has an owner. Other users see only their own
+  (404, not 403, for anything else). Admins see their own plus the system's (single-user and trigger rows).
+- Admin only: models, settings, onboarding, connected accounts, alerts, the stock desk, proposals, the
+  audit log, allowing Claude, releasing the kill switch. Anyone signed in may engage the kill switch.
+- Another user's task is limited to built-in sandbox tools (an allowlist): no connected accounts, no MCP
+  tools, no email or HTTP POST, no external harness (it would run as the machine's owner), no folders on
+  the machine, no `verify` command, and a team plan's `verify` (model output that runs on the host) is
+  dropped. Their tasks never reach the admin's Claude. Alerts and the idle proposer never include their
+  tasks or memories.
+- A person may add their own model account (Claude API key or an OpenAI-compatible API). Their tasks
+  escalate only to it, only after they say yes, within their own per-task and daily caps; their spend does
+  not count against the admin's cap. The key is encrypted at rest and never sent back to the browser. The
+  API address must be public HTTPS: it is resolved when saved and again before every use, and private,
+  loopback and link-local addresses are refused, so it can't be pointed at this machine or its network.
+- Optional two-factor sign-in (TOTP, RFC 6238): the seed is encrypted at rest, codes are accepted for one
+  30-second step either side, a code is never accepted twice, and wrong codes count toward the sign-in limit.
+- Before exposing it to the internet: run it behind HTTPS, keep sign-ups off unless you need them, and
+  give accounts only to people you would let run code in a container on your machine.
+
 ## Known gaps
 
 - Exfiltration through `web_fetch` URLs (above) when hosts aren't restricted.
 - No OS-level sandbox for non-shell tools; confinement is path resolution inside Tandem's own process.
 - Without podman, shell commands are approval-only and run on the host when approved.
 - Models can still waste local compute within the step and loop limits.
+- A team plan's `verify` command is model output and runs on the host, without approval, for the owner's
+  own team tasks (it is dropped for other users' tasks). An injection in a team task's inputs could reach it.
+- Public mode has no password reset by email (an admin resets it), two-factor sign-in is optional, and the
+  sign-in limiter lives in memory (a restart resets it).
+- Whoever can read both the database and `vault.key` can decrypt stored keys. Back them up separately.
+- In public mode everyone shares one local model and its queue: one user can keep the agents busy.
+  Anyone signed in can stop all agents; only an admin can resume them.
+- Price data for the paper desk comes from an unofficial Yahoo endpoint with no guarantee of accuracy.

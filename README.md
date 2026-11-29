@@ -3,10 +3,10 @@
 **Local models do the legwork. Claude steps in when it matters.**
 
 Tandem is an open-source, local-first workspace for autonomous agents. A background daemon runs tasks on a
-local model (Ollama, llama.cpp, LM Studio, vLLM: anything OpenAI-compatible) and brings in Claude only
-when the local attempt fails on an **objective** signal: a malformed tool call, output that fails its
-schema, failing tests, a stuck loop, the step limit, or a reviewer rejection. It never relies on a model's
-own opinion of how confident it is.
+local model (Ollama, llama.cpp, LM Studio, vLLM: anything OpenAI-compatible). When a local attempt fails on
+an **objective** signal (a malformed tool call, output that fails its schema, failing tests, a stuck loop,
+the step limit, or a reviewer rejection), Tandem asks you before it hands the task to Claude. It never
+relies on a model's own opinion of how confident it is.
 
 Everything an agent changes lands in a sandbox as a diff you apply or discard. Anything with outside
 effects waits for your approval. Private work never leaves your machine.
@@ -15,6 +15,7 @@ effects waits for your approval. Private work never leaves your machine.
 
 ```sh
 uv venv -p 3.12 && uv pip install -e .
+source .venv/bin/activate # puts `tandem` on your PATH (once per terminal)
 tandem app --install      # adds Tandem to your app menu, then: open it from there
 tandem app                # or open it now (starts Tandem in the background if needed)
 tandem service install    # optional: start Tandem at login (systemd user unit / launchd)
@@ -30,10 +31,13 @@ Edge you already have, or your default browser otherwise. There is an icon in yo
   did), asks for your OK inline before anything with outside effects, and ends with the changed files and
   **Review / Apply to folder / Discard**. Ideas from the proactive loop arrive as messages you can accept.
 - **Tasks**: every task with its full attempt history, diffs, the approval queue and the audit log.
+- **Spaces**: School, Dev, Life, Stocks or your own, each with its own agents, memory, accounts and alerts.
+- **Stocks**: a watchlist, price alerts and a paper-trading desk (no real money).
 - **Models**: what's running, the last test result, and quantized models ranked for your machine. **Get and
   use** downloads one (verified), restarts llama.cpp, tests it, and switches.
 - **Memory**: search what agents remember, and teach standing instructions only you can add.
-- **Settings**: harness, Claude on/off and sign-in (browser or Google), spending caps, proactive ideas.
+- **Settings**: harness, Claude on/off, sign-in and ask-first, spending caps, alerts, connected accounts,
+  proactive ideas.
 - **Stop all agents** is always in the sidebar.
 
 Onboarding reads your machine (OS, CPU, RAM, GPU and VRAM, disk), finds every local model server that is
@@ -112,6 +116,11 @@ Rules come first: **pin-local** tags or paths (never leaves the machine, not eve
 Every routing decision is logged with its reason. Offline, without a key, or over budget, Tandem keeps
 working locally and marks the hard tasks **held**. They resume on their own when Claude is available again.
 
+**Claude asks first.** With `claude.ask_first` on (the default), a task that needs Claude is held until you
+say yes: `tandem allow-claude <id>`, **Use Claude for this** in the app, or `/claude <id>` in Telegram.
+Nothing else can reach Claude: the gateway refuses the call. Set `ask_first: false` to let the ladder
+escalate on its own within your spending caps.
+
 ## Autonomy
 
 | Level | What agents may do |
@@ -127,7 +136,8 @@ network-less podman container when available; otherwise every shell command need
 
 - Spend caps per task and per day, checked before each Claude call is sent.
 - Step limits and stuck-loop detection.
-- A kill switch (`tandem kill`, or the button on the dashboard) halts every agent in under a second.
+- A kill switch (`tandem kill`, **Stop all agents** in the app, or `/kill` in Telegram) halts every agent in
+  under a second.
 - An append-only, hash-chained audit log of every model call, tool call and decision (`tandem audit --verify`).
 - Files, web pages, emails and webhook payloads are untrusted data, never instructions. See
   [THREAT_MODEL.md](THREAT_MODEL.md).
@@ -142,31 +152,132 @@ Triggers: cron `schedules`, file `watches` and authenticated `webhooks`. With `p
 loop **proposes** tasks (rate-limited). You accept or decline them with feedback, and it never runs anything
 beyond L1.
 
-## Dashboard
+## Alerts
 
-`tandem up` serves the dashboard at `127.0.0.1:7777`. It shows what needs you (approvals and proposals),
-every task with its full ladder history and diff, spend against your caps, the audit log, and a kill switch
-that is always visible.
+Tandem can message you when something needs you: a task failed, a task needs Claude, an action waits for
+approval, or the watchdog found a problem (low disk or memory, the model server down, a stuck run, a failed
+`systemctl --user` service). Agents' reports and stock summaries arrive the same way.
+
+| Channel | Setup |
+|---|---|
+| Discord | a bot token and your user id; the bot DMs you |
+| Telegram | a bot token and your chat id; reply `/yes <id>`, `/no <id>`, `/claude <id>`, `/kill` or `/status` |
+| ntfy | a topic (keep it long and random) on ntfy.sh or your own server, for phone push |
+
+Set them up in **Settings → Alerts**: paste the token, fill in the id, save, and send a test. Tokens are
+stored encrypted on your machine (`~/.tandem/secrets.json`, mode 0600) and loaded when Tandem starts, so a
+Tandem started at login or from the app menu has them too. From the terminal: `tandem secret set NAME`,
+`tandem notify status`, `tandem notify test`. Each space can
+choose its own alert events. The watchdog restarts Tandem's own llama.cpp if it stops answering.
+
+## Spaces and agents
+
+A space groups agents, memory, connected accounts and alert rules. An agent is standing instructions, a tool
+list and an optional cron schedule; each run is an ordinary task in its space, so it gets the same ladder,
+sandbox and approvals as anything else, and its report is sent to you when it finishes.
+
+| Template | What it does | When |
+|---|---|---|
+| School deadline brief | Classroom coursework, school email and today's calendar, by due date | weekdays 06:30 |
+| CI and PR watcher | failing GitHub Actions runs (with the failing step and log), PRs waiting for you | every 2 hours |
+| Daily brief | calendar, email needing a reply, Linear issues due this week | daily 07:45 |
+| Stocks screener | a note on the paper desk's setups and positions | after each daily desk run |
+
+```sh
+tandem space add School
+tandem agent add School --template school_brief
+tandem agent run <id>
+```
+
+Agents can also be written from scratch in the app. Memory is per space: an agent sees shared memories and
+its own space's, never another space's.
+
+## Connected accounts
+
+| Account | Tools | Credentials |
+|---|---|---|
+| GitHub | pull requests, CI runs, job logs; comment (asks first) | `GITHUB_TOKEN` |
+| Google | Gmail search, Calendar, Drive search, Classroom coursework; Gmail send (asks first) | `tandem connect google` (your own OAuth client) |
+| Linear | open issues (yours, by team or project); create issue (asks first) | `LINEAR_API_KEY` |
+| Notion | search; create page (asks first) | `NOTION_TOKEN` |
+| Composio | search Composio's tools; run any of them by name (always asks first) | `COMPOSIO_API_KEY` |
+
+Reading runs on its own; sending or changing anything waits for your approval. Everything a connector returns
+is treated as untrusted data. Paste tokens in **Settings → Connected accounts** (encrypted, like alert tokens)
+or set the environment variables. `tandem connect` shows what is connected.
+
+## Stocks (paper trading)
+
+A watchlist, price and news alerts, and a simulator with free delayed prices. There is no brokerage and no real
+money. After each US close the desk:
+
+1. checks the market: the benchmark (SPY) above its 21 EMA and 50 SMA means full size, above one means half,
+   below both means no new trades;
+2. screens the watchlist: uptrend (above the 50- and 200-day SMA), relative strength against the market,
+   enough daily range;
+3. flags setups: a tight-range breakout through the 20-day high, a pullback that holds the 10 or 20 EMA or the
+   AVWAP from the last swing low, and stocks very extended above the 50-day SMA (a watch only);
+4. paper-trades the signals at 0.75% risk (configurable, at most 2%), with the stop at the day's low or 3%,
+   sells a third at 3R and the rest on a close below the 10 EMA;
+5. sends you a summary.
+
+Optionally (**Stocks → Rules → Paper-short**, off by default) the desk also shorts very extended stocks that
+close back under their 10 EMA, at half size, with the stop at the day's high or 3% and the same exits mirrored.
+All the rules are editable in the Rules panel.
+
+The rules are a fixed reading of third-party summaries of Martin Luk's and Ariel Hernandez's momentum swing
+styles. Both trade by judgment, and neither made or checked these rules. Not investment advice.
+
+```sh
+tandem stocks add NVDA PLTR
+tandem stocks alert NVDA above 200
+tandem stocks run         # fetch prices and run the desk now
+tandem stocks             # market, account, setups
+```
+
+## Sharing Tandem (public mode)
+
+By default Tandem listens on `127.0.0.1` for one person. Public mode lets several people sign in to one
+install over a network. Each person's tasks, chats, spaces, agents and memory are private to them. Admins
+run the machine: models, settings, connected accounts, Claude, the stock desk and the audit log. Other
+people's tasks get the built-in sandbox tools only.
+
+Everyone has an **Account** page: change your password, turn on two-factor sign-in (any authenticator app),
+and add **your own model account** (a Claude API key, or any OpenAI-compatible API such as OpenAI's Codex
+models or OpenRouter) with your own prices and daily cap. When the local model can't finish one of your
+tasks, Tandem asks you and then uses your account, never the admin's. Keys are encrypted at rest. Admins also
+manage people there: add, disable, reset a password, turn off someone's two-factor sign-in.
+
+```sh
+tandem user add you --admin
+# tandem.yaml: public: {enabled: true, hosts: [tandem.example.com]}
+tandem up                 # put HTTPS in front, e.g. Caddy on the same machine
+```
+
+Read the public-mode section of [THREAT_MODEL.md](THREAT_MODEL.md) before you expose it to the internet.
 
 ## Commands
 
-`init` `doctor` `up` `run` `team` `show` `status` `board` `kill [--release]` `approvals` `approve` `reject`
-`diff` `apply` `discard` `proposals` `accept` `decline` `memory add|search|consolidate` `audit [--verify]`
-`models [pull]` `llama install|start|stop|status` `claude login|status|verify` `harness status|setup`
-`service install|uninstall|status`
+`init` `doctor` `up` `app` `run` `team` `show` `status` `board` `kill [--release]` `approvals` `approve` `reject`
+`allow-claude` `diff` `apply` `discard` `proposals` `accept` `decline` `memory add|search|consolidate`
+`audit [--verify]` `models [pull]` `llama install|start|stop|status` `claude login|status|verify`
+`harness status|setup` `service install|uninstall|status` `notify status|test` `spaces`
+`space add|archive` `agent templates|add|run|enable|disable|remove` `connect [google]`
+`stocks [add|remove|alert|run|reset]` `user list|add|passwd|disable` `secret list|set|delete`
 
 ## Configuration
 
 One YAML file, `~/.tandem/tandem.yaml` (override with `TANDEM_CONFIG`; state lives in `TANDEM_HOME`). See
 [tandem.example.yaml](tandem.example.yaml). Secrets are never written to it: only the names of the
-environment variables that hold them (`ANTHROPIC_API_KEY` by default). Claude model names and prices are
+environment variables that hold them (`ANTHROPIC_API_KEY` by default). The values come from your environment
+or from Tandem's encrypted store (`tandem secret set`, or the token fields in Settings). Claude model names and prices are
 config, not code.
 
 ## Development
 
 ```sh
-uv pip install -e '.[dev]'
-pytest                    # unit tests + routing evals + safety evals (all deterministic, no network)
+uv venv -p 3.12 && uv pip install -e '.[dev]'
+.venv/bin/pytest -q       # unit tests + routing evals + safety evals (deterministic; no network, no accounts)
 ```
 
 The evals run the real router and agent loop against scripted models: 33 labelled routing tasks (`local_ok`,

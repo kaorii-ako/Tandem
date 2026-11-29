@@ -43,6 +43,10 @@ def cmd_run(a) -> int:
     if not cfg.configured:
         print("Tandem has no local model yet. Run `tandem init` or open the onboarding with `tandem up`.")
         return 1
+    from .permissions import no_access
+    if why := no_access(cfg, a.scope):
+        print(why.replace("under Settings > Folder access", "in the app under Settings > Folder access"))
+        return 1
     team = getattr(a, "team", False)
     tid = tasks.create(conn, a.spec, title=a.title, scope_dir=a.scope, tags=a.tag + (["team"] if team else []),
                        verify=a.verify, pin_local=a.pin_local)
@@ -88,7 +92,8 @@ def cmd_status(a) -> int:
     print(f"daemon      {'running (pid %d)' % pid if pid else 'not running'}")
     print(f"kill switch {'ENGAGED' if killswitch.engaged() else 'off'}")
     print(f"local model {cfg.local.model or '(not configured)'}")
-    print(f"claude      {cfg.claude.worker or 'off (local-only)'}")
+    ask = " (asks you first: tandem allow-claude <task>)" if cfg.claude.worker and cfg.claude.ask_first else ""
+    print(f"claude      {cfg.claude.worker or 'off (local-only)'}{ask}")
     print(f"spend today ${cost.spent_today(conn):.4f} of ${cfg.budget.daily_usd:.2f}")
     counts = dict(conn.execute("SELECT status, COUNT(*) FROM tasks GROUP BY status").fetchall())
     print("tasks       " + (", ".join(f"{k} {v}" for k, v in counts.items()) or "none"))
@@ -262,12 +267,29 @@ def cmd_up(a) -> int:
     if killswitch.daemon_pid():
         print(f"a Tandem daemon is already running (pid {killswitch.daemon_pid()})")
         return 1
+    from .notify import Notifier
     from .proposals import Proposer
     from .scheduler import Scheduler
+    host = "127.0.0.1"
+    if cfg.public.enabled:
+        from . import auth
+        if not auth.any_admin(conn):
+            print("public mode is on but there is no admin account. Add one first: tandem user add NAME --admin")
+            return 1
+        if not cfg.public.hosts:
+            print("public mode needs public.hosts: the names people use to reach Tandem (blocks DNS rebinding)")
+            return 1
+        host = cfg.public.bind
+        print(f"public mode: listening on {host}:{port} for {', '.join(cfg.public.hosts)}; sign-in required."
+              + ("" if cfg.public.secure_cookies else "  WARNING: secure_cookies is off; use HTTPS in front."))
     daemon = Daemon(cfg, conn)
-    daemon.extras = [Scheduler(daemon).run(), Proposer(daemon).run()]
+    from .stocks.desk import Desk
+    from .watchdog import Watchdog
+    daemon.extras = [Scheduler(daemon).run(), Proposer(daemon).run(), Notifier(daemon).run(), Watchdog(daemon).run(),
+                     Desk(daemon).run()]
     app = create_app(conn, daemon=daemon, port=port)
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning",
+                                           proxy_headers=cfg.public.enabled, forwarded_allow_ips="127.0.0.1"))
     where = "" if cfg.configured else "/onboarding"
     print(f"Tandem at http://127.0.0.1:{port}{where}   (Ctrl+C stops; `tandem kill` halts agents)")
 
@@ -318,6 +340,262 @@ def cmd_decide(a) -> int:
     conn = _conn()
     aid = tasks.resolve_id(conn, "approvals", a.id)
     print(approvals.decide(conn, aid, a.cmd == "approve", "human:cli", a.note or ""))
+    return 0
+
+
+def cmd_allow_claude(a) -> int:
+    conn = _conn()
+    tid = tasks.resolve_id(conn, "tasks", a.task)
+    try:
+        requeued = tasks.allow_claude(conn, tid, "human:cli")
+    except ValueError as e:
+        print(e)
+        return 1
+    print(f"Claude allowed for task {short(tid)}" + (f"; task {short(requeued)} is queued again" if requeued else ""))
+    return 0
+
+
+def cmd_notify(a) -> int:
+    import asyncio
+    from types import SimpleNamespace
+    from .notify import Notifier, channels
+    cfg = config.load()
+    chans = channels(cfg)
+    if a.action == "status" or not chans:
+        n = cfg.notify
+        print("alerts go to: " + (", ".join(chans) or "nowhere yet"))
+        for name, env, extra in (("discord", n.discord_token_env, n.discord_user_id),
+                                 ("telegram", n.telegram_token_env, n.telegram_chat_id), ("ntfy", n.ntfy_topic_env, "-")):
+            if name not in chans:
+                why = "not configured" if not env or not extra else f"${env} is not set"
+                print(f"  {name:<9} {why}")
+        if not chans:
+            print("set notify: in tandem.yaml (see tandem.example.yaml), then: tandem notify test")
+        return 0 if a.action == "status" else 1
+    conn = _conn(cfg)
+    stub = SimpleNamespace(cfg=cfg, conn=conn, poke=lambda: None)
+
+    async def go():
+        nt = Notifier(stub)
+        try:
+            return await nt.send("Tandem test", "If you can read this, alerts work.", "notify")
+        finally:
+            await nt.http.aclose()
+    res = asyncio.run(go())
+    for ch, r in res.items():
+        print(f"  {ch:<9} {r}")
+    return 0 if all(r == "ok" for r in res.values()) else 1
+
+
+def cmd_stocks(a) -> int:
+    import asyncio
+    import httpx
+    from .stocks import desk, paper
+    cfg = config.load()
+    conn = _conn(cfg)
+    try:
+        if a.action == "add":
+            for s in a.args:
+                print(f"watching {desk.add_symbol(conn, s, 'human:cli')}")
+        elif a.action == "remove":
+            for s in a.args:
+                desk.remove_symbol(conn, s, "human:cli")
+                print(f"stopped watching {s.upper()}")
+        elif a.action == "alert":
+            if len(a.args) != 3:
+                print("usage: tandem stocks alert NVDA above 150")
+                return 1
+            desk.add_alert(conn, a.args[0], a.args[1], float(a.args[2]), "human:cli")
+            print(f"alert set: {a.args[0].upper()} {a.args[1]} {a.args[2]}")
+        elif a.action == "run":
+            async def go():
+                async with httpx.AsyncClient(timeout=20, follow_redirects=True) as http:
+                    return await desk.daily(conn, cfg, http, actor="human:cli")
+            sm = asyncio.run(go())
+            for s, e in (sm.get("errors") or {}).items():
+                print(f"  {s}: {e}")
+            if not sm.get("ok"):
+                print(sm.get("why"))
+                return 1
+            print(desk.summary_text(sm) if sm.get("new_day") else f"already up to date with {sm['day']}")
+        elif a.action == "reset":
+            paper.reset(conn, cfg, "human:cli")
+            conn.execute("DELETE FROM kv WHERE key=?", (desk.LAST_DAY,))
+            print(f"paper account reset to ${cfg.stocks.starting_cash:,.0f}")
+        else:
+            snap = desk.snapshot(conn, cfg)
+            r, st = snap["regime"], snap["stats"]
+            print(f"stock desk  {'on' if snap['enabled'] else 'off (stocks: enabled: true)'}   market: {r['label']} ({r['why']})")
+            print(f"paper       equity ${st['equity']:,.2f} ({st['return_pct']:+.2f}%), cash ${st['cash']:,.2f},"
+                  f" {st['closed']} closed trades" + (f", win rate {st['win_rate']}%, avg {st['avg_r']}R" if st['closed'] else ""))
+            print("watchlist   " + (", ".join(snap["watchlist"]) or "empty (tandem stocks add NVDA)"))
+            for p in snap["positions"]:
+                print(f"  {'short' if p['side'] == 'short' else 'holding'} {p['qty']} {p['symbol']} from {p['entry']:.2f}, stop {p['stop']:.2f}, now {p['last']:.2f}"
+                      f" ({p['r_now']:+.1f}R)")
+            for row in snap["rows"]:
+                tags = "; ".join(("TRADE " if s["trade"] else "") + s["label"] for s in row["setups"])
+                rank = row.get("rs_rank")
+                print(f"  {row['symbol']:<6} RS {rank if rank is not None else '-':>3}  {'trend' if row.get('trend') else '     '}  {tags}")
+            print("Paper trading only. Rules are a rough reading of discretionary styles, not advice.")
+    except ValueError as e:
+        print(e)
+        return 1
+    return 0
+
+
+def cmd_spaces(a) -> int:
+    from . import spaces
+    conn = _conn()
+    items = spaces.list_spaces(conn)
+    if not items:
+        print("no spaces yet. Try: tandem space add School   then: tandem agent add School --template school_brief")
+    for sp in items:
+        acc = ", ".join(sp["accounts"]) or "none"
+        alerts = ", ".join(sp["alert_events"]) or "default"
+        print(f"{sp['name']}  ({short(sp['id'])})  accounts: {acc}  alerts: {alerts}" +
+              (f"  folder: {sp['scope_dir']}" if sp["scope_dir"] else ""))
+        for ag in sp["agents"]:
+            state = "on " if ag["enabled"] else "off"
+            when = ag["schedule"] or "manual"
+            print(f"  {state} {short(ag['id'])}  {ag['name']:<26} {when:<16} {'private' if ag['pin_local'] else ''}")
+    return 0
+
+
+def cmd_space(a) -> int:
+    from . import spaces
+    conn = _conn()
+    try:
+        if a.action == "add":
+            sid = spaces.create_space(conn, a.name, "human:cli", description=a.description or "", scope_dir=a.scope,
+                                      accounts=a.account, alert_events=a.alert)
+            print(f"space {a.name} created ({short(sid)})")
+        else:
+            sp = spaces.get_space(conn, a.name)
+            if not sp:
+                print(f"no space {a.name}")
+                return 1
+            spaces.archive_space(conn, sp["id"], "human:cli")
+            print(f"space {sp['name']} archived; its agents are off")
+    except ValueError as e:
+        print(e)
+        return 1
+    return 0
+
+
+def cmd_agent(a) -> int:
+    from . import spaces
+    conn = _conn()
+    if a.action == "templates":
+        for k, t in spaces.TEMPLATES.items():
+            when = t["schedule"] or ("after each stock desk run" if k == "stocks_screener" else "manual")
+            print(f"{k:<16} {t['name']}  (space {t['space']}, {when})\n{'':<17}tools: {', '.join(t['tools'])}")
+        return 0
+    try:
+        if a.action == "add":
+            sp = spaces.get_space(conn, a.ref)
+            if not sp:
+                print(f"no space {a.ref}")
+                return 1
+            aid = spaces.create_agent(conn, sp["id"], "human:cli", template=a.template or "", name=a.name or "",
+                                      instructions=a.instructions or "", schedule=a.schedule,
+                                      tools=a.tool or None, pin_local=True if a.private else None)
+            print(f"agent {short(aid)} added to {sp['name']}  (run it now: tandem agent run {short(aid)})")
+            return 0
+        ag = spaces.get_agent(conn, a.ref)
+        if not ag:
+            print(f"no agent {a.ref}")
+            return 1
+        if a.action == "run":
+            tid = spaces.run_agent(conn, ag["id"], "human:cli")
+            print(f"task {short(tid)} queued" + ("" if killswitch.daemon_pid() else " (start the daemon with tandem up)"))
+        elif a.action in ("enable", "disable"):
+            spaces.update_agent(conn, ag["id"], "human:cli", enabled=a.action == "enable")
+            print(f"{ag['name']} {a.action}d")
+        elif a.action == "remove":
+            spaces.delete_agent(conn, ag["id"], "human:cli")
+            print(f"{ag['name']} removed")
+    except ValueError as e:
+        print(e)
+        return 1
+    return 0
+
+
+def cmd_connect(a) -> int:
+    from . import connectors
+    cfg = config.load()
+    if a.action == "google":
+        try:
+            print("Opening Google sign-in in your browser (read-only Gmail, Calendar, Drive, Classroom; plus send for")
+            print("drafts you approve). Waiting up to 5 minutes...")
+            r = connectors.google_login(cfg, open_browser=not a.no_browser)
+        except ValueError as e:
+            print(e)
+            return 1
+        audit.log(_conn(cfg), "human:cli", "connector_connected", {"account": "google"})
+        print("Google connected." if r["connected"] else "not connected")
+        return 0
+    for name, st in connectors.status(cfg).items():
+        print(f"{name:<9} {'connected' if st['connected'] else 'not connected: ' + st['how']}")
+    return 0
+
+
+def cmd_user(a) -> int:
+    import getpass
+    from . import auth
+    conn = _conn()
+    try:
+        if a.action == "list":
+            if not auth.list_users(conn):
+                print("no users yet (only public mode uses them): tandem user add NAME --admin")
+            for u in auth.list_users(conn):
+                flags = ", ".join(x for x in ("admin" if u["is_admin"] else "", "disabled" if u["disabled"] else "") if x)
+                print(f"{u['username']:<20} {flags}")
+            return 0
+        if not a.name:
+            print("which user?")
+            return 1
+        if a.action == "disable":
+            auth.disable_user(conn, a.name, "human:cli")
+            print(f"{a.name} disabled and signed out")
+            return 0
+        if a.password_stdin:
+            pw = sys.stdin.readline().rstrip("\n")
+        else:
+            pw = getpass.getpass(f"password for {a.name}: ")
+        if not a.password_stdin and getpass.getpass("again: ") != pw:
+            print("passwords don't match")
+            return 1
+        if a.action == "add":
+            auth.create_user(conn, a.name, pw, admin=a.admin)
+            print(f"user {a.name} added" + (" (admin)" if a.admin else ""))
+        else:
+            auth.set_password(conn, a.name, pw, "human:cli")
+            print(f"password changed; {a.name} is signed out everywhere")
+    except ValueError as e:
+        print(e)
+        return 1
+    return 0
+
+
+def cmd_secret(a) -> int:
+    import getpass
+    from . import vault
+    try:
+        if a.action == "list":
+            names = vault.stored_names()
+            print("\n".join(names) if names else "no secrets stored (tandem secret set NAME)")
+        elif a.action == "set":
+            value = sys.stdin.readline().rstrip("\n") if a.stdin else getpass.getpass(f"value for {a.name}: ")
+            vault.set_secret(a.name, value)
+            audit.log(_conn(), "human:cli", "secret_saved", {"name": a.name})
+            print(f"{a.name} saved (encrypted); Tandem loads it at start")
+        else:
+            vault.delete_secret(a.name)
+            audit.log(_conn(), "human:cli", "secret_deleted", {"name": a.name})
+            print(f"{a.name} deleted")
+    except ValueError as e:
+        print(e)
+        return 1
     return 0
 
 
@@ -630,6 +908,60 @@ def build_parser() -> argparse.ArgumentParser:
         s.add_argument("--note")
         s.set_defaults(fn=cmd_decide)
 
+    s = sub.add_parser("notify", help="alerts by Discord, Telegram or ntfy: check or send a test")
+    s.add_argument("action", choices=["status", "test"])
+    s.set_defaults(fn=cmd_notify)
+
+    s = sub.add_parser("stocks", help="watchlist, alerts and the paper-trading desk (no real money)")
+    s.add_argument("action", nargs="?", default="status", choices=["status", "add", "remove", "alert", "run", "reset"])
+    s.add_argument("args", nargs="*")
+    s.set_defaults(fn=cmd_stocks)
+
+    s = sub.add_parser("spaces", help="list spaces and their agents")
+    s.set_defaults(fn=cmd_spaces)
+
+    s = sub.add_parser("space", help="add or archive a space (School, Dev, Life, Stocks...)")
+    s.add_argument("action", choices=["add", "archive"])
+    s.add_argument("name")
+    s.add_argument("--description")
+    s.add_argument("--scope", help="folder the space's tasks work in")
+    s.add_argument("--account", action="append", default=[], help="github|google|linear|notion|composio (repeatable)")
+    s.add_argument("--alert", action="append", default=[], help="alert events for this space (repeatable)")
+    s.set_defaults(fn=cmd_space)
+
+    s = sub.add_parser("agent", help="agents in a space: templates, add, run, enable, disable, remove")
+    s.add_argument("action", choices=["templates", "add", "run", "enable", "disable", "remove"])
+    s.add_argument("ref", nargs="?", default="", help="space (for add) or agent id")
+    s.add_argument("--template")
+    s.add_argument("--name")
+    s.add_argument("--instructions")
+    s.add_argument("--schedule", help="cron, e.g. '30 6 * * 1-5' ('' for manual only)")
+    s.add_argument("--tool", action="append", default=[], help="allowed tool (repeatable; default: the template's)")
+    s.add_argument("--private", action="store_true", help="pinned local: never sent to Claude")
+    s.set_defaults(fn=cmd_agent)
+
+    s = sub.add_parser("connect", help="connected accounts: status, or sign in to Google")
+    s.add_argument("action", nargs="?", default="status", choices=["status", "google"])
+    s.add_argument("--no-browser", action="store_true", help="print the sign-in link instead of opening it")
+    s.set_defaults(fn=cmd_connect)
+
+    s = sub.add_parser("user", help="accounts for public mode: list, add, passwd, disable")
+    s.add_argument("action", choices=["list", "add", "passwd", "disable"])
+    s.add_argument("name", nargs="?")
+    s.add_argument("--admin", action="store_true", help="with add: can run models, settings, accounts and Claude")
+    s.add_argument("--password-stdin", action="store_true", help="read the password from stdin (scripts)")
+    s.set_defaults(fn=cmd_user)
+
+    s = sub.add_parser("secret", help="encrypted store for the tokens your config names (bots, API keys)")
+    s.add_argument("action", choices=["list", "set", "delete"])
+    s.add_argument("name", nargs="?", default="")
+    s.add_argument("--stdin", action="store_true", help="read the value from stdin")
+    s.set_defaults(fn=cmd_secret)
+
+    s = sub.add_parser("allow-claude", help="say yes to Claude for one task (Claude is never used without it)")
+    s.add_argument("task")
+    s.set_defaults(fn=cmd_allow_claude)
+
     for name, fn, h in (("diff", cmd_diff, "show a task's sandbox diff"),
                         ("apply", cmd_apply, "apply a task's reviewed diff to the real folder"),
                         ("discard", cmd_discard, "delete a task's sandbox")):
@@ -692,6 +1024,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     a = build_parser().parse_args(argv)
+    from .vault import load_into_env
+    load_into_env()  # secrets saved in the app or with `tandem secret set`
     return a.fn(a)
 
 

@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator
 
 Level = Literal["L0", "L1"]
 Tier = Literal["read", "sandbox_write", "external"]
@@ -64,6 +64,8 @@ class ClaudeCfg(Strict):
     max_tokens: int = 8000
     prices: dict[str, Price] = {}
     timeout_s: float = 600
+    # True: Claude is used only for a task a human allowed (`tandem allow-claude <id>`, the app, or a DM reply).
+    ask_first: bool = True
 
 
 class Budget(Strict):
@@ -171,9 +173,86 @@ class HarnessCfg(Strict):
     pi_image: str = "localhost/tandem-pi:latest"
 
 
+class NotifyCfg(Strict):
+    """Alerts by DM. Tokens and the ntfy topic (anyone who knows it can read it) come from env vars."""
+    discord_token_env: str = "TANDEM_DISCORD_BOT_TOKEN"  # the bot must share a server with you to DM you
+    discord_user_id: str = ""
+    telegram_token_env: str = "TANDEM_TELEGRAM_BOT_TOKEN"
+    telegram_chat_id: str = ""  # where alerts go, and the only chat whose replies (/yes, /claude...) count
+    ntfy_server: str = "https://ntfy.sh"
+    ntfy_topic_env: str = "TANDEM_NTFY_TOPIC"
+    events: list[Literal["failed", "held", "claude", "approval", "watchdog", "notify"]] = [
+        "failed", "held", "claude", "approval", "watchdog", "notify"]
+    dedupe_minutes: float = 30
+
+
+class WatchdogCfg(Strict):
+    enabled: bool = True
+    interval_s: float = 300
+    min_free_disk_gb: float = 5
+    min_free_mem_pct: float = 5
+    stuck_minutes: float = 45  # a running task with no model or tool message for this long
+    check_model: bool = True
+    restart_model: bool = True  # managed llama.cpp only
+    systemd_units: bool = True  # failed `systemctl --user` units
+
+
+class StocksCfg(Strict):
+    """Watchlist alerts and a paper-trading simulator. Delayed free prices; no brokerage, no real money."""
+    enabled: bool = False
+    benchmark: str = "SPY"  # market condition: scales how much risk new trades take
+    starting_cash: float = 100_000
+    risk_pct: float = 0.75  # of equity per trade at full exposure (the styles use roughly 0.5-1%)
+    stop_pct: float = 3.0  # widest stop; the day's low is used when it is tighter
+    partial_r: float = 3.0  # sell a third here
+    max_positions: int = 6
+    max_position_pct: float = 25
+    extended_pct: float = 30  # this far above the 50-day SMA counts as very extended
+    allow_shorts: bool = False  # paper-short very extended stocks that close back under the 10 EMA (half size)
+    min_adr_pct: float = 3.0  # skip names that don't move enough for this style
+    daily_after: str = "16:20"  # New York time; the daily run uses that day's closing bar
+    alerts_every_min: float = 15  # price alert and news checks during US market hours
+    news: bool = True
+
+    @field_validator("risk_pct")
+    @classmethod
+    def _risk(cls, v):
+        if not 0 < v <= 2:
+            raise ValueError("risk_pct must be above 0 and at most 2 (% of equity per trade)")
+        return v
+
+
+class ConnectorsCfg(Strict):
+    """Accounts agents can use. Secrets are env var names; Google tokens are kept in ~/.tandem/connectors."""
+    github_token_env: str = "GITHUB_TOKEN"
+    github_repos: list[str] = []  # owner/name; empty = pull requests involving you, everywhere
+    google_client_id: str = ""  # a Google Cloud OAuth client of type "Desktop app" (you create it)
+    google_client_secret_env: str = "TANDEM_GOOGLE_CLIENT_SECRET"  # Desktop clients' secret is non-confidential
+    linear_api_key_env: str = "LINEAR_API_KEY"
+    linear_team: str = ""  # team key, e.g. KAO
+    notion_token_env: str = "NOTION_TOKEN"
+    composio_api_key_env: str = "COMPOSIO_API_KEY"
+    composio_user_id: str = "default"
+
+
+class PublicCfg(Strict):
+    """Multi-user mode over a network. Off: localhost only, one user, the per-install token."""
+    enabled: bool = False
+    bind: str = "0.0.0.0"
+    hosts: list[str] = []  # names people use to reach it (Host header check), e.g. tandem.example.com
+    allow_signup: bool = False  # off: admins add people with `tandem user add`
+    session_days: float = 14
+    secure_cookies: bool = True  # serve it over HTTPS (a reverse proxy such as Caddy) when public
+
+
+class DesktopCfg(Strict):
+    enabled: bool = False  # screenshots, mouse and keyboard; each action still needs a human yes
+
+
 class DaemonCfg(Strict):
     concurrency: int = 2
     port: int = 7777
+    keep_awake: bool = True  # block sleep while a task runs
 
 
 class Config(Strict):
@@ -193,7 +272,13 @@ class Config(Strict):
     memory: MemoryCfg = MemoryCfg()
     mcp_servers: list[McpServer] = []
     harness: HarnessCfg = HarnessCfg()
+    notify: NotifyCfg = NotifyCfg()
+    watchdog: WatchdogCfg = WatchdogCfg()
+    stocks: StocksCfg = StocksCfg()
+    connectors: ConnectorsCfg = ConnectorsCfg()
+    public: PublicCfg = PublicCfg()
     daemon: DaemonCfg = DaemonCfg()
+    desktop: DesktopCfg = DesktopCfg()
 
     @property
     def configured(self) -> bool:

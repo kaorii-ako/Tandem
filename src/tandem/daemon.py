@@ -12,6 +12,7 @@ from . import audit, config as config_mod, killswitch, tasks
 from .agent.loop import Ctx, run_task
 from .db import now
 from .models.gateway import Gateway
+from .system.awake import Awake
 
 
 class Daemon:
@@ -19,6 +20,7 @@ class Daemon:
         self.cfg, self.conn, self.poll_s = cfg, conn, poll_s
         self.clients = clients
         self.running: dict[str, asyncio.Task] = {}
+        self.awake = Awake()
         self.killed = killswitch.engaged()
         self.started = time.time()
         self.last_activity = time.time()
@@ -116,7 +118,6 @@ class Daemon:
         held = tasks.by_status(self.conn, "held_for_claude")
         if not held:
             return 0
-        claude_ok = self.gw.claude_unavailable() is None
         local_ok = None
         n = 0
         for t in held:
@@ -126,8 +127,8 @@ class Daemon:
             if t["pin_local"]:
                 local_ok = await self._local_up() if local_ok is None else local_ok
                 ok = local_ok
-            else:
-                ok = claude_ok
+            else:  # per task: one waiting for a human OK stays held until it gets one
+                ok = self.gw.claude_unavailable(task=t) is None
             if ok:
                 tasks.set_status(self.conn, t["id"], "queued", "resuming: " + reason[:200])
                 n += 1
@@ -158,12 +159,14 @@ class Daemon:
                         last_requeue = time.time()
                         await self.requeue_held()
                     self._spawn()
+                self.awake.set(self.cfg.daemon.keep_awake and bool(self.running))
                 self._wake.clear()
                 try:
                     await asyncio.wait_for(self._wake.wait(), 0.1 if self.killed or self.running else self.poll_s)
                 except asyncio.TimeoutError:
                     pass
         finally:
+            self.awake.set(False)
             for t in [*self.running.values(), *extras]:
                 t.cancel()
             await asyncio.gather(*self.running.values(), *extras, return_exceptions=True)

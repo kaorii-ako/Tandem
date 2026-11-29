@@ -12,6 +12,11 @@ PLIST = Path("~/Library/LaunchAgents/ai.tandem.daemon.plist").expanduser()
 
 
 def _exe() -> str:
+    """The `tandem` of this install (its venv), not whichever one is first on PATH; menus and services have no venv."""
+    from pathlib import Path
+    here = Path(sys.executable).parent / "tandem"
+    if here.exists():
+        return str(here)
     return shutil.which("tandem") or f"{sys.executable} -m tandem.cli"
 
 

@@ -33,8 +33,11 @@ def _day_start_utc() -> str:
 
 
 def spent_today(conn) -> float:
-    return conn.execute("SELECT COALESCE(SUM(cost_usd),0) FROM messages WHERE created_at >= ?",
-                        (_day_start_utc(),)).fetchone()[0]
+    """The machine owner's spend: excludes what other people spent on their own model accounts."""
+    return conn.execute(
+        "SELECT COALESCE(SUM(m.cost_usd),0) FROM messages m LEFT JOIN runs r ON m.run_id=r.id"
+        " LEFT JOIN tasks t ON r.task_id=t.id WHERE m.created_at >= ? AND (t.owner_id IS NULL"
+        " OR t.owner_id IN (SELECT id FROM users WHERE is_admin=1))", (_day_start_utc(),)).fetchone()[0]
 
 
 def spent_task(conn, task_id: str) -> float:

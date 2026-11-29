@@ -182,7 +182,9 @@ async def memory_search(env: Env, a: dict) -> str:
     mem = env.extra.get("memory")
     if not mem:
         return "memory is not enabled"
-    items = await mem.search(a["query"], k=5, include_private=env.extra.get("provider") != "claude")
+    from ..auth import owner_of
+    items = await mem.search(a["query"], k=5, include_private=env.extra.get("provider") != "claude",
+                             space_id=env.task.get("space_id"), owner=owner_of(env.task))
     if any(m["private"] for m in items) and not env.task.get("pin_local"):
         tasks.pin(env.conn, env.task["id"], "read a private memory")  # sticky: never escalates now
         env.task["pin_local"] = 1
@@ -196,11 +198,48 @@ async def memory_note(env: Env, a: dict) -> str:
     if not mem:
         return "memory is not enabled"
     mid = await mem.add("semantic", a["content"], "run", env.run_id, untrusted=env.tainted,
-                        private=bool(env.task.get("pin_local")), actor=f"agent:{env.run_id}")
+                        private=bool(env.task.get("pin_local")), actor=f"agent:{env.run_id}",
+                        space_id=env.task.get("space_id"), owner_id=env.task.get("owner_id"))
     return f"noted ({'untrusted' if env.tainted else 'trusted'} memory {mid[-8:]})"
 
 
+async def stocks_snapshot(env: Env, a: dict) -> str:
+    from ..stocks.desk import snapshot
+    s = snapshot(env.conn, env.cfg)
+    r, st = s["regime"], s["stats"]
+    lines = [f"Market ({env.cfg.stocks.benchmark}): {r['label']}, {r['why']}.",
+             f"Paper account: equity {st['equity']:.2f} ({st['return_pct']:+.2f}%), cash {st['cash']:.2f}, "
+             f"{st['closed']} closed trades" + (f", win rate {st['win_rate']}%, avg {st['avg_r']}R" if st["closed"] else ""),
+             f"Last processed bar: {s['last_day'] or 'none yet'}"]
+    for row in s["rows"]:
+        if not row.get("ok"):
+            lines.append(f"{row['symbol']}: {row.get('why')}")
+            continue
+        setups = "; ".join(("TRADE " if x["trade"] else "") + x["label"] +
+                           (f" (entry {x['entry']:.2f}, stop {x['stop']:.2f})" if x.get("trade") else "") for x in row["setups"])
+        lines.append(f"{row['symbol']}: close {row['close']:.2f}, RS rank {row.get('rs_rank')}, ADR {row['adr'] or 0:.1f}%, "
+                     f"{row['ext50'] or 0:+.0f}% vs 50 SMA, trend {'up' if row.get('trend') else 'no'}; {setups or 'no setup'}")
+    for p in s["positions"]:
+        lines.append(f"{'Short' if p['side'] == 'short' else 'Holding'} {p['qty']} {p['symbol']} from {p['entry']:.2f}, stop {p['stop']:.2f}, last {p['last']:.2f} "
+                     f"({p['r_now']:+.1f}R){', third taken' if p['partial_taken'] else ''}")
+    return "\n".join(lines)
+
+
 def default_registry(cfg) -> Registry:
+    from ..connectors import connector_tools
+    reg = _builtin_registry(cfg)
+    reg.add(Tool("stocks_snapshot", "Today's stock screen, market condition and paper positions (paper trading only).",
+                 obj({}, []), "read", stocks_snapshot, untrusted_output=True))
+    for t in connector_tools(cfg):
+        reg.add(t)
+    if cfg.desktop.enabled:
+        from .desktop import desktop_tools
+        for t in desktop_tools():
+            reg.add(t)
+    return reg
+
+
+def _builtin_registry(cfg) -> Registry:
     return Registry([
         Tool("fs_list", "List a folder in the workspace.", obj({"path": S}, []), "read", fs_list),
         Tool("fs_read", "Read a text file from the workspace.", obj({"path": S}, ["path"]), "read", fs_read,

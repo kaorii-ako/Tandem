@@ -22,7 +22,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Stre
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from .. import audit, config as config_mod
+from .. import audit, auth, permissions, config as config_mod
 from ..config import AutonomyRule, Price, home
 from ..db import now
 from ..system import detect as detect_mod
@@ -108,8 +108,36 @@ class NameIn(BaseModel):
 class LoginIn(BaseModel):
     kind: str  # account | google
 
+class SignInIn(BaseModel):
+    username: str
+    password: str
+    code: str = ""
+
+class PasswordIn(BaseModel):
+    old: str = ""
+    new: str
+
+class CodeIn(BaseModel):
+    code: str = ""
+    password: str = ""
+
+class ModelAccountIn(BaseModel):
+    provider: str
+    model: str
+    api_key: str = ""
+    base_url: str = ""
+    in_per_mtok: float
+    out_per_mtok: float
+    daily_usd: float
+
+class NewUserIn(BaseModel):
+    username: str
+    password: str
+    admin: bool = False
+
 class ChatIn(BaseModel):
     text: str
+    space: str | None = None
     scope: str | None = None
     pin_local: bool = False
     team: bool = False
@@ -120,8 +148,60 @@ class UseModelIn(BaseModel):
 
 class MemIn(BaseModel):
     content: str
+    space: str | None = None
     procedural: bool = False
     private: bool = False
+
+class SpaceIn(BaseModel):
+    name: str
+    description: str = ""
+    scope: str | None = None
+    alert_events: list[str] = []
+    accounts: list[str] = []
+
+class SpaceUpdate(BaseModel):
+    description: str | None = None
+    alert_events: list[str] | None = None
+    accounts: list[str] | None = None
+
+class AgentIn(BaseModel):
+    template: str = ""
+    name: str = ""
+    instructions: str = ""
+    tools: list[str] | None = None
+    schedule: str | None = None
+    pin_local: bool | None = None
+    notify: bool = True
+
+class AgentUpdate(BaseModel):
+    instructions: str | None = None
+    tools: list[str] | None = None
+    schedule: str | None = None
+    enabled: bool | None = None
+    pin_local: bool | None = None
+    notify: bool | None = None
+
+class SymbolIn(BaseModel):
+    symbol: str
+    remove: bool = False
+
+class AlertIn(BaseModel):
+    symbol: str
+    op: str
+    price: float
+
+class EnableIn(BaseModel):
+    enabled: bool
+
+class SecretIn(BaseModel):
+    name: str
+    value: str = ""
+
+class FolderIn(BaseModel):
+    path: str
+    level: str = "L0"
+    remove: bool = False
+
 
 class SettingsIn(BaseModel):
     daily_usd: float | None = None
@@ -129,7 +209,10 @@ class SettingsIn(BaseModel):
     harness: str | None = None
     claude_enabled: bool | None = None
     claude_auth: str | None = None
+    claude_ask_first: bool | None = None
     proactive: bool | None = None
+    keep_awake: bool | None = None
+    desktop: bool | None = None
 
 
 def build_config(cur: config_mod.Config, s: SetupIn) -> config_mod.Config:
@@ -161,18 +244,19 @@ def build_config(cur: config_mod.Config, s: SetupIn) -> config_mod.Config:
     if s.harness not in ("builtin", "pi", "opencode"):
         raise HTTPException(400, f"unknown harness {s.harness}")
     cfg.harness.local, cfg.harness.shell = s.harness, s.harness_shell
-    rules = []
-    for sc in s.scopes:
-        p = Path(sc.path).expanduser()
-        if sc.level not in ("L0", "L1"):
-            raise HTTPException(400, f"autonomy level must be L0 or L1 (L2 is never granted): {sc.level}")
-        if not p.is_dir():
-            raise HTTPException(400, f"not a folder: {sc.path}")
-        if p.resolve() == Path("/"):
-            raise HTTPException(400, "refusing to grant autonomy over /")
-        rules.append(AutonomyRule(path=str(p.resolve()), level=sc.level))
-    cfg.autonomy = rules
+    cfg.autonomy = [folder_rule(sc.path, sc.level) for sc in s.scopes]
     return cfg
+
+
+def folder_rule(path: str, level: str) -> AutonomyRule:
+    p = Path(path).expanduser()
+    if level not in ("L0", "L1"):
+        raise HTTPException(400, f"autonomy level must be L0 or L1 (L2 is never granted): {level}")
+    if not p.is_dir():
+        raise HTTPException(400, f"not a folder: {path}")
+    if p.resolve() in (Path("/"), Path.home().resolve()):
+        raise HTTPException(400, "share a project folder, not / or your whole home folder")
+    return AutonomyRule(path=str(p.resolve()), level=level)
 
 
 def save_profile(conn, detected: dict | None = None, probe: dict | None = None) -> None:
@@ -188,42 +272,283 @@ def save_profile(conn, detected: dict | None = None, probe: dict | None = None) 
                  " updated_at=excluded.updated_at", (json.dumps(det), json.dumps(probes), now()))
 
 
+# Public mode: paths only admins may use (machine setup, money, accounts, the shared paper desk, oversight).
+ADMIN_ONLY = ("/onboarding", "/dashboard", "/api/onboarding", "/api/jobs", "/api/llama", "/api/claude", "/api/harness",
+              "/api/models", "/api/settings", "/api/notify", "/api/connectors", "/api/stocks", "/api/audit",
+              "/api/proposals", "/api/kill/release", "/api/users")
+OPEN = {("GET", "/login"), ("POST", "/api/auth/login"), ("POST", "/api/auth/signup"), ("GET", "/api/auth/me")}
+COOKIE = "tandem_session"
+CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; "
+       "connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+
+
+def admin_only(method: str, path: str) -> bool:
+    return path.startswith(ADMIN_ONLY)
+
+
 def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
     app = FastAPI(title="Tandem", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.conn, app.state.daemon = conn, daemon
     tok = token()
+    pub = config_mod.load().public  # read once: switching modes needs a restart
     allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}", "127.0.0.1", "localhost", "testserver"}
+    if pub.enabled:
+        allowed_hosts |= {h for name in pub.hosts for h in (name, f"{name}:{port}", f"{name}:443")}
+    limiter = auth.Limiter()  # per username + address: 5 failures per 15 minutes
+    ip_limiter = auth.Limiter(n=20)  # per address, across usernames: stops sweeps, spares a shared household IP
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
-        hook = request.url.path.startswith("/hooks/")  # authenticated by their own per-hook token
+        path, method = request.url.path, request.method
+        hook = path.startswith("/hooks/")  # authenticated by their own per-hook token
         if not hook and request.headers.get("host") not in allowed_hosts:
             return JSONResponse({"error": "bad host"}, status_code=403)
-        if request.method not in ("GET", "HEAD") and not request.url.path.startswith("/hooks/"):
-            if not secrets.compare_digest(request.headers.get("x-tandem-token", ""), tok):
+        writes = method not in ("GET", "HEAD") and not hook
+        if not pub.enabled:
+            request.state.user, request.state.csrf = auth.LOCAL, tok
+            if writes and not secrets.compare_digest(request.headers.get("x-tandem-token", ""), tok):
                 return JSONResponse({"error": "missing or bad X-Tandem-Token"}, status_code=403)
+        else:
+            sess = auth.session(conn, request.cookies.get(COOKIE))
+            request.state.user, request.state.csrf = sess if sess else (None, "")
+            if not sess and not (hook or path.startswith("/static/") or (method, path) in OPEN):
+                if path.startswith("/api/"):
+                    return JSONResponse({"error": "sign in first"}, status_code=401)
+                return RedirectResponse("/login", status_code=303)
+            if writes and (method, path) not in OPEN:
+                if not secrets.compare_digest(request.headers.get("x-tandem-token", ""), request.state.csrf or "-"):
+                    return JSONResponse({"error": "missing or bad X-Tandem-Token"}, status_code=403)
+            if sess and not sess[0].admin and admin_only(method, path):
+                return JSONResponse({"error": "only an admin can do that"}, status_code=403)
         resp = await call_next(request)
         resp.headers["X-Frame-Options"] = "DENY"
         resp.headers["Referrer-Policy"] = "no-referrer"
+        resp.headers["X-Content-Type-Options"] = "nosniff"
+        if pub.enabled:
+            resp.headers["Content-Security-Policy"] = CSP
+            if path.startswith("/api/"):
+                resp.headers["Cache-Control"] = "no-store"
         return resp
 
-    def page(name: str) -> HTMLResponse:
-        html = (STATIC / name).read_text().replace("{{TOKEN}}", tok)
+    def page(name: str, request: Request) -> HTMLResponse:
+        html = (STATIC / name).read_text().replace("{{TOKEN}}", request.state.csrf)
         return HTMLResponse(html, headers={"Cache-Control": "no-store"})
 
+    def me(request: Request) -> auth.User:
+        return request.state.user
+
     @app.get("/")
-    def root():
-        return RedirectResponse("/app" if config_mod.load().configured else "/onboarding")
+    def root(request: Request):
+        if not config_mod.load().configured and me(request).admin:
+            return RedirectResponse("/onboarding")
+        return RedirectResponse("/app")
 
     @app.get("/app")
-    def app_page():
-        if not config_mod.load().configured:
+    def app_page(request: Request):
+        if not config_mod.load().configured and me(request).admin:
             return RedirectResponse("/onboarding")
-        return page("app.html")
+        return page("app.html", request)
 
     @app.get("/onboarding")
-    def onboarding():
-        return page("onboarding.html")
+    def onboarding(request: Request):
+        return page("onboarding.html", request)
+
+    # ---------- accounts (public mode) ----------
+
+    @app.get("/login")
+    def login_page(request: Request):
+        if not pub.enabled or me(request):
+            return RedirectResponse("/app")
+        return HTMLResponse((STATIC / "login.html").read_text().replace("{{SIGNUP}}", "1" if pub.allow_signup else ""),
+                            headers={"Cache-Control": "no-store"})
+
+    def _signed_in(user: auth.User, request: Request) -> JSONResponse:
+        tok_, csrf = auth.create_session(conn, user, pub.session_days)
+        r = JSONResponse({"user": user.name, "admin": user.admin, "csrf": csrf})
+        r.set_cookie(COOKIE, tok_, max_age=int(pub.session_days * 86400), httponly=True, samesite="strict",
+                     secure=pub.secure_cookies, path="/")
+        return r
+
+    def _json_only(request: Request) -> None:
+        # a cross-site HTML form can't send application/json without a CORS preflight we never answer
+        if request.headers.get("content-type", "").split(";")[0].strip() != "application/json":
+            raise HTTPException(415, "send JSON")
+
+    @app.post("/api/auth/login")
+    async def sign_in(b: SignInIn, request: Request):
+        if not pub.enabled:
+            raise HTTPException(404, "accounts are off (single-user install)")
+        _json_only(request)
+        ip = request.client.host if request.client else "?"
+        key = f"{ip}|{b.username.lower()}"
+        if limiter.blocked(key) or ip_limiter.blocked(ip):
+            raise HTTPException(429, "too many attempts; wait 15 minutes")
+        user = await asyncio.to_thread(auth.authenticate, conn, b.username, b.password)
+        if not user:
+            limiter.fail(key)
+            ip_limiter.fail(ip)
+            audit.log(conn, "anonymous", "sign_in_failed", {"username": b.username[:40]})
+            raise HTTPException(401, "wrong username or password")
+        if auth.totp_required(conn, user.id):
+            if not b.code:
+                return JSONResponse({"detail": "enter the 6-digit code from your authenticator app",
+                                     "need_code": True}, status_code=401)
+            if not auth.totp_verify(conn, user.id, b.code):
+                limiter.fail(key)
+                ip_limiter.fail(ip)
+                audit.log(conn, "anonymous", "sign_in_failed", {"username": b.username[:40], "step": "code"})
+                return JSONResponse({"detail": "that code didn't match; try the next one", "need_code": True},
+                                    status_code=401)
+        limiter.ok(key)
+        return _signed_in(user, request)
+
+    @app.post("/api/auth/signup")
+    async def sign_up(b: SignInIn, request: Request):
+        if not (pub.enabled and pub.allow_signup):
+            raise HTTPException(403, "sign-ups are off; ask an admin for an account")
+        _json_only(request)
+        host = request.client.host if request.client else "?"
+        if limiter.blocked(f"signup|{host}"):
+            raise HTTPException(429, "too many sign-ups from here; try later")
+        limiter.fail(f"signup|{host}")  # counts every sign-up, not only failures
+        try:
+            uid = await asyncio.to_thread(auth.create_user, conn, b.username, b.password, admin=False,
+                                          actor="anonymous:signup")
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        return _signed_in(auth.User(uid, b.username, False), request)
+
+    @app.post("/api/auth/logout")
+    def sign_out(request: Request):
+        auth.end_session(conn, request.cookies.get(COOKIE))
+        r = JSONResponse({"signed_out": True})
+        r.delete_cookie(COOKIE, path="/")
+        return r
+
+    # ---------- your account (public mode) and user management (admins) ----------
+
+    from ..models import accounts as accounts_mod
+
+    def _public_only():
+        if not pub.enabled:
+            raise HTTPException(404, "accounts are off (single-user install)")
+
+    @app.get("/api/account")
+    def account(request: Request):
+        _public_only()
+        u = me(request)
+        acc = accounts_mod.get(conn, u.id)
+        return {"name": u.name, "admin": u.admin, "two_factor": auth.totp_required(conn, u.id),
+                "model": acc.view() if acc else None,
+                "spent_today": round(accounts_mod.spent_today(conn, u.id), 4) if acc else 0,
+                "claude_prices": yaml.safe_load(detect_mod.CATALOG.read_text())["claude"]["prices"]}
+
+    @app.post("/api/account/password")
+    async def account_password(b: PasswordIn, request: Request):
+        _public_only()
+        try:
+            await asyncio.to_thread(auth.change_password, conn, me(request), b.old, b.new)
+        except PermissionError as e:
+            raise HTTPException(403, str(e))
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        return _signed_in(me(request), request)  # every old session ended; this browser stays signed in
+
+    @app.post("/api/account/2fa/begin")
+    def account_2fa_begin(request: Request):
+        _public_only()
+        if auth.totp_required(conn, me(request).id):
+            raise HTTPException(409, "two-factor sign-in is already on")
+        return auth.totp_begin(conn, me(request))
+
+    @app.post("/api/account/2fa/confirm")
+    def account_2fa_confirm(b: CodeIn, request: Request):
+        _public_only()
+        if not auth.totp_confirm(conn, me(request), b.code):
+            raise HTTPException(400, "that code didn't match; check the time on your phone and try again")
+        return {"two_factor": True}
+
+    @app.post("/api/account/2fa/off")
+    async def account_2fa_off(b: CodeIn, request: Request):
+        _public_only()
+        u = me(request)
+        r = conn.execute("SELECT pw_hash FROM users WHERE id=?", (u.id,)).fetchone()
+        if not await asyncio.to_thread(auth.verify_password, b.password, r["pw_hash"]):
+            raise HTTPException(403, "your password is wrong")
+        auth.totp_off(conn, u.id, f"human:{u.name}")
+        return {"two_factor": False}
+
+    @app.post("/api/account/model")
+    def account_model(b: ModelAccountIn, request: Request):
+        _public_only()
+        u = me(request)
+        try:
+            return accounts_mod.save(conn, u.id, actor=f"human:{u.name}", **b.model_dump()).view()
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/account/model/delete")
+    def account_model_delete(request: Request):
+        _public_only()
+        u = me(request)
+        accounts_mod.remove(conn, u.id, f"human:{u.name}")
+        return {"removed": True}
+
+    @app.post("/api/account/model/verify")
+    async def account_model_verify(request: Request):
+        _public_only()
+        acc = accounts_mod.get(conn, me(request).id)
+        if not acc:
+            raise HTTPException(404, "no model account saved")
+        return await accounts_mod.verify(conn, acc, config_mod.load())
+
+    @app.get("/api/users")
+    def users_list():
+        _public_only()
+        rows_ = auth.list_users(conn)
+        on = {r[0] for r in conn.execute("SELECT id FROM users WHERE totp_on=1")}
+        own = {r[0] for r in conn.execute("SELECT user_id FROM user_models")}
+        return [{**u, "two_factor": u["id"] in on, "own_model": u["id"] in own} for u in rows_]
+
+    @app.post("/api/users")
+    async def users_add(b: NewUserIn, request: Request):
+        _public_only()
+        try:
+            await asyncio.to_thread(auth.create_user, conn, b.username, b.password, admin=b.admin,
+                                    actor=f"human:{me(request).name}")
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        return users_list()
+
+    @app.post("/api/users/{name}/{action}")
+    async def users_action(name: str, action: str, request: Request, b: CodeIn | None = None):
+        _public_only()
+        u = me(request)
+        actor = f"human:{u.name}"
+        if name.lower() == u.name.lower() and action == "disable":
+            raise HTTPException(400, "you can't disable yourself")
+        try:
+            if action == "disable":
+                auth.disable_user(conn, name, actor)
+            elif action == "enable":
+                auth.enable_user(conn, name, actor)
+            elif action == "password":
+                await asyncio.to_thread(auth.set_password, conn, name, (b.password if b else ""), actor)
+            elif action == "2fa-off":
+                r = conn.execute("SELECT id FROM users WHERE username=?", (name,)).fetchone()
+                if not r:
+                    raise ValueError(f"no user {name}")
+                auth.totp_off(conn, r["id"], actor)
+            else:
+                raise HTTPException(404, "unknown action")
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        return users_list()
+
+    @app.get("/api/auth/me")
+    def who(request: Request):
+        u = me(request)
+        return {"public": pub.enabled, "user": u.name if u else None, "admin": bool(u and u.admin)}
 
     # ---------- onboarding API ----------
 
@@ -338,6 +663,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
     # ---------- jobs, managed llama.cpp, Claude sign-in, harnesses ----------
 
     from ..system import jobs as jobs_mod, llamacpp, claude_auth
+    from .. import connectors as connectors_mod, notify as notify_mod, spaces as spaces_mod
     from ..agent import harness as harness_mod
 
     def _job(kind, title, fn):
@@ -453,7 +779,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
     # ---------- the app: chat, models, memory, settings ----------
 
 
-    def _task_view(tid: str) -> dict:
+    def _task_view(tid: str, admin: bool = True) -> dict:
         t = tasks.get(conn, tid)
         if not t:
             return {}
@@ -468,37 +794,59 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         applied = conn.execute("SELECT 1 FROM audit_log WHERE task_id=? AND event='diff_applied' LIMIT 1", (tid,)).fetchone()
         apps = [dict(a) for a in conn.execute("SELECT id, tool, args, tainted, rationale FROM approvals a WHERE status='pending'"
                                               " AND run_id IN (SELECT id FROM runs WHERE task_id=?)", (tid,))]
+        cfg = app.state.daemon.cfg if app.state.daemon else config_mod.load()
+        asks = (admin and t["status"] == "held_for_claude" and cfg.claude.ask_first and not t["pin_local"]
+                and "claude_ok" not in t["tags"])
         return {"id": tid, "status": t["status"], "title": t["title"], "result": (t["result"] or "")[:6000],
+                "can_allow_claude": asks,
                 "scope_dir": t["scope_dir"], "pin_local": bool(t["pin_local"]),
                 "run": dict(run) | {"diff": None} if run else None, "signals": [r[0] for r in prior],
                 "files": files, "applied": bool(applied), "approvals": apps,
                 "steps": {r["status"]: r["n"] for r in kids}, "updated_at": t["updated_at"]}
 
     @app.get("/api/chat")
-    def chat_list(limit: int = 80):
-        msgs = [dict(r) for r in conn.execute("SELECT * FROM chat ORDER BY id DESC LIMIT ?", (min(limit, 500),))][::-1]
-        return {"messages": msgs, "tasks": {m["task_id"]: _task_view(m["task_id"]) for m in msgs if m["task_id"]},
-                "proposals": proposals_mod.pending(conn), "status": status()}
+    def chat_list(request: Request, limit: int = 80):
+        u = me(request)
+        w, a = auth.visible(u)
+        msgs = [dict(r) for r in conn.execute(f"SELECT * FROM chat WHERE {w} ORDER BY id DESC LIMIT ?",
+                                              (*a, min(limit, 500)))][::-1]
+        esc = _can_escalate(u)
+        return {"messages": msgs, "tasks": {m["task_id"]: _task_view(m["task_id"], esc) for m in msgs if m["task_id"]},
+                "proposals": proposals_mod.pending(conn) if u.admin else [], "status": status(request)}
+
+    def _check_scope(u: auth.User, scope: str | None) -> None:
+        if scope and not u.admin:
+            raise HTTPException(403, "only an admin can point tasks at folders on this machine")
+        if scope and not Path(scope).expanduser().is_dir():
+            raise HTTPException(400, f"not a folder: {scope}")
+        if why := permissions.no_access(config_mod.load(), scope):
+            raise HTTPException(400, why)
 
     @app.post("/api/chat")
-    def chat_send(b: ChatIn):
+    def chat_send(b: ChatIn, request: Request):
+        u = me(request)
         text = b.text.strip()
         if not text:
             raise HTTPException(400, "say something")
-        if b.scope and not Path(b.scope).expanduser().is_dir():
-            raise HTTPException(400, f"not a folder: {b.scope}")
+        _check_scope(u, b.scope)
+        space = spaces_mod.get_space(conn, b.space, u) if b.space else None
+        if b.space and not space:
+            raise HTTPException(400, "no such space")
+        w, a = auth.visible(u, "c.owner_id")
         prev = conn.execute("SELECT c.text, t.result FROM chat c LEFT JOIN tasks t ON c.task_id=t.id"
-                            " WHERE c.role='user' ORDER BY c.id DESC LIMIT 4").fetchall()[::-1]
+                            f" WHERE c.role='user' AND {w} ORDER BY c.id DESC LIMIT 4", a).fetchall()[::-1]
         spec = text
         if prev:  # the user's own earlier words are instructions; earlier *answers* are only data
             spec = ("Earlier in this conversation the user asked:\n" + "\n".join(f"- {p['text'][:300]}" for p in prev)
                     + f"\n\nNow the user asks:\n{text}")
         inputs = [f"answer to the earlier request '{p['text'][:80]}':\n{p['result'][:1500]}" for p in prev if p["result"]]
         tags = (["team"] if b.team else []) + (["review"] if b.review else [])
-        tid = tasks.create(conn, spec, title=text.splitlines()[0][:80], source="chat", scope_dir=b.scope or None,
-                           tags=tags, pin_local=b.pin_local, inputs=inputs, actor="human:ui")
-        cid = conn.execute("INSERT INTO chat (role, text, task_id, created_at) VALUES ('user', ?, ?, ?)",
-                           (text, tid, now())).lastrowid
+        tid = tasks.create(conn, spec, title=text.splitlines()[0][:80], source="chat",
+                           scope_dir=b.scope or (space["scope_dir"] if space else None), tags=tags,
+                           pin_local=b.pin_local, inputs=inputs, space_id=space["id"] if space else None,
+                           owner_id=u.id, actor=f"human:{u.name if u.id else 'ui'}")
+        cid = conn.execute("INSERT INTO chat (role, text, task_id, owner_id, created_at) VALUES ('user', ?, ?, ?, ?)",
+                           (text, tid, u.id, now())).lastrowid
         if app.state.daemon:
             app.state.daemon.poke()
         return {"id": cid, "task_id": tid}
@@ -549,14 +897,17 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         if not info or "memory" not in info:
             info = await detect_mod.detect(cfg.claude.api_key_env)
             save_profile(conn, detected=info)
-        else:
-            info["runtimes"] = await detect_mod.runtimes()
+        else:  # hardware is cheap to re-read and gives live GPU/RAM use; a cached profile can predate a GPU fix
+            hw, info["runtimes"] = await asyncio.gather(asyncio.to_thread(detect_mod.hardware, cfg.claude.api_key_env),
+                                                        detect_mod.runtimes())
+            info.update(hw)
             info["recommendations"] = detect_mod.recommend(info)
         probes = json.loads(r[1]) if r else {}
         return {"local": cfg.local.model_dump(), "running": bool(llamacpp.running_pid(cfg.local.port)) if cfg.local.managed
                 else any(rt["running"] for rt in info["runtimes"] if rt["base_url"] == cfg.local.base_url),
                 "probe": probes.get(cfg.local.model), "recommendations": info["recommendations"],
-                "runtimes": info["runtimes"], "llama": llama_status()}
+                "runtimes": info["runtimes"], "llama": llama_status(),
+                "hardware": {"memory": info["memory"], "gpus": info["gpus"]}}
 
     @app.post("/api/models/start")
     def models_start():
@@ -572,25 +923,38 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
 
 
     @app.get("/api/memory")
-    async def memory_search(q: str = "", limit: int = 30):
-        from ..memory.store import Memory
+    async def memory_search(request: Request, q: str = "", limit: int = 30, space: str = ""):
+        from ..memory.store import ANY, Memory
+        u = me(request)
+        sp = spaces_mod.get_space(conn, space, u) if space else None
+        if space and not sp:
+            raise HTTPException(404, "no such space")
         if q.strip():
             mem = app.state.daemon.memory if app.state.daemon else Memory(conn, None)
-            items = await mem.search(q, k=min(limit, 50))
+            items = await mem.search(q, k=min(limit, 50), space_id=sp["id"] if sp else ANY, owner=u)
         else:
-            items = [dict(r) for r in conn.execute("SELECT * FROM memories WHERE superseded_by IS NULL"
-                                                   " ORDER BY created_at DESC LIMIT ?", (min(limit, 100),))]
-        return [{k: m[k] for k in ("id", "kind", "content", "source_type", "source_ref", "untrusted", "private",
-                                   "strength", "created_at")} for m in items]
+            w, a = auth.visible(u)
+            where, args = (f" AND {w}", a) if not sp else (f" AND space_id = ? AND {w}", [sp["id"], *a])
+            items = [dict(r) for r in conn.execute("SELECT * FROM memories WHERE superseded_by IS NULL" + where +
+                                                   " ORDER BY created_at DESC LIMIT ?", (*args, min(limit, 100)))]
+        names = {s["id"]: s["name"] for s in spaces_mod.list_spaces(conn, u)}
+        return [{**{k: m[k] for k in ("id", "kind", "content", "source_type", "source_ref", "untrusted", "private",
+                                      "strength", "created_at")}, "space": names.get(m.get("space_id"))}
+                for m in items]
 
     @app.post("/api/memory")
-    async def memory_add(b: MemIn):
+    async def memory_add(b: MemIn, request: Request):
         from ..memory.store import Memory
+        u = me(request)
         if not b.content.strip():
             raise HTTPException(400, "nothing to remember")
+        sp = spaces_mod.get_space(conn, b.space, u) if b.space else None
+        if b.space and not sp:
+            raise HTTPException(400, "no such space")
         mem = app.state.daemon.memory if app.state.daemon else Memory(conn, None)
         mid = await mem.add("procedural" if b.procedural else "semantic", b.content.strip(), "user", "app",
-                            untrusted=False, private=b.private, actor="human:ui")
+                            untrusted=False, private=b.private, actor="human:ui", space_id=sp["id"] if sp else None,
+                            owner_id=u.id)
         return {"id": mid}
 
 
@@ -600,8 +964,11 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         return {"local": cfg.local.model_dump(), "claude": {**cfg.claude.model_dump(exclude={"prices"}),
                                                            "enabled": bool(cfg.claude.worker)},
                 "budget": cfg.budget.model_dump(), "harness": cfg.harness.model_dump(),
-                "autonomy": [a.model_dump() for a in cfg.autonomy], "proactive": cfg.proactive.enabled,
+                "autonomy": [a.model_dump() for a in cfg.autonomy], "proactive": cfg.proactive.enabled, "keep_awake": cfg.daemon.keep_awake, "desktop": cfg.desktop.enabled,
                 "claude_status": claude_auth.status(cfg), "harnesses": harness_mod.available(cfg),
+                "notify": {"channels": notify_mod.channels(cfg), "events": cfg.notify.events, **cfg.notify.model_dump()},
+                "connectors_cfg": cfg.connectors.model_dump(), "env": _env_status(cfg),
+                "connectors": connectors_mod.status(cfg),
                 "config_path": str(config_mod.config_path())}
 
     @app.post("/api/settings")
@@ -631,52 +998,346 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
                     cfg.claude.prices.setdefault(name, Price(**p))
             else:
                 cfg.claude.planner = cfg.claude.reviewer = cfg.claude.worker = ""
+        if b.claude_ask_first is not None:
+            cfg.claude.ask_first = b.claude_ask_first
         if b.proactive is not None:
             cfg.proactive.enabled = b.proactive
+        if b.keep_awake is not None:
+            cfg.daemon.keep_awake = b.keep_awake
+        if b.desktop is not None:
+            cfg.desktop.enabled = b.desktop
         config_mod.save(cfg)
         audit.log(conn, "human:ui", "settings_changed", b.model_dump(exclude_none=True))
         if app.state.daemon:
             app.state.daemon.reload()
         return settings_get()
 
+    @app.post("/api/settings/folders")
+    def folders_set(b: FolderIn):
+        """Share a folder (L0 read-only, L1 read-write via the sandbox), change its access, or stop sharing it."""
+        cfg = config_mod.load()
+        key = str(Path(b.path).expanduser().resolve())
+        rest = [r for r in cfg.autonomy if os.path.realpath(os.path.expanduser(r.path)) != key]
+        cfg.autonomy = rest if b.remove else [*rest, folder_rule(b.path, b.level)]
+        config_mod.save(cfg)
+        audit.log(conn, "human:ui", "folder_access", {"path": key, "level": None if b.remove else b.level})
+        if app.state.daemon:
+            app.state.daemon.reload()
+        return settings_get()
+
+    @app.get("/api/connectors")
+    def connectors_status():
+        return connectors_mod.status(config_mod.load())
+
+    @app.post("/api/connectors/google/login")
+    def connectors_google():
+        cfg = config_mod.load()
+        if not cfg.connectors.google_client_id:
+            raise HTTPException(400, "set connectors.google_client_id in the config file first")
+        audit.log(conn, "human:ui", "connector_login_started", {"account": "google"})
+        return _job("google-login", "google", lambda j: connectors_mod.google_login(cfg, j))
+
+    # ---------- sections of the config the app can edit (never secrets: those go to the vault) ----------
+
+    from .. import vault
+
+    ENV_FIELDS = {"notify": ("discord_token_env", "telegram_token_env", "ntfy_topic_env"),
+                  "connectors": ("github_token_env", "google_client_secret_env", "linear_api_key_env",
+                                 "notion_token_env", "composio_api_key_env")}
+
+    def _check_section(name: str, merged: dict) -> None:
+        for f in ENV_FIELDS.get(name, ()):
+            if merged.get(f) and not vault.NAME.match(merged[f]):
+                raise ValueError(f"{f}: env var names use capitals, digits and underscores")
+        if name == "notify":
+            for f in ("discord_user_id", "telegram_chat_id"):
+                v = str(merged.get(f) or "")
+                if v and not re.fullmatch(r"-?\d{1,20}", v):
+                    raise ValueError(f"{f} is a number (your Discord user id or Telegram chat id)")
+            if not str(merged.get("ntfy_server", "")).startswith("https://"):
+                raise ValueError("the ntfy server must start with https://")
+        if name == "connectors":
+            for r in merged.get("github_repos") or []:
+                if not re.fullmatch(r"[\w.-]+/[\w.-]+", r):
+                    raise ValueError(f"repositories look like owner/name, not {r!r}")
+            cid = merged.get("google_client_id") or ""
+            if cid and not cid.endswith(".apps.googleusercontent.com"):
+                raise ValueError("a Google client id ends with .apps.googleusercontent.com")
+            if merged.get("linear_team") and not re.fullmatch(r"[A-Z0-9]{1,10}", merged["linear_team"]):
+                raise ValueError("a Linear team key looks like KAO")
+        if name == "stocks":
+            _check_symbol(merged.get("benchmark", ""))
+            if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", str(merged.get("daily_after", ""))):
+                raise ValueError("the daily run time is HH:MM, New York time")
+
+    def _check_symbol(s):
+        from ..stocks.data import clean_symbol
+        clean_symbol(s)
+
+    def _section(name: str, patch: dict, request: Request) -> dict:
+        from pydantic import ValidationError
+        cfg = config_mod.load()
+        merged = {**getattr(cfg, name).model_dump(), **patch}
+        try:
+            _check_section(name, merged)
+            new = type(getattr(cfg, name)).model_validate(merged)
+        except (ValueError, ValidationError) as e:
+            msg = e.errors()[0]["msg"] if isinstance(e, ValidationError) else str(e)
+            raise HTTPException(400, msg)
+        setattr(cfg, name, new)
+        config_mod.save(cfg)
+        audit.log(conn, f"human:{me(request).name if me(request).id else 'ui'}", "settings_changed",
+                  {"section": name, "fields": sorted(patch)})
+        if app.state.daemon:
+            app.state.daemon.reload()
+        return new.model_dump()
+
+    def _env_status(cfg) -> dict:
+        names = {getattr(getattr(cfg, sec), f) for sec, fs in ENV_FIELDS.items() for f in fs} | {cfg.claude.api_key_env}
+        stored = set(vault.stored_names())
+        return {n: {"set": bool(os.environ.get(n)), "stored": n in stored} for n in sorted(x for x in names if x)}
+
+    @app.post("/api/settings/notify")
+    def settings_notify(patch: dict, request: Request):
+        return _section("notify", patch, request)
+
+    @app.post("/api/settings/connectors")
+    def settings_connectors(patch: dict, request: Request):
+        return _section("connectors", patch, request)
+
+    @app.post("/api/stocks/rules")
+    def stocks_rules(patch: dict, request: Request):
+        patch.pop("enabled", None)  # its own switch
+        return _section("stocks", patch, request)
+
+    @app.get("/api/settings/secrets")
+    def secrets_status():
+        return _env_status(config_mod.load())
+
+    @app.post("/api/settings/secrets")
+    def secrets_set(b: SecretIn, request: Request):
+        try:
+            if b.value:
+                vault.set_secret(b.name, b.value)
+            else:
+                vault.delete_secret(b.name)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        audit.log(conn, f"human:{me(request).name if me(request).id else 'ui'}", "secret_saved" if b.value
+                  else "secret_deleted", {"name": b.name})  # the name only, never the value
+        return _env_status(config_mod.load())
+
+    @app.post("/api/notify/test")
+    async def notify_test():
+        from types import SimpleNamespace
+        cfg = config_mod.load()
+        if not notify_mod.channels(cfg):
+            raise HTTPException(400, "no alert channel is set up (notify: in tandem.yaml, secrets in env vars)")
+        nt = notify_mod.Notifier(SimpleNamespace(cfg=cfg, conn=conn, poke=lambda: None))
+        try:
+            return await nt.send("Tandem test", "If you can read this, alerts work.", "notify")
+        finally:
+            await nt.http.aclose()
+
+    # ---------- spaces and agents ----------
+
+    def _space(sid, request):
+        s = spaces_mod.get_space(conn, sid, me(request))
+        if not s:
+            raise HTTPException(404, "no such space")
+        return s
+
+    def _agent(aid, request):
+        a = spaces_mod.get_agent(conn, aid, me(request))
+        if not a:
+            raise HTTPException(404, "no such agent")
+        return a
+
+    @app.get("/api/spaces")
+    def spaces_list(request: Request):
+        out = spaces_mod.list_spaces(conn, me(request))
+        for s in out:
+            s["recent"] = [dict(r) for r in conn.execute(
+                "SELECT id, title, status, agent_id, updated_at FROM tasks WHERE space_id=? AND parent_id IS NULL"
+                " ORDER BY updated_at DESC LIMIT 8", (s["id"],))]
+        return {"spaces": out, "templates": spaces_mod.TEMPLATES, "events": list(spaces_mod.ALERT_EVENTS),
+                "accounts": list(spaces_mod.ACCOUNTS)}
+
+    @app.post("/api/spaces")
+    def spaces_create(b: SpaceIn, request: Request):
+        u = me(request)
+        _check_scope(u, b.scope)
+        if b.accounts and not u.admin:
+            raise HTTPException(403, "connected accounts belong to the admin")
+        try:
+            return {"id": spaces_mod.create_space(conn, b.name, "human:ui", description=b.description,
+                                                  scope_dir=b.scope or None, alert_events=b.alert_events,
+                                                  accounts=b.accounts, user=u)}
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/spaces/{sid}")
+    def spaces_update(sid: str, b: SpaceUpdate, request: Request):
+        u = me(request)
+        s = _space(sid, request)
+        if b.accounts and not u.admin:
+            raise HTTPException(403, "connected accounts belong to the admin")
+        try:
+            spaces_mod.update_space(conn, s["id"], "human:ui", u, **b.model_dump())
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        return _space(s["id"], request)
+
+    @app.post("/api/spaces/{sid}/archive")
+    def spaces_archive(sid: str, request: Request):
+        spaces_mod.archive_space(conn, _space(sid, request)["id"], "human:ui", me(request))
+        return {"archived": True}
+
+    @app.post("/api/spaces/{sid}/agents")
+    def agents_create(sid: str, b: AgentIn, request: Request):
+        s = _space(sid, request)
+        try:
+            return {"id": spaces_mod.create_agent(conn, s["id"], "human:ui", user=me(request), **b.model_dump())}
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/agents/{aid}")
+    def agents_update(aid: str, b: AgentUpdate, request: Request):
+        a = _agent(aid, request)
+        try:
+            spaces_mod.update_agent(conn, a["id"], "human:ui", me(request), **b.model_dump())
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        return _agent(a["id"], request)
+
+    @app.post("/api/agents/{aid}/run")
+    def agents_run(aid: str, request: Request):
+        tid = spaces_mod.run_agent(conn, _agent(aid, request)["id"], "human:ui", me(request))
+        if app.state.daemon:
+            app.state.daemon.poke()
+        return {"task": tid}
+
+    @app.post("/api/agents/{aid}/delete")
+    def agents_delete(aid: str, request: Request):
+        spaces_mod.delete_agent(conn, _agent(aid, request)["id"], "human:ui", me(request))
+        return {"deleted": True}
+
+    # ---------- stocks (paper trading only) ----------
+
+    from ..stocks import desk as desk_mod, paper as paper_mod
+
+    def _cfg():
+        return app.state.daemon.cfg if app.state.daemon else config_mod.load()
+
+    @app.get("/api/stocks")
+    def stocks_state():
+        return desk_mod.snapshot(conn, _cfg())
+
+    @app.post("/api/stocks/watchlist")
+    def stocks_watch(b: SymbolIn):
+        try:
+            if b.remove:
+                desk_mod.remove_symbol(conn, b.symbol, "human:ui")
+            else:
+                desk_mod.add_symbol(conn, b.symbol, "human:ui")
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        return {"watchlist": desk_mod.watchlist(conn)}
+
+    @app.post("/api/stocks/alerts")
+    def stocks_alert(b: AlertIn):
+        try:
+            return {"id": desk_mod.add_alert(conn, b.symbol, b.op, b.price, "human:ui")}
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/stocks/alerts/{aid}/delete")
+    def stocks_alert_delete(aid: str):
+        n = conn.execute("UPDATE stock_alerts SET status='deleted' WHERE id=? AND status != 'deleted'", (aid,)).rowcount
+        if not n:
+            raise HTTPException(404, "no such alert")
+        audit.log(conn, "human:ui", "stock_alert_deleted", {"id": aid})
+        return {"deleted": True}
+
+    @app.post("/api/stocks/run")
+    async def stocks_run():
+        async with httpx.AsyncClient(timeout=20, follow_redirects=True) as http:
+            sm = await desk_mod.daily(conn, _cfg(), http, actor="human:ui")
+        return {k: v for k, v in sm.items() if k != "rows"}
+
+    @app.post("/api/stocks/enable")
+    def stocks_enable(b: EnableIn):
+        cfg = config_mod.load()
+        cfg.stocks.enabled = b.enabled
+        config_mod.save(cfg)
+        audit.log(conn, "human:ui", "settings_changed", {"stocks_enabled": b.enabled})
+        if app.state.daemon:
+            app.state.daemon.reload()
+        return {"enabled": b.enabled}
+
+    @app.post("/api/stocks/reset")
+    def stocks_reset():
+        paper_mod.reset(conn, _cfg(), "human:ui")
+        conn.execute("DELETE FROM kv WHERE key=?", (desk_mod.LAST_DAY,))
+        return {"reset": True}
+
     @app.get("/api/status")
-    def status():
+    def status(request: Request):
+        u = me(request)
         cfg = app.state.daemon.cfg if app.state.daemon else config_mod.load()
-        counts = dict(conn.execute("SELECT status, COUNT(*) FROM tasks WHERE parent_id IS NULL GROUP BY status").fetchall())
+        w, a = auth.visible(u)
+        counts = dict(conn.execute(f"SELECT status, COUNT(*) FROM tasks WHERE parent_id IS NULL AND {w}"
+                                   " GROUP BY status", a).fetchall())
         return {"daemon": bool(app.state.daemon), "killed": killswitch.engaged(),
                 "running": len(app.state.daemon.running) if app.state.daemon else 0,
                 "local_model": cfg.local.model, "claude_model": cfg.claude.worker or None,
                 "provider": cfg.local.provider, "managed": cfg.local.managed, "harness": cfg.harness.local,
                 "claude_auth": cfg.claude.auth,
-                "spent_today": round(cost.spent_today(conn), 4), "daily_cap": cfg.budget.daily_usd,
-                "counts": counts, "approvals": len(approvals_mod.pending(conn)),
-                "proposals": len(proposals_mod.pending(conn)), "proactive": cfg.proactive.enabled}
+                "spent_today": round(cost.spent_today(conn), 4) if u.admin else None, "daily_cap": cfg.budget.daily_usd,
+                "counts": counts, "approvals": len(approvals_mod.pending(conn, u)),
+                "proposals": len(proposals_mod.pending(conn)) if u.admin else 0, "proactive": cfg.proactive.enabled,
+                "user": {"name": u.name, "admin": u.admin, "public": pub.enabled,
+                         "own_model": bool(u.id and accounts_mod.get(conn, u.id))}}
 
     @app.get("/api/board")
-    def board():
-        return board_fn(conn)
+    def board(request: Request):
+        return board_fn(conn, me(request))
+
+    def _task(request: Request, task_id: str) -> dict:
+        t = tasks.get(conn, task_id)
+        if not t or not auth.can_see(me(request), t["owner_id"]):
+            raise HTTPException(404, "no such task")
+        return t
 
     @app.get("/api/tasks/{task_id}")
-    def task_detail(task_id: str):
-        t = tasks.get(conn, task_id)
-        if not t:
-            raise HTTPException(404, "no such task")
+    def task_detail(task_id: str, request: Request):
+        t = _task(request, task_id)
         runs = [dict(r) for r in conn.execute(
             "SELECT id, attempt, provider, model, role, route_reason, status, fail_signal, fail_detail, tainted, steps,"
             " cost_usd, diff, sandbox_ref IS NOT NULL AS has_sandbox, started_at, ended_at FROM runs WHERE task_id=?"
             " ORDER BY started_at", (task_id,))]
         kids = [dict(r) for r in conn.execute("SELECT id, title, status FROM tasks WHERE parent_id=? ORDER BY created_at",
                                               (task_id,))]
-        return {"task": t, "runs": runs, "children": kids}
+        cfg = app.state.daemon.cfg if app.state.daemon else config_mod.load()
+        held = [t] + [tasks.get(conn, k["id"]) for k in kids if k["status"] == "held_for_claude"]
+        asks = (_can_escalate(me(request)) and cfg.claude.ask_first and not t["pin_local"] and t["status"] == "held_for_claude"
+                and any("claude_ok" not in x["tags"] for x in held))
+        return {"task": t, "runs": runs, "children": kids, "can_allow_claude": asks}
 
     @app.post("/api/tasks")
-    def new_task(b: TaskIn):
+    def new_task(b: TaskIn, request: Request):
+        u = me(request)
         if not b.spec.strip():
             raise HTTPException(400, "describe the task")
-        if b.scope and not Path(b.scope).expanduser().is_dir():
-            raise HTTPException(400, f"not a folder: {b.scope}")
-        tid = tasks.create(conn, b.spec, scope_dir=b.scope or None, tags=b.tags + (["team"] if b.team else []),
-                           verify=b.verify or None, pin_local=b.pin_local, source="ui", actor="human:ui")
+        _check_scope(u, b.scope)
+        if b.verify and not u.admin:
+            raise HTTPException(403, "only an admin can set a verify command (it runs on this machine)")
+        tags = b.tags + (["team"] if b.team else [])
+        if not _can_escalate(u):
+            tags = [t for t in tags if t != "claude_ok"]  # no account of theirs to spend
+        tid = tasks.create(conn, b.spec, scope_dir=b.scope or None, tags=tags, owner_id=u.id,
+                           verify=b.verify or None, pin_local=b.pin_local, source="ui",
+                           actor=f"human:{u.name if u.id else 'ui'}")
         if app.state.daemon:
             app.state.daemon.poke()
         return {"id": tid}
@@ -689,7 +1350,8 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         return r
 
     @app.post("/api/tasks/{task_id}/apply")
-    def apply_diff(task_id: str):
+    def apply_diff(task_id: str, request: Request):
+        _task(request, task_id)
         r = _sandboxed_run(task_id)
         try:
             sandbox_mod.apply(sandbox_mod.Sandbox.from_ref(r["sandbox_ref"]), r["diff"] or "")
@@ -699,20 +1361,44 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         return {"applied": True}
 
     @app.post("/api/tasks/{task_id}/discard")
-    def discard(task_id: str):
+    def discard(task_id: str, request: Request):
+        _task(request, task_id)
         r = _sandboxed_run(task_id)
         sandbox_mod.Sandbox.from_ref(r["sandbox_ref"]).remove()
         audit.log(conn, "human:ui", "sandbox_discarded", {}, task_id=task_id)
         return {"discarded": True}
 
+    def _can_escalate(u: auth.User) -> bool:
+        """Admins decide on the machine's Claude; anyone else only on their own model account."""
+        return u.admin or accounts_mod.get(conn, u.id) is not None
+
+    @app.post("/api/tasks/{task_id}/allow-claude")
+    def allow_claude(task_id: str, request: Request):
+        u = me(request)
+        _task(request, task_id)
+        if not _can_escalate(u):
+            raise HTTPException(403, "add your own model account under Account first")
+        try:
+            requeued = tasks.allow_claude(conn, task_id, f"human:{u.name if u.id else 'ui'}")
+        except ValueError as e:
+            raise HTTPException(409, str(e))
+        if app.state.daemon:
+            app.state.daemon.poke()
+        return {"allowed": True, "requeued": requeued}
+
     @app.get("/api/approvals")
-    def list_approvals():
-        return approvals_mod.pending(conn)
+    def list_approvals(request: Request):
+        return approvals_mod.pending(conn, me(request))
 
     @app.post("/api/approvals/{aid}")
-    def decide(aid: str, b: DecideIn):
+    def decide(aid: str, b: DecideIn, request: Request):
+        u = me(request)
+        r = conn.execute("SELECT t.owner_id FROM approvals a JOIN runs r ON a.run_id=r.id JOIN tasks t ON r.task_id=t.id"
+                         " WHERE a.id=?", (aid,)).fetchone()
+        if not r or not auth.can_see(u, r["owner_id"]):
+            raise HTTPException(404, "no such approval")
         try:
-            return {"status": approvals_mod.decide(conn, aid, b.approve, "human:ui", b.note)}
+            return {"status": approvals_mod.decide(conn, aid, b.approve, f"human:{u.name if u.id else 'ui'}", b.note)}
         except ValueError as e:
             raise HTTPException(409, str(e))
 
@@ -734,7 +1420,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
             raise HTTPException(409, str(e))
 
     @app.post("/api/kill")
-    def kill():
+    def kill(request: Request):  # anyone signed in may stop everything; only an admin can resume
         if app.state.daemon:
             took = app.state.daemon.kill("dashboard", actor="human:ui")
         else:

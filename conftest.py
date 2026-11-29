@@ -7,7 +7,8 @@ from tandem import db
 def tandem_home(tmp_path, monkeypatch):
     monkeypatch.setenv("TANDEM_HOME", str(tmp_path / "home"))
     monkeypatch.delenv("TANDEM_CONFIG", raising=False)
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    for k in ("ANTHROPIC_API_KEY", "GITHUB_TOKEN", "LINEAR_API_KEY", "NOTION_TOKEN", "COMPOSIO_API_KEY"):
+        monkeypatch.delenv(k, raising=False)  # tests never see this machine's real accounts
     for k, v in {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
                  "GIT_COMMITTER_EMAIL": "t@t"}.items():
         monkeypatch.setenv(k, v)

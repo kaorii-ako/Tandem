@@ -71,6 +71,7 @@ def test_permissions_matrix(tmp_path):
     assert permissions.decide(cfg, t(tmp_path / "a" / "b"), reg.tools["email_send"]).verdict == "approve"
     assert permissions.decide(cfg, t(tmp_path / "a" / "b", max_level="L1"), reg.tools["email_send"]).verdict == "deny"
     assert permissions.decide(cfg, t(tmp_path / "zzz"), reg.tools["fs_write"]).verdict == "deny"  # ungranted folder
+    assert permissions.decide(cfg, t(tmp_path / "zzz"), reg.tools["fs_read"]).verdict == "deny"  # not even reads
     assert permissions.decide(cfg, t(tmp_path / "a", pin_local=1), reg.tools["web_fetch"]).verdict == "deny"
 
 

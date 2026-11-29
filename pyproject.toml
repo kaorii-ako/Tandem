@@ -16,6 +16,7 @@ dependencies = [
   "sqlite-vec>=0.1.6",
   "mcp>=1.0",
   "jsonschema>=4",
+  "cryptography>=42",
 ]
 
 [project.optional-dependencies]

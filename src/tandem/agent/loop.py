@@ -103,7 +103,9 @@ async def attempt(ctx: Ctx, task: dict, route, prior: Outcome | None, sb) -> Out
     audit.log(ctx.conn, "router", "route", {"rung": route.rung, "provider": route.provider, "model": route.model,
                                             "reason": route.reason}, task_id=task["id"], run_id=rid)
     level = permissions.level_for(ctx.cfg, task)
-    procedures = ctx.memory.procedures(include_private=route.provider != "claude") if ctx.memory else []
+    from ..auth import owner_of
+    procedures = ctx.memory.procedures(include_private=route.provider != "claude", space_id=task.get("space_id"),
+                                       owner=owner_of(task)) if ctx.memory else []
     messages = prompts.build(task, level, route.rung, prior, procedures)
     for m in messages:
         record(ctx, rid, m, trusted=True)
@@ -124,7 +126,10 @@ async def attempt(ctx: Ctx, task: dict, route, prior: Outcome | None, sb) -> Out
         return out
 
     try:
-        if route.provider == "local" and ctx.cfg.harness.local != "builtin" and level == "L1":
+        # external harnesses run with this machine owner's rights (on the host they need an approval the task's
+        # owner gives): only for the owner's own tasks
+        if (route.provider == "local" and ctx.cfg.harness.local != "builtin" and level == "L1"
+                and task.get("owner_admin", True)):
             done = await _harness(ctx, task, route, rid, messages, out, fail, sb)
             if done is not None:
                 return done
@@ -237,8 +242,10 @@ async def run_task(ctx: Ctx, task_id: str) -> str:
             if router.pin_reason(ctx.cfg, task) and not task["pin_local"]:
                 tasks.pin(ctx.conn, task_id, router.pin_reason(ctx.cfg, task))
                 task = tasks.get(ctx.conn, task_id)
-            route = router.decide(ctx.cfg, task, rung, claude_unavailable=ctx.gw.claude_unavailable(),
+            route = router.decide(ctx.cfg, task, rung, claude_unavailable=ctx.gw.claude_unavailable(task=task),
                                   local_capable=_local_capable(ctx), prior_signal=prior.signal if prior else None)
+            if route.provider == "claude":  # another person's task runs on their own account's model
+                route.model = ctx.gw.remote_model(task, route.model)
             if route.action != "run":
                 audit.log(ctx.conn, "router", "route", {"action": route.action, "rung": route.rung,
                                                         "reason": route.reason}, task_id=task_id)
@@ -268,7 +275,7 @@ async def run_task(ctx: Ctx, task_id: str) -> str:
                 return "held_for_claude"
             if outcome.ok and route.provider == "local" and router.needs_review(ctx.cfg, task):
                 pinned = router.pin_reason(ctx.cfg, task)
-                why_not = pinned or ctx.gw.claude_unavailable(ctx.cfg.claude.reviewer)
+                why_not = pinned or ctx.gw.claude_unavailable(ctx.cfg.claude.reviewer, task=task)
                 if pinned:
                     audit.log(ctx.conn, "router", "review_skipped", {"reason": pinned}, task_id=task_id)
                 elif why_not:
@@ -316,7 +323,7 @@ async def _remember(ctx: Ctx, task: dict, outcome: Outcome) -> None:
     t = tasks.get(ctx.conn, task["id"])
     text = f"Task: {t['title']}\nHandled by: {r['provider']}\nOutcome: {outcome.final[:800]}"
     await ctx.memory.add("episodic", text, "run", outcome.run_id, untrusted=bool(r["tainted"]) or bool(t["inputs"]),
-                         private=bool(t["pin_local"]))
+                         private=bool(t["pin_local"]), space_id=t.get("space_id"), owner_id=t.get("owner_id"))
 
 
 def sandbox_for(ctx: Ctx, task: dict):

@@ -38,6 +38,8 @@ PLAN_ONLY_TAGS = {"planning", "multi_file_change", "team"}
 
 async def _one_shot(ctx, task, role: str, provider: str, model: str, reason: str, messages: list[dict],
                     schema: dict, rung: int = 1) -> tuple[dict | None, str]:
+    if provider == "claude":
+        model = ctx.gw.remote_model(task, model)
     route = router.Route("run", rung, provider, model, reason)
     rid = loop.start_run(ctx, task, route, role=role)
     audit.log(ctx.conn, "router", "route", {"role": role, "provider": provider, "model": model, "reason": reason},
@@ -80,7 +82,7 @@ async def plan(ctx, task: dict) -> tuple[list[dict] | None, str]:
     for i, item in enumerate(task.get("inputs") or []):
         msgs[1]["content"] += "\n\n" + data_block(f"input:{i}", item if isinstance(item, str) else json.dumps(item))
     pinned = router.pin_reason(ctx.cfg, task)
-    unavailable = ctx.gw.claude_unavailable(ctx.cfg.claude.planner)
+    unavailable = ctx.gw.claude_unavailable(ctx.cfg.claude.planner, task=task)
     attempts = []
     if not pinned and not unavailable:
         attempts.append(("claude", ctx.cfg.claude.planner, "Claude plans once, local executes steps"))
@@ -111,13 +113,17 @@ async def run_team(ctx, task_id: str) -> str:
         sb = sandbox_mod.create(task_id, root["scope_dir"])
         ctx.conn.execute("UPDATE runs SET sandbox_ref=? WHERE id=?", (sb.ref(), rid))
         tags = [t for t in root["tags"] if t not in PLAN_ONLY_TAGS]
+        trusted_verify = root.get("owner_admin", True)  # a plan's verify runs on the host: owners only
         for i, st in enumerate(steps):
             last = i == len(steps) - 1
             children.append(tasks.get(ctx.conn, tasks.create(
                 ctx.conn, f"{st['spec']}\n\n(Step {i + 1} of {len(steps)} of: {root['title']})",
                 title=st["title"], source="team", scope_dir=root["scope_dir"], tags=tags,
-                verify=st.get("verify") or (root["verify"] if last else None), pin_local=bool(root["pin_local"]),
-                max_level=root["max_level"], parent_id=task_id, actor="planner")))
+                verify=(st.get("verify") if trusted_verify else None) or (root["verify"] if last else None),
+                pin_local=bool(root["pin_local"]),
+                max_level=root["max_level"], parent_id=task_id, space_id=root.get("space_id"),
+                agent_id=root.get("agent_id"), tools=root.get("tools"), owner_id=root.get("owner_id"),
+                actor="planner")))
     for child in children:
         if child["status"] == "done":
             continue
@@ -136,11 +142,13 @@ async def run_team(ctx, task_id: str) -> str:
     return "done"
 
 
-def board(conn) -> dict[str, list[dict]]:
+def board(conn, user=None) -> dict[str, list[dict]]:
+    from .auth import visible
     cols = {"queued": [], "running": [], "waiting_approval": [], "held_for_claude": [], "done": [], "failed": [],
             "cancelled": []}
-    for r in conn.execute("SELECT id, title, status, source, parent_id, tags, updated_at FROM tasks"
-                          " ORDER BY updated_at DESC LIMIT 300"):
+    where, args = ("1=1", []) if user is None else visible(user)
+    for r in conn.execute(f"SELECT id, title, status, source, parent_id, tags, updated_at FROM tasks WHERE {where}"
+                          " ORDER BY updated_at DESC LIMIT 300", args):
         cols[r["status"]].append(dict(r))
     for k in ("done", "failed", "cancelled"):
         cols[k] = cols[k][:30]

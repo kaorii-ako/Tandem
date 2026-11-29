@@ -41,7 +41,7 @@ async def consolidate(conn, cfg, gw, now: datetime | None = None) -> dict:
         "SELECT * FROM memories WHERE superseded_by IS NULL ORDER BY created_at")]
     seen: dict[tuple, dict] = {}
     for m in active:
-        key = (m["kind"], _norm(m["content"]))
+        key = (m["owner_id"], m["space_id"], m["kind"], _norm(m["content"]))  # never across owners or spaces
         if key in seen:
             _supersede(conn, seen[key]["id"], m)
             stats["merged"] += 1
@@ -49,9 +49,21 @@ async def consolidate(conn, cfg, gw, now: datetime | None = None) -> dict:
             seen[key] = m
 
     cutoff = (now - timedelta(days=cfg.memory.summarize_after_days)).isoformat(timespec="milliseconds")
-    old = [dict(r) for r in conn.execute(
-        "SELECT * FROM memories WHERE kind='episodic' AND superseded_by IS NULL AND created_at < ?"
-        " ORDER BY created_at LIMIT 40", (cutoff,))]
+    groups = conn.execute(
+        "SELECT DISTINCT owner_id, space_id FROM memories WHERE kind='episodic' AND superseded_by IS NULL"
+        " AND created_at < ?", (cutoff,)).fetchall()
+    for owner, space in groups:  # summaries stay with the owner and space their episodes came from
+        if stats["skipped"]:
+            break
+        old = [dict(r) for r in conn.execute(
+            "SELECT * FROM memories WHERE kind='episodic' AND superseded_by IS NULL AND created_at < ?"
+            " AND space_id IS ? AND owner_id IS ? ORDER BY created_at LIMIT 40", (cutoff, space, owner))]
+        await _summarize(conn, cfg, gw, now, old, space, stats, owner)
+    audit.log(conn, "daemon", "memory_consolidated", stats)
+    return stats
+
+
+async def _summarize(conn, cfg, gw, now, old, space, stats, owner=None) -> None:
     if len(old) >= 2 and cfg.local.model:
         msgs = [{"role": "system", "content": SUMMARY_PROMPT},
                 {"role": "user", "content": "\n\n".join(data_block(f"memory:{m['id'][-8:]}", m["content"]) for m in old)}]
@@ -65,9 +77,7 @@ async def consolidate(conn, cfg, gw, now: datetime | None = None) -> dict:
             mem = Memory(conn, gw)
             sid = await mem.add("semantic", summary, "consolidation", f"consolidation:{now.date()}",
                                 untrusted=any(m["untrusted"] for m in old), private=any(m["private"] for m in old),
-                                derived_from=[m["id"] for m in old])
+                                derived_from=[m["id"] for m in old], space_id=space, owner_id=owner)
             for m in old:
                 conn.execute("UPDATE memories SET superseded_by=? WHERE id=?", (sid, m["id"]))
-            stats["summarized"] = len(old)
-    audit.log(conn, "daemon", "memory_consolidated", stats)
-    return stats
+            stats["summarized"] += len(old)

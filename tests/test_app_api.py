@@ -67,3 +67,27 @@ def test_every_json_endpoint_parses_its_body(client):
     assert client.post("/api/llama/start", json={"name": "not-a-model"}).status_code == 404
     assert client.post("/api/claude/login", json={"kind": "nope"}).status_code == 400
     assert client.post("/api/models/use", json={"name": "not-a-model"}).status_code == 404
+
+
+def test_app_starts_on_a_fresh_install(tmp_path, monkeypatch):
+    """`tandem app` on a machine with no ~/.tandem yet must create it, not crash opening the log."""
+    from tandem.system import desktop
+    fresh = tmp_path / "new-user" / ".tandem"
+    monkeypatch.setenv("TANDEM_HOME", str(fresh))
+    started = []
+    monkeypatch.setattr(desktop.subprocess, "Popen", lambda argv, **kw: started.append(argv))
+    monkeypatch.setattr(desktop, "up", lambda port: bool(started))
+    monkeypatch.setattr(desktop.time, "sleep", lambda s: None)
+    assert desktop.ensure_daemon(7799) is True
+    assert fresh.is_dir() and oct(fresh.stat().st_mode & 0o777) == "0o700"
+    assert (fresh / "tandem.log").exists() and started[0][-3:] == ["up", "--port", "7799"]
+
+
+def test_launcher_uses_this_installs_tandem(monkeypatch, tmp_path):
+    import sys
+    from tandem.system import desktop, service
+    fake = tmp_path / "venv" / "bin"
+    fake.mkdir(parents=True)
+    (fake / "tandem").write_text("#!/bin/sh\n")
+    monkeypatch.setattr(sys, "executable", str(fake / "python"))
+    assert service._exe() == str(fake / "tandem") == desktop.tandem_cmd()

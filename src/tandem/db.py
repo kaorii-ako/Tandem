@@ -12,7 +12,7 @@ from pathlib import Path
 from .config import home
 
 SCHEMA = (Path(__file__).parent / "schema.sql").read_text()
-VERSION = 2
+VERSION = 8
 
 # Additive migrations, applied in order to databases created at an older version.
 MIGRATIONS = {
@@ -24,6 +24,74 @@ MIGRATIONS = {
              task_id    TEXT REFERENCES tasks(id),
              created_at TEXT NOT NULL)""",
         "CREATE INDEX chat_task ON chat(task_id)",
+    ],
+    3: [  # small durable state: notifier cursors, watchdog marks
+        "CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL)",
+    ],
+    4: [  # stocks: delayed daily bars, watchlist, price alerts, and a paper-trading account (no real money)
+        """CREATE TABLE stock_bars (
+             symbol TEXT NOT NULL, day TEXT NOT NULL, open REAL NOT NULL, high REAL NOT NULL, low REAL NOT NULL,
+             close REAL NOT NULL, volume REAL NOT NULL, PRIMARY KEY (symbol, day))""",
+        """CREATE TABLE stock_watchlist (
+             symbol TEXT PRIMARY KEY, note TEXT NOT NULL DEFAULT '', added_at TEXT NOT NULL)""",
+        """CREATE TABLE stock_alerts (
+             id TEXT PRIMARY KEY, symbol TEXT NOT NULL, op TEXT NOT NULL CHECK (op IN ('above','below')),
+             price REAL NOT NULL, status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','fired','deleted')),
+             created_at TEXT NOT NULL, fired_at TEXT, fired_price REAL)""",
+        """CREATE TABLE paper_account (
+             id INTEGER PRIMARY KEY CHECK (id = 1), cash REAL NOT NULL, start_equity REAL NOT NULL,
+             created_at TEXT NOT NULL)""",
+        """CREATE TABLE paper_positions (
+             symbol TEXT PRIMARY KEY, qty INTEGER NOT NULL CHECK (qty > 0), entry REAL NOT NULL, stop REAL NOT NULL,
+             initial_stop REAL NOT NULL, setup TEXT NOT NULL, partial_taken INTEGER NOT NULL DEFAULT 0,
+             opened_at TEXT NOT NULL, opened_day TEXT NOT NULL)""",
+        """CREATE TABLE paper_trades (
+             id TEXT PRIMARY KEY, symbol TEXT NOT NULL, side TEXT NOT NULL CHECK (side IN ('buy','sell')),
+             qty INTEGER NOT NULL, price REAL NOT NULL, reason TEXT NOT NULL, day TEXT NOT NULL,
+             r_multiple REAL, pnl REAL, created_at TEXT NOT NULL)""",
+    ],
+    5: [  # spaces (School, Dev, Life, Stocks...) with their own agents, memory, accounts and alert rules
+        """CREATE TABLE spaces (
+             id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', scope_dir TEXT,
+             alert_events TEXT NOT NULL DEFAULT '[]', accounts TEXT NOT NULL DEFAULT '[]',
+             archived INTEGER NOT NULL DEFAULT 0, owner_id TEXT, created_at TEXT NOT NULL,
+             UNIQUE (owner_id, name))""",
+        """CREATE TABLE agents (
+             id TEXT PRIMARY KEY, space_id TEXT NOT NULL REFERENCES spaces(id), name TEXT NOT NULL,
+             instructions TEXT NOT NULL, tools TEXT NOT NULL DEFAULT '[]', schedule TEXT NOT NULL DEFAULT '',
+             template TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1,
+             pin_local INTEGER NOT NULL DEFAULT 0, notify INTEGER NOT NULL DEFAULT 1, last_run_at TEXT,
+             created_at TEXT NOT NULL, UNIQUE (space_id, name))""",
+        "ALTER TABLE tasks ADD COLUMN space_id TEXT",
+        "ALTER TABLE tasks ADD COLUMN agent_id TEXT",
+        "ALTER TABLE tasks ADD COLUMN tools TEXT",  # JSON allowlist of tool names; NULL = no extra limit
+        "CREATE INDEX tasks_space ON tasks(space_id, created_at)",
+        "ALTER TABLE memories ADD COLUMN space_id TEXT",  # NULL = shared by every space
+    ],
+    6: [  # accounts for public mode; owner_id NULL = the local user / system (single-user installs)
+        """CREATE TABLE users (
+             id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE, pw_hash TEXT NOT NULL,
+             is_admin INTEGER NOT NULL DEFAULT 0, disabled INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)""",
+        """CREATE TABLE sessions (
+             token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), csrf TEXT NOT NULL,
+             created_at TEXT NOT NULL, expires_at TEXT NOT NULL)""",
+        "ALTER TABLE tasks ADD COLUMN owner_id TEXT",
+        "CREATE INDEX tasks_owner ON tasks(owner_id, created_at)",
+        "ALTER TABLE chat ADD COLUMN owner_id TEXT",
+        "ALTER TABLE memories ADD COLUMN owner_id TEXT",
+    ],
+    7: [  # public mode: each person's own model account (encrypted key) and optional two-factor sign-in
+        """CREATE TABLE user_models (
+             user_id TEXT PRIMARY KEY REFERENCES users(id),
+             provider TEXT NOT NULL CHECK (provider IN ('anthropic','openai')),
+             model TEXT NOT NULL, base_url TEXT NOT NULL DEFAULT '', key_enc TEXT NOT NULL,
+             in_per_mtok REAL NOT NULL, out_per_mtok REAL NOT NULL, daily_usd REAL NOT NULL,
+             key_hint TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL)""",
+        "ALTER TABLE users ADD COLUMN totp_enc TEXT",
+        "ALTER TABLE users ADD COLUMN totp_on INTEGER NOT NULL DEFAULT 0",
+    ],
+    8: [  # paper shorts (very extended stocks that lose the 10 EMA), off unless stocks.allow_shorts
+        "ALTER TABLE paper_positions ADD COLUMN side TEXT NOT NULL DEFAULT 'long' CHECK (side IN ('long','short'))",
     ],
 }
 
@@ -113,6 +181,16 @@ def row(conn, sql: str, *args) -> sqlite3.Row | None:
 
 def rows(conn, sql: str, *args) -> list[sqlite3.Row]:
     return conn.execute(sql, args).fetchall()
+
+
+def kv_get(conn, key: str, default: str | None = None) -> str | None:
+    r = conn.execute("SELECT value FROM kv WHERE key=?", (key,)).fetchone()
+    return r[0] if r else default
+
+
+def kv_set(conn, key: str, value: str) -> None:
+    conn.execute("INSERT INTO kv (key, value, updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET"
+                 " value=excluded.value, updated_at=excluded.updated_at", (key, value, now()))
 
 
 def dumps(obj) -> str:

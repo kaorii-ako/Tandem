@@ -31,6 +31,7 @@ claude:                                  # optional; leave models empty to stay 
   worker: claude-opus-5-5
   effort: medium                         # low | medium | high | xhigh | max
   max_tokens: 8000
+  ask_first: true                        # Claude runs only on tasks you allow (tandem allow-claude <id>, the app, /claude in Telegram)
   prices:                                # USD per million tokens; caps can't be enforced without these
     claude-opus-5-5: {in_per_mtok: 4.0, out_per_mtok: 20.0}
     claude-sonnet-5-5: {in_per_mtok: 2.0, out_per_mtok: 10.0}
@@ -106,6 +107,59 @@ harness:
   local: builtin                         # builtin | pi | opencode (drives the local model on rungs 1-2)
   isolation: podman                      # pi in a container that sees only the sandbox (tandem harness setup pi)
   shell: false                           # a shell tool always makes the harness need approval
+
+notify:                                  # alerts by DM; secrets come from env vars, never this file
+  discord_token_env: TANDEM_DISCORD_BOT_TOKEN
+  discord_user_id: "123456789012345678"  # your Discord user id (Developer Mode > Copy User ID)
+  telegram_token_env: TANDEM_TELEGRAM_BOT_TOKEN
+  telegram_chat_id: "123456789"          # your chat with the bot; only replies from here count
+  ntfy_server: https://ntfy.sh
+  ntfy_topic_env: TANDEM_NTFY_TOPIC      # pick a long random topic: anyone who knows it can read it
+  events: [failed, held, claude, approval, watchdog, notify]
+  dedupe_minutes: 30
+
+watchdog:                                # DMs you when something breaks quietly
+  interval_s: 300
+  min_free_disk_gb: 5
+  min_free_mem_pct: 5
+  stuck_minutes: 45
+  restart_model: true                    # restart Tandem-managed llama.cpp if it stops answering
+  systemd_units: true                    # report failed systemctl --user units
+
+stocks:                                  # paper trading only: no brokerage, no real money, delayed free prices
+  enabled: false                         # watchlist: tandem stocks add NVDA (or the Stocks view)
+  benchmark: SPY                         # above its 21 EMA and 50 SMA = full size; one = half; neither = no new trades
+  starting_cash: 100000
+  risk_pct: 0.75                         # % of equity risked per trade at full size (max 2)
+  stop_pct: 3.0                          # widest stop; the day's low is used when tighter
+  partial_r: 3.0                         # sell a third at 3R, trail the rest on a close below the 10 EMA
+  max_positions: 6
+  max_position_pct: 25
+  extended_pct: 30                       # this far above the 50-day SMA = very extended (short-side watch)
+  allow_shorts: false                    # paper-short very extended stocks that close under the 10 EMA (half size)
+  min_adr_pct: 3.0
+  daily_after: "16:20"                   # New York time
+  alerts_every_min: 15
+  news: true
+
+connectors:                              # accounts agents can use; reads run on their own, sends/changes need your yes
+  github_token_env: GITHUB_TOKEN         # fine-grained token: read Actions, PRs, issues (+ write issues to comment)
+  github_repos: [kaorii-ako/tandem]      # empty = pull requests involving you anywhere
+  google_client_id: ""                   # Google Cloud OAuth client, type "Desktop app"; then: tandem connect google
+  google_client_secret_env: TANDEM_GOOGLE_CLIENT_SECRET
+  linear_api_key_env: LINEAR_API_KEY
+  linear_team: KAO
+  notion_token_env: NOTION_TOKEN         # internal integration; share the pages it may read
+  composio_api_key_env: COMPOSIO_API_KEY # everything else, through composio_execute (always asks first)
+  composio_user_id: default
+
+public:                                  # multi-user over a network; off = localhost only, one user
+  enabled: false                         # first: tandem user add NAME --admin
+  bind: 0.0.0.0
+  hosts: [tandem.example.com]            # names people use to reach it (Host check against DNS rebinding)
+  allow_signup: false                    # off: admins add people with tandem user add
+  session_days: 14
+  secure_cookies: true                   # put HTTPS in front (e.g. Caddy reverse proxy on the same machine)
 
 daemon:
   concurrency: 2

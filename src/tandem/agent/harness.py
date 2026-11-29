@@ -98,7 +98,7 @@ def command(cfg, sb, model: str, prompt: str, container: str) -> tuple[list[str]
             argv = ["podman", "run", "--rm", "--name", container, "--network=host", "--userns=keep-id",
                     "--pids-limit=512", "--memory=4g", "-v", f"{sb.top}:/work:Z", "-v", f"{agent_dir}:/pi:Z",
                     "-e", "PI_CODING_AGENT_DIR=/pi", "-w", workdir, h.pi_image, "pi", *pi_args]
-            return argv, dict(os.environ), agent_dir
+            return argv, _clean_env(), agent_dir
         env = {**_clean_env(), "PI_CODING_AGENT_DIR": str(agent_dir), "PI_OFFLINE": "1", "PI_TELEMETRY": "0"}
         return [shutil.which("pi") or "pi", *pi_args], env, agent_dir
     if h.local == "opencode":
@@ -111,9 +111,9 @@ def command(cfg, sb, model: str, prompt: str, container: str) -> tuple[list[str]
 
 
 def _clean_env() -> dict:
-    """Host-mode harnesses get no cloud credentials: they only talk to the local model."""
-    drop = ("ANTHROPIC_", "OPENAI_", "GEMINI_", "GOOGLE_", "AWS_", "AZURE_", "OPENROUTER_", "GROQ_", "XAI_")
-    return {k: v for k, v in os.environ.items() if not k.startswith(drop)}
+    """Host-mode harnesses get no cloud credentials or tokens: they only talk to the local model."""
+    from ..vault import scrubbed_env
+    return scrubbed_env()
 
 
 def parse_output(name: str, out: str) -> tuple[str, int, list[dict]]:

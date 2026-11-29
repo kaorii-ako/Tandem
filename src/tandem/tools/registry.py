@@ -9,10 +9,15 @@ import json
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable
 
+import httpx
 import jsonschema
 
 from .. import approvals, audit, killswitch, permissions, tasks
 from ..agent.prompts import data_block
+
+
+class NotConnected(Exception):
+    """A connector's account isn't connected (no token)."""
 
 
 class SchemaInvalid(Exception):
@@ -28,6 +33,7 @@ class Tool:
     fn: Callable[["Env", dict], Awaitable[str]]
     untrusted_output: bool = False  # output came from outside (files, web, email): taints the run
     timeout_s: float = 300
+    account: str = ""  # connector account this tool uses (github, google...); "" = built-in
 
     def spec(self) -> dict:
         return {"name": self.name, "description": self.description, "parameters": self.parameters}
@@ -92,6 +98,8 @@ class Registry:
             is_error = False
         except (PermissionError, FileNotFoundError, IsADirectoryError, NotADirectoryError, ValueError, OSError) as e:
             out, is_error = f"Error: {e}", True
+        except (httpx.HTTPError, NotConnected) as e:  # connectors: offline, timeouts, account not connected
+            out, is_error = f"Error: {type(e).__name__}: {e}", True
         except asyncio.TimeoutError:
             out, is_error = f"Error: {name} timed out after {tool.timeout_s:.0f}s", True
         limit = env.cfg.limits.tool_output_chars
