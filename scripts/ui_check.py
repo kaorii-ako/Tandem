@@ -361,6 +361,11 @@ def flows(p, s: Server, pub: Server, axe: str):
     page.wait_for_selector(".card:has-text('Paper journal')")
     j = s.api("/api/stocks/journal")["stats"]
     expect(f"{j['win_rate']:.0f}%" in page.inner_text(".card:has-text('Paper journal')"), "/journal's win rate matches the API")
+    # the cards are messages, not just what is on screen: a reload shows them again from history
+    page.reload()
+    page.wait_for_selector(".card:has-text('Paper journal')")
+    expect(page.locator(".analysis").count() >= 1 and page.locator("table.wl tbody tr").count() == 3,
+           "/analyze and /watchlist cards are still in the history after a reload")
     # 12. save a message as a playbook and run it from the slash menu
     open_app(page, s, first_thread)
     page.hover(".msg.user")
@@ -377,6 +382,7 @@ def flows(p, s: Server, pub: Server, axe: str):
     # 13. the palette finds a settings section
     page.keyboard.press("Control+k")
     page.keyboard.type("Memory")
+    page.wait_for_selector("#pal-list [role=option]:has-text('/memory')")  # the palette loads async; Enter before this does nothing
     page.keyboard.press("Enter")
     page.wait_for_selector("#set-memory")
     expect(True, "palette jumps to Settings › Memory")
