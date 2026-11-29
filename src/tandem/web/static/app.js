@@ -854,7 +854,10 @@ addEventListener("scroll", () => document.body.classList.toggle("scrolled", scro
 async function start() {
   wireSheet();
   let who = null;  // retry a hiccup; if it never answers, show the non-admin app rather than guess admin
-  for (let i = 0; i < 3 && !who; i++) who = await api("/api/auth/me").catch(() => null);
+  for (let i = 0; i < 4 && !who; i++) {
+    who = await api("/api/auth/me").catch(() => null);
+    if (!who) await new Promise((r) => setTimeout(r, 300 * (i + 1)));  // a restart takes a moment
+  }
   who ||= { public: true, admin: false };
   S.user = { ...S.user, public: who.public, admin: who.admin, name: who.user || "you" };
   if (S.user.admin) S.settings = await api("/api/settings").catch(() => null);

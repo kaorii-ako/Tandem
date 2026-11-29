@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import secrets
 import sqlite3
+import threading
 import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -125,7 +126,23 @@ MIGRATIONS = {
 
 
 class Conn(sqlite3.Connection):
+    """One connection serves the web thread pool and the daemon's event loop. Every statement, and every
+    transaction from BEGIN to COMMIT, holds one re-entrant lock, so threads never land inside each other's
+    transaction and lastrowid always belongs to the statement that set it. Statements are short; nothing
+    awaits while holding the lock (tx() is a plain `with`)."""
     has_vec = False
+
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self.lock = threading.RLock()
+
+    def execute(self, *a, **k):
+        with self.lock:
+            return super().execute(*a, **k)
+
+    def executemany(self, *a, **k):
+        with self.lock:
+            return super().executemany(*a, **k)
 
 
 def now() -> str:
@@ -192,17 +209,25 @@ def _split(script: str) -> list[str]:
 
 @contextmanager
 def tx(conn: sqlite3.Connection):
-    """BEGIN IMMEDIATE ... COMMIT. Re-entrant: nested use joins the outer transaction."""
-    if conn.in_transaction:
-        yield conn
-        return
-    conn.execute("BEGIN IMMEDIATE")
+    """BEGIN IMMEDIATE ... COMMIT. Re-entrant: nested use (same thread) joins the outer transaction. The
+    connection's lock is held throughout, so another thread waits instead of joining or ending this one."""
+    lock = getattr(conn, "lock", None)
+    if lock is not None:
+        lock.acquire()
     try:
-        yield conn
-    except BaseException:
-        conn.execute("ROLLBACK")
-        raise
-    conn.execute("COMMIT")
+        if conn.in_transaction:
+            yield conn
+            return
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield conn
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+        conn.execute("COMMIT")
+    finally:
+        if lock is not None:
+            lock.release()
 
 
 def row(conn, sql: str, *args) -> sqlite3.Row | None:

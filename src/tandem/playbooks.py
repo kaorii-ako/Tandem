@@ -11,7 +11,7 @@ import threading
 
 from . import audit
 from .auth import User, can_see, visible
-from .db import kv_get, kv_set, new_id, now, row, rows
+from .db import kv_get, kv_set, new_id, now, row, rows, tx
 
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 RESERVED = {"new", "tasks", "approvals", "stocks", "models", "memory", "spaces", "settings", "account", "claude",
@@ -76,7 +76,12 @@ def _check_name(name: str) -> str:
     return name
 
 
-def create(conn, user: User, name: str, text: str, *, space_id: str | None = None, scope_dir: str | None = None,
+def create(conn, user: User, name: str, text: str, **kw) -> str:
+    with tx(conn):  # the name check and the insert are one step, even with two requests at once
+        return _create(conn, user, name, text, **kw)
+
+
+def _create(conn, user: User, name: str, text: str, *, space_id: str | None = None, scope_dir: str | None = None,
            criteria: list[str] | None = None, actor: str) -> str:
     name = _check_name(name)
     if not text.strip() or len(text) > 4000:

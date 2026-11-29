@@ -12,7 +12,7 @@ from datetime import datetime
 
 from . import audit, tasks
 from .auth import LOCAL, User, visible
-from .db import new_id, now, row, rows
+from .db import new_id, now, row, rows, tx
 
 ALERT_EVENTS = ("failed", "held", "claude", "approval", "watchdog", "notify")
 ACCOUNTS = ("github", "google", "linear", "notion", "composio")
@@ -141,7 +141,12 @@ def list_spaces(conn, user: User | None = LOCAL) -> list[dict]:
     return out
 
 
-def create_space(conn, name: str, actor: str, *, description: str = "", scope_dir: str | None = None,
+def create_space(conn, name: str, actor: str, **kw) -> str:
+    with tx(conn):  # the name check and the insert are one step, even with two requests at once
+        return _create_space(conn, name, actor, **kw)
+
+
+def _create_space(conn, name: str, actor: str, *, description: str = "", scope_dir: str | None = None,
                  alert_events: list[str] | None = None, accounts: list[str] | None = None,
                  user: User = LOCAL, kind: str | None = None, tint: str | None = None) -> str:
     name = name.strip()

@@ -764,3 +764,44 @@ def test_concurrent_first_playbook_loads_seed_once_and_never_fail(conn):
     for t in ts:
         t.join()
     assert errs == [] and len(playbooks.listing(conn, who)) == 3
+
+
+def test_the_shared_connection_is_safe_across_threads(tmp_path):
+    """The web thread pool and the daemon share one connection: the audit chain stays intact, every insert's
+    lastrowid is its own, and a name check plus insert can't let two creates with one name through."""
+    import threading
+    from tandem import audit
+    c = db.connect(tmp_path / "threads.db", embed_dim=4)
+    c.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)")
+    errs, wrong = [], []
+
+    def work(i):
+        for j in range(60):
+            try:
+                audit.log(c, "t", "e", {"i": i, "j": j})
+                cur = c.execute("INSERT INTO t (v) VALUES (?)", (f"{i}-{j}",))
+                if c.execute("SELECT v FROM t WHERE id=?", (cur.lastrowid,)).fetchone()[0] != f"{i}-{j}":
+                    wrong.append((i, j))
+            except Exception as e:  # noqa: BLE001
+                errs.append(repr(e))
+    ts = [threading.Thread(target=work, args=(i,)) for i in range(6)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    assert errs == [] and wrong == [] and audit.verify(c) == (True, None)
+
+    who = auth.User(id=None, name="local", admin=True)
+    made, fails = [], []
+
+    def mk():
+        try:
+            made.append(playbooks.create(c, who, "race", "same name", actor="human:test"))
+        except ValueError:
+            fails.append(1)
+    ts = [threading.Thread(target=mk) for _ in range(6)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    assert len(made) == 1 and len(fails) == 5

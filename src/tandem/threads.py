@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from . import audit
 from .auth import User, can_see, visible
-from .db import new_id, now, row, rows
+from .db import new_id, now, row, rows, tx
 
 
 def title_from(text: str) -> str:
@@ -82,8 +82,9 @@ def touch(conn, thread_id: str) -> None:
 
 def for_space(conn, owner_id: str | None, space_id: str, title: str) -> str:
     """The thread an agent's report or a desk summary lands in: the space's newest chat, or a new one."""
-    r = row(conn, "SELECT id FROM threads WHERE owner_id IS ? AND space_id=? AND archived=0"
-                  " ORDER BY updated_at DESC LIMIT 1", owner_id, space_id)
-    if r:
-        return r["id"]
-    return create(conn, User(owner_id, "", True), title, space_id)
+    with tx(conn):  # a desk summary and an agent report finishing together get one chat, not two
+        r = row(conn, "SELECT id FROM threads WHERE owner_id IS ? AND space_id=? AND archived=0"
+                      " ORDER BY updated_at DESC LIMIT 1", owner_id, space_id)
+        if r:
+            return r["id"]
+        return create(conn, User(owner_id, "", True), title, space_id)
