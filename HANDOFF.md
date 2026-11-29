@@ -20,7 +20,7 @@ Read this first. It holds every decision the user made, so a fresh session (loca
   Composio, OpenAI/Anthropic for per-user accounts): they need the user's tokens. See "Test on the laptop".
 
 ## Desktop session (2026-11-28/29, Bazzite, Ryzen 5 9600X, 30 GB RAM, RX 6800 16 GB)
-Run it: `.venv/bin/pytest -q` (231 passed, 1 skipped), then `.venv/bin/tandem app`. The daemon now runs as a
+Run it: `.venv/bin/pytest -q` (232 passed, 1 skipped), then `.venv/bin/tandem app`. The daemon now runs as a
 systemd user service (`tandem service install`; logs `journalctl --user -u tandem` and `~/.tandem/tandem.log`).
 - **AMD GPUs**: `system/detect.py::_sysfs_gpus` reads VRAM from `/sys/class/drm` (no rocm-smi needed; skips iGPUs).
   The Models view re-reads hardware on every load, so an old cached profile can't hide the GPU.
@@ -138,3 +138,9 @@ systemd user service (`tandem service install`; logs `journalctl --user -u tande
 - `src/tandem/vault.py`, `models/accounts.py`: encryption at rest, secrets, per-user model accounts
 - `src/tandem/config.py`, `db.py` (migrations 2-8), `schema.sql`: config and storage
 - `src/tandem/web/app.py`, `web/static/app.js`, `login.html`: API and desktop app UI
+
+## Linux AppImage (2026-11-29)
+- `packaging/appimage/build.sh` builds `dist/Tandem-<version>-x86_64.AppImage` (about 30 MB) from python-appimage 3.12 plus `pip install .`. `AppRun` runs `tandem app` when given no arguments; otherwise it passes the arguments straight to the CLI.
+- Inside an AppImage, the daemon and the systemd/launcher commands run `$APPIMAGE` itself, not the bundled Python. The bundled Python's mount disappears once the launcher exits. Covered by `test_inside_an_appimage_the_image_itself_runs_the_daemon`.
+- Checked with a clean environment and a scratch TANDEM_HOME: `--help`, `doctor` and `app` (which opened the window and kept the daemon running after the launcher exited) all worked.
+

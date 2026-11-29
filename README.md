@@ -21,6 +21,19 @@ tandem app                # or open it now (starts Tandem in the background if n
 tandem service install    # optional: start Tandem at login (systemd user unit / launchd)
 ```
 
+### Linux AppImage
+
+Download `Tandem-<version>-x86_64.AppImage` from the GitHub releases page. It is one file with Python and Tandem inside, so nothing needs installing:
+
+```sh
+chmod +x Tandem-*-x86_64.AppImage
+./Tandem-*-x86_64.AppImage            # opens the app (starts Tandem in the background)
+./Tandem-*-x86_64.AppImage doctor     # any `tandem` command works the same way
+./Tandem-*-x86_64.AppImage app --install   # add it to your app menu
+```
+
+Your data lives in `~/.tandem`, the same as a source install. To build the AppImage yourself, run `packaging/appimage/build.sh`. It writes the file to `dist/`; the first build needs a network connection.
+
 ## The app
 
 Tandem is a desktop app. It opens in its own window: a chromeless app window of a Chrome, Chromium, Brave or

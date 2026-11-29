@@ -1,6 +1,7 @@
 """Run `tandem up` in the background at login: a systemd user unit on Linux, a launchd agent on macOS."""
 from __future__ import annotations
 
+import os
 import platform
 import shutil
 import subprocess
@@ -13,7 +14,8 @@ PLIST = Path("~/Library/LaunchAgents/ai.tandem.daemon.plist").expanduser()
 
 def _exe() -> str:
     """The `tandem` of this install (its venv), not whichever one is first on PATH; menus and services have no venv."""
-    from pathlib import Path
+    if os.environ.get("APPIMAGE"):  # inside an AppImage: the image file itself is the stable command
+        return os.environ["APPIMAGE"]
     here = Path(sys.executable).parent / "tandem"
     if here.exists():
         return str(here)

@@ -1,0 +1,8 @@
+#!/bin/sh
+# Tandem AppImage entry. No arguments opens the app window; anything else is a `tandem` command (up, run, doctor...).
+HERE="$(dirname "$(readlink -f "$0")")"
+unset PYTHONHOME PYTHONPATH
+export PYTHONNOUSERSITE=1
+[ -n "$SSL_CERT_FILE" ] || export SSL_CERT_FILE="$HERE/opt/_internal/certs.pem"
+[ $# -eq 0 ] && set -- app
+exec "$HERE/opt/python3.12/bin/python3.12" -s -m tandem.cli "$@"

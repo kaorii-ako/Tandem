@@ -57,7 +57,9 @@ def ensure_daemon(port: int) -> bool:
         return True
     home().mkdir(mode=0o700, parents=True, exist_ok=True)  # a fresh install has no ~/.tandem yet
     log = open(home() / "tandem.log", "a")  # noqa: SIM115 (the child owns it)
-    subprocess.Popen([sys.executable, "-m", "tandem.cli", "up", "--port", str(port)], stdout=log, stderr=log,
+    # An AppImage unmounts when the process that opened it exits, so the daemon re-runs the image itself
+    cmd = [os.environ["APPIMAGE"]] if os.environ.get("APPIMAGE") else [sys.executable, "-m", "tandem.cli"]
+    subprocess.Popen([*cmd, "up", "--port", str(port)], stdout=log, stderr=log,
                      stdin=subprocess.DEVNULL, start_new_session=True)
     for _ in range(60):
         time.sleep(0.5)

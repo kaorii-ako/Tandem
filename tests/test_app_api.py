@@ -91,3 +91,17 @@ def test_launcher_uses_this_installs_tandem(monkeypatch, tmp_path):
     (fake / "tandem").write_text("#!/bin/sh\n")
     monkeypatch.setattr(sys, "executable", str(fake / "python"))
     assert service._exe() == str(fake / "tandem") == desktop.tandem_cmd()
+
+
+def test_inside_an_appimage_the_image_itself_runs_the_daemon(tmp_path, monkeypatch):
+    """The AppImage unmounts when `tandem app` exits, so the daemon and menu entry must re-run the image, not its python."""
+    from tandem.system import desktop, service
+    monkeypatch.setenv("TANDEM_HOME", str(tmp_path / ".tandem"))
+    monkeypatch.setenv("APPIMAGE", "/home/u/Apps/Tandem-x86_64.AppImage")
+    started = []
+    monkeypatch.setattr(desktop.subprocess, "Popen", lambda argv, **kw: started.append(argv))
+    monkeypatch.setattr(desktop, "up", lambda port: bool(started))
+    monkeypatch.setattr(desktop.time, "sleep", lambda s: None)
+    assert desktop.ensure_daemon(7799)
+    assert started[0] == ["/home/u/Apps/Tandem-x86_64.AppImage", "up", "--port", "7799"]
+    assert service._exe() == desktop.tandem_cmd() == "/home/u/Apps/Tandem-x86_64.AppImage"
