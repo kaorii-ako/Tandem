@@ -109,6 +109,14 @@ def main():
             async def f(env, args, _t=text):
                 return _t
             setattr(connectors, name, f)
+        from tandem.stocks import data as stock_data, desk as stock_desk
+
+        async def offline_bars(conn, http, symbols):  # the demo's seeded bars stay put: same screens every run
+            return {}
+
+        async def no_news(http, symbol, n=5):
+            return []
+        stock_desk.refresh, stock_data.fetch_news = offline_bars, no_news
 
     def answer(messages, tools):
         last = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")

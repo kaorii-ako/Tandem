@@ -18,6 +18,16 @@ from tandem.config import AutonomyRule
 from tandem.router import Route
 from tandem.web.app import create_app, token
 
+
+@pytest.fixture(autouse=True)
+def no_market_fetch(monkeypatch):
+    """Tests feed their own bars; /analyze must never replace them with live prices (CI has network access)."""
+    from tandem.stocks import desk
+
+    async def offline(conn, http, symbols):
+        return {}
+    monkeypatch.setattr(desk, "refresh", offline)
+
 PW = "correct horse battery"
 
 
