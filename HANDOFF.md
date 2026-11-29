@@ -254,6 +254,13 @@ release runs; it could not run Windows itself). Its findings, fixed in c758fd4:
 
 ## Final verification (commit c758fd4, the code as shipped)
 
+- c758fd4 itself was re-reviewed by an independent agent: no bugs (COMMIT/ROLLBACK handling correct in both branches,
+  lock always released, busy retry unaffected). One small note left as is: after a failed Stop in Activity the
+  button stays disabled until the row refreshes (sheets.js: capture `e.currentTarget` before the await).
+- The Windows kill switch test (`test_kill_switch_halts_a_running_agent_in_under_a_second_without_sigusr1`, and
+  `test_kill_switch_halts_running_commands_in_under_a_second`) runs on windows-latest in every release run's
+  "Test suite first" step (pyproject `testpaths = ["tests", "evals"]`), so it passed on c758fd4 in run 46288485063.
+
 - Tests: 293 passed, 1 skipped (baseline 227 passed, 1 skipped); routing and safety evals 42 passed.
 - `scripts/ui_check.py` on c758fd4: all checks passed, 156 screenshots at 1440, 1024 and 390 px in dark and light, all
   viewed uncropped; no serious or critical axe issues, console errors, failed `/api` calls or overflow.
