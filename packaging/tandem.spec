@@ -50,4 +50,41 @@ if WIN:  # the console command, sharing the same folder of libraries
                   icon=str(ROOT / "packaging" / "windows" / "tandem.ico"))
     targets += [cli_exe, cli.binaries, cli.datas]
 
+# The app window (Qt WebEngine) needs these Qt libraries and nothing else: the PySide6 hooks also collect every
+# QML module, 3D, charts, multimedia... (about 150 MB). Found with ldd on the engine, its helper process and the
+# platform plugins; a missing one shows up in the smoke tests (`tandem window --selftest`) on both systems.
+import re  # noqa: E402
+
+QT_KEEP = {"Core", "DBus", "EglFSDeviceIntegration", "Gui", "Network", "OpenGL", "Positioning", "PrintSupport", "Qml",
+           "QmlMeta", "QmlModels", "QmlWorkerScript", "Quick", "QuickWidgets", "Svg", "WaylandClient", "WebChannel",
+           "WebEngineCore", "WebEngineWidgets", "Widgets", "WlShellIntegration", "XcbQpa"}
+QT_LIB = re.compile(r"(?:lib)?Qt6([A-Za-z0-9]+)\.(?:so|dll|dylib)")
+PY_MOD = re.compile(r"PySide6/Qt([A-Za-z0-9]+)\.(?:abi3\.so|pyd)$")
+
+
+def _wanted(dest: str) -> bool:
+    d = dest.replace("\\", "/")
+    if "/Qt/qml/" in d or "/qml/" in d and d.startswith("PySide6/"):
+        return False  # QML modules: the window is widgets, not QML
+    if "/translations/" in d and "PySide6" in d:
+        return d.endswith("qtwebengine_locales/en-US.pak")  # the engine needs one locale; Tandem's text is its own
+    if d.endswith("qtwebengine_devtools_resources.pak") or "/plugins/qmltooling/" in d:
+        return False
+    name = d.rsplit("/", 1)[-1]
+    if "platformthemes/libqgtk3" in d or name.startswith(("libgtk-3.so", "libgdk-3.so")):
+        return False  # Qt's GTK theme plugin would ship its own GTK, which can clash with the system's
+    m = QT_LIB.search(d.rsplit("/", 1)[-1])
+    if m and "PySide6" in d and m.group(1) not in QT_KEEP:
+        return False
+    m = PY_MOD.search(d)
+    if m and m.group(1) not in QT_KEEP:
+        return False
+    return True
+
+
+def _trim(toc):
+    return [t for t in toc if _wanted(t[0])]
+
+
+targets = [_trim(t) if isinstance(t, list) else t for t in targets]
 coll = COLLECT(*targets, name="Tandem", strip=False, upx=False)  # noqa: F821

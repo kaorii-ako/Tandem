@@ -36,6 +36,12 @@ for f in app.html app.js core.js cards.js sheets.js overlay.js app.css fonts/atk
   [ "$C" = 200 ] || fail "/static/$f returned $C"
 done
 
+echo "== the app window (built-in engine) opens the app"
+QT_QPA_PLATFORM=offscreen timeout 120 "$BIN" window "http://127.0.0.1:$PORT/onboarding" --selftest \
+  > "$TANDEM_HOME/window.log" 2>&1 || { tail -30 "$TANDEM_HOME/window.log"; fail "the app window did not load the app"; }
+grep -q '"ok": true' "$TANDEM_HOME/window.log" || { tail -30 "$TANDEM_HOME/window.log"; fail "window self-test said no"; }
+grep -o '"title": "[^"]*"' "$TANDEM_HOME/window.log"
+
 echo "== stops cleanly (Quit Tandem)"
 TOKEN="$(cat "$TANDEM_HOME/token")"
 curl -fsS -X POST -H "X-Tandem-Token: $TOKEN" -H 'Content-Type: application/json' -d '{}' "http://127.0.0.1:$PORT/api/quit" >/dev/null

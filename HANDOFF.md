@@ -252,6 +252,26 @@ release runs; it could not run Windows itself). Its findings, fixed in c758fd4:
    holds the write lock, and the kill-file poll waits with it. CLI writes are short, so this is rare; moving the
    daemon's writes off the loop (`asyncio.to_thread`) would remove it.
 
+## v0.3.0: Tandem's own app window
+
+Tandem now opens in a native window with a built-in Chromium engine (PySide6 / QtWebEngine), like Discord or Slack,
+instead of a browser tab or a borrowed browser's app window. `src/tandem/system/window.py`; `tandem window [url]`.
+- One window per data folder (a local socket): opening Tandem again brings it to the front.
+- Links to other sites (and `target=_blank`) open in the default browser; Tandem's own pages stay in the window.
+- Window size and position are kept (`app-window/window.ini`); storage (theme etc.) in `app-window/storage`.
+- Ctrl+R / F5 reload, Ctrl+= / Ctrl+- / Ctrl+0 zoom, Ctrl+Q closes the window (the service keeps running).
+- `desktop.open_window` uses it whenever the engine is present (always in the packaged app); from source it needs
+  `uv pip install -e '.[desktop]'`, else the old browser app window. `TANDEM_BROWSER_WINDOW=1` forces the old way.
+- On Windows the window runs from the windowed `Tandem.exe` (no console flash); from an AppImage through the
+  AppImage file (same mount rule as the service).
+- Size: the engine is about 200 MB uncompressed. The PyInstaller spec keeps only the 22 Qt libraries it needs (from
+  ldd), English-only engine locale, no dev tools and no bundled GTK: AppImage 167 MB (was 31 MB).
+- Checks: `tandem window URL --selftest` loads the page offscreen, checks the title, saves a screenshot; it runs in
+  `scripts/smoke_test.sh` and `scripts/build_windows.ps1`. The Linux runner installs the usual desktop libraries
+  (libegl1, libnss3, ...) for it. Tests in `tests/test_windows.py`.
+- Not checked on a real desktop yet: Wayland vs X11 on Bazzite, the Chromium sandbox as a normal user (it is only
+  turned off when running as root), HiDPI scaling.
+
 ## v0.2.1: the AppImage service lost its files
 
 Found on a real Bazzite laptop with v0.2.0: double-clicking the AppImage opened "Internal Server Error". The launcher

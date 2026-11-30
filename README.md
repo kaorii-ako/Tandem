@@ -43,7 +43,7 @@ Releases have three files, each with a SHA-256 sum next to it.
 - `Tandem-<version>-windows-x64-portable.zip`: unzip anywhere and run `Tandem.exe`. The console command next to it
   is `tandem.com` (in a terminal, `tandem doctor` finds it).
 - Tandem keeps agents' changes reviewable with Git: install [Git for Windows](https://git-scm.com) if you don't
-  have it. Edge is used for the app window.
+  have it.
 
 **Linux (x86_64: Bazzite, Fedora, Ubuntu 22.04 or newer)**
 
@@ -57,8 +57,10 @@ chmod +x Tandem-<version>-x86_64.AppImage
 If your system has no FUSE (some containers and minimal installs), add `--appimage-extract-and-run`:
 `./Tandem-<version>-x86_64.AppImage --appimage-extract-and-run`.
 
-Double-clicking starts Tandem's background service if it isn't running (one per data folder) and opens the window.
-Closing the window leaves agents working; **Quit Tandem** in the menu (or `tandem stop`) stops the service. Your
+Double-clicking opens Tandem in its own app window, like Discord or Slack: its own icon in the taskbar, no address
+bar, no browser needed (the window has a built-in Chromium engine). Opening Tandem again brings that window to the
+front, and links to other sites open in your normal browser. The window talks to Tandem's background service, which
+it starts if it isn't running (one per data folder). Closing the window leaves agents working; **Quit Tandem** in the menu (or `tandem stop`) stops the service. Your
 data lives in `~/.tandem` on Linux and macOS, `%APPDATA%\Tandem` on Windows (`TANDEM_HOME` overrides both).
 
 ## From source

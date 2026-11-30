@@ -1,6 +1,6 @@
 [project]
 name = "tandem"
-version = "0.2.1"
+version = "0.3.0"
 description = "Local-first autonomous agent workspace. Local models do the legwork. Claude steps in when it matters."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -21,6 +21,9 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+# Tandem's own app window (built-in Chromium engine). The packaged app always has it; from source it is optional,
+# and without it `tandem app` uses a Chromium-family browser's app window instead.
+desktop = ["PySide6-WebEngine>=6.12"]
 
 [project.scripts]
 tandem = "tandem.cli:main"

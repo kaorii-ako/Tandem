@@ -332,3 +332,37 @@ def test_an_appimage_starts_its_service_through_the_appimage_file(tmp_path, monk
     assert desktop.daemon_argv(7777) == [str(img), "up", "--port", "7777"]
     monkeypatch.delenv("APPIMAGE")
     assert desktop.daemon_argv(7777)[1:] == ["up", "--port", "7777"]  # a frozen folder (Windows) runs its own binary
+
+
+def test_the_app_opens_its_own_window_when_the_engine_is_there(monkeypatch, tmp_path):
+    """`tandem app` opens Tandem's own window (built-in engine), started through this install, not a browser."""
+    from tandem.system import desktop, window
+    started = []
+    monkeypatch.setattr(window, "available", lambda: True)
+    monkeypatch.setattr(desktop.subprocess, "Popen", lambda argv, **k: started.append(argv))
+    monkeypatch.setattr(desktop, "app_browser", lambda: (_ for _ in ()).throw(AssertionError("no browser needed")))
+    assert desktop.open_window("http://127.0.0.1:7777/app") == "opened the Tandem window"
+    assert started and started[0][-2:] == ["window", "http://127.0.0.1:7777/app"]
+
+
+def test_without_the_engine_the_app_falls_back_to_a_browser_window(monkeypatch):
+    from tandem.system import desktop, window
+    started = []
+    monkeypatch.setattr(window, "available", lambda: False)
+    monkeypatch.setattr(desktop, "app_browser", lambda: (["chromium"], True))
+    monkeypatch.setattr(desktop.subprocess, "Popen", lambda argv, **k: started.append(argv))
+    assert desktop.open_window("http://127.0.0.1:7777/app") == "opened the Tandem window"
+    assert started[0][0] == "chromium" and "--app=http://127.0.0.1:7777/app" in started[0]
+
+
+def test_on_windows_the_window_runs_from_the_windowed_exe(monkeypatch, tmp_path):
+    """No console window flashes up: the frozen Windows app opens its window with Tandem.exe, not tandem.com."""
+    from tandem import resources
+    from tandem.system import desktop
+    (tmp_path / "Tandem.exe").write_text("")
+    monkeypatch.setattr(resources, "frozen", lambda: True)
+    monkeypatch.delenv("APPIMAGE", raising=False)
+    monkeypatch.setattr(desktop.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(desktop.sys, "executable", str(tmp_path / "tandem.com"))
+    assert desktop.self_argv("window", "u", windowed=True) == [str(tmp_path / "Tandem.exe"), "window", "u"]
+    assert desktop.self_argv("up")[0] == str(tmp_path / "tandem.com")
