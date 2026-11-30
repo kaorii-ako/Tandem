@@ -61,9 +61,31 @@ def test_recommend_by_hardware():
     small = {"memory": {"total_gb": 8, "available_gb": 6}, "gpus": [], "runtimes": []}
     s = recommend(small)
     assert s["budget"]["fast"] == 0 and s["pick"] == "qwen3.5-4b"
+    cpu_only = {"memory": {"total_gb": 32, "available_gb": 24}, "gpus": [], "runtimes": []}
+    assert recommend(cpu_only)["pick"] == "qwen3.5-9b"
     mac = {"memory": {"total_gb": 36, "available_gb": 20},
            "gpus": [{"name": "Apple M4 Pro", "vram_gb": 36, "unified": True}], "runtimes": []}
     assert recommend(mac)["pick"] == "qwen3.8-27b"
+
+
+def test_flatpak_runs_host_hardware_probes(monkeypatch):
+    from tandem.system import detect
+    calls = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(argv)
+        return type("Result", (), {"stdout": "/usr/bin/nvidia-smi\n", "returncode": 0})()
+
+    monkeypatch.setenv("FLATPAK_ID", "io.github.kaorii_ako.Tandem")
+    monkeypatch.setattr(detect.shutil, "which", lambda name: "/usr/bin/flatpak-spawn" if name == "flatpak-spawn" else None)
+    monkeypatch.setattr(detect.subprocess, "run", fake_run)
+
+    assert detect._run("nvidia-smi", "--query-gpu=name") == "/usr/bin/nvidia-smi\n"
+    assert detect._has_command("vulkaninfo")
+    assert calls == [
+        ["/usr/bin/flatpak-spawn", "--host", "nvidia-smi", "--query-gpu=name"],
+        ["/usr/bin/flatpak-spawn", "--host", "sh", "-c", 'command -v "$1"', "sh", "vulkaninfo"],
+    ]
 
 
 def test_installed_model_preferred_when_close(monkeypatch):
