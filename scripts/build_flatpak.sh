@@ -13,8 +13,8 @@ OUT="$ROOT/build/Tandem-$VERSION-x86_64.flatpak"
 
 echo "== runtime"
 flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-# the current flatpak-builder (distro packages can be too old for the 24.08 runtime's appstream tooling)
-flatpak install --user -y --noninteractive flathub org.freedesktop.Platform//24.08 org.freedesktop.Sdk//24.08 \
+# the current flatpak-builder (distro packages can be too old for current runtimes's appstream tooling)
+flatpak install --user -y --noninteractive flathub org.freedesktop.Platform//25.08 org.freedesktop.Sdk//25.08 \
   org.flatpak.Builder
 
 echo "== build"

@@ -3,7 +3,7 @@
 # Built and smoke-tested by scripts/build_flatpak.sh.
 app-id: io.github.kaorii_ako.Tandem
 runtime: org.freedesktop.Platform
-runtime-version: '24.08'
+runtime-version: '25.08'
 sdk: org.freedesktop.Sdk
 command: tandem
 finish-args:
