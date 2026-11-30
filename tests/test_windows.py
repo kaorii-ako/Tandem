@@ -368,8 +368,6 @@ def test_on_windows_the_window_runs_from_the_windowed_exe(monkeypatch, tmp_path)
     assert desktop.self_argv("up")[0] == str(tmp_path / "tandem.com")
 
 
-<<<<<<< HEAD
-=======
 def test_the_window_draws_in_software_on_linux_unless_asked(monkeypatch):
     """Bundled Qt's OpenGL doesn't match every Linux driver (Bazzite: invisible window, GLX abort): software by
     default there; TANDEM_WINDOW_GPU=1 opts back in. Windows keeps GPU drawing."""
@@ -399,17 +397,13 @@ def test_in_a_flatpak_services_start_through_flatpak_run_and_the_menu_entry_is_a
     assert "already in your app menu" in desktop.install_launcher()
 
 
->>>>>>> origin/main
 def test_a_downloaded_appimage_adds_itself_to_the_app_menu_on_first_run(tmp_path, monkeypatch):
     """No terminal needed: the first double-click puts Tandem in the app menu (and again if the file moved)."""
     from types import SimpleNamespace
     from tandem import cli
     from tandem.system import desktop
     monkeypatch.setenv("HOME", str(tmp_path))
-<<<<<<< HEAD
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
-=======
->>>>>>> origin/main
     monkeypatch.setenv("APPIMAGE", str(tmp_path / "Tandem.AppImage"))
     monkeypatch.setenv("TANDEM_NO_WINDOW", "1")
     monkeypatch.delenv("FLATPAK_ID", raising=False)
