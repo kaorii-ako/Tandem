@@ -366,3 +366,21 @@ def test_on_windows_the_window_runs_from_the_windowed_exe(monkeypatch, tmp_path)
     monkeypatch.setattr(desktop.sys, "executable", str(tmp_path / "tandem.com"))
     assert desktop.self_argv("window", "u", windowed=True) == [str(tmp_path / "Tandem.exe"), "window", "u"]
     assert desktop.self_argv("up")[0] == str(tmp_path / "tandem.com")
+
+
+def test_a_downloaded_appimage_adds_itself_to_the_app_menu_on_first_run(tmp_path, monkeypatch):
+    """No terminal needed: the first double-click puts Tandem in the app menu (and again if the file moved)."""
+    from types import SimpleNamespace
+    from tandem import cli
+    from tandem.system import desktop
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("APPIMAGE", str(tmp_path / "Tandem.AppImage"))
+    monkeypatch.setenv("TANDEM_NO_WINDOW", "1")
+    monkeypatch.delenv("FLATPAK_ID", raising=False)
+    monkeypatch.setattr(desktop, "ensure_daemon", lambda port: True)
+    monkeypatch.setattr(desktop, "tandem_cmd", lambda: str(tmp_path / "Tandem.AppImage"))
+    monkeypatch.setattr(desktop.platform, "system", lambda: "Linux")
+    assert cli.cmd_app(SimpleNamespace(port=7777, install=False, open=False)) == 0
+    entry = tmp_path / ".local/share/applications/tandem.desktop"
+    assert entry.exists() and "Tandem.AppImage app" in entry.read_text()
