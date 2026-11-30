@@ -403,6 +403,7 @@ def test_a_downloaded_appimage_adds_itself_to_the_app_menu_on_first_run(tmp_path
     from tandem import cli
     from tandem.system import desktop
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # where Windows looks for "~"
     monkeypatch.setenv("APPIMAGE", str(tmp_path / "Tandem.AppImage"))
     monkeypatch.setenv("TANDEM_NO_WINDOW", "1")
     monkeypatch.delenv("FLATPAK_ID", raising=False)
