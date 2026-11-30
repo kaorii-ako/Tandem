@@ -24,13 +24,13 @@ chat:
   - {name: lfm2.5-24b-a2b, repo: unsloth/LFM2.5-24B-A2B-GGUF, file: LFM2.5-24B-A2B-UD-Q4_K_XL.gguf, quant: UD-Q4_K_XL,
      size_gb: 14.9, params: "24B MoE", moe: true, active_b: 2, rank: 74, note: "very fast MoE"}
   - {name: qwen3.5-9b, repo: unsloth/Qwen3.5-9B-GGUF, file: Qwen3.5-9B-Q4_K_M.gguf, quant: Q4_K_M,
-     size_gb: 5.7, params: "9B", rank: 76, note: "best model that fits fully in 8 GB of VRAM"}
+     size_gb: 5.7, params: "9B", rank: 76, cpu_preferred: true, note: "best model that fits fully in 8 GB of VRAM"}
   - {name: gemma-4-12b, repo: unsloth/gemma-4-12b-it-GGUF, file: gemma-4-12b-it-Q4_K_M.gguf, quant: Q4_K_M,
      size_gb: 7.1, params: "12B", rank: 74, note: "fits 10-12 GB GPUs"}
   - {name: qwen3.5-4b, repo: unsloth/Qwen3.5-4B-GGUF, file: Qwen3.5-4B-Q4_K_M.gguf, quant: Q4_K_M,
-     size_gb: 2.7, params: "4B", rank: 62, note: "small and quick; light tasks"}
+     size_gb: 2.7, params: "4B", rank: 62, cpu_preferred: true, note: "small and quick; light tasks"}
   - {name: qwen3.5-2b, repo: unsloth/Qwen3.5-2B-GGUF, file: Qwen3.5-2B-Q4_K_M.gguf, quant: Q4_K_M,
-     size_gb: 1.3, params: "2B", rank: 45, note: "tiny; for very old or low-memory machines"}
+     size_gb: 1.3, params: "2B", rank: 45, cpu_preferred: true, note: "tiny; for very old or low-memory machines"}
 
 embed:
   - {name: embeddinggemma-300m, repo: ggml-org/embeddinggemma-300M-GGUF, file: embeddinggemma-300M-Q8_0.gguf,

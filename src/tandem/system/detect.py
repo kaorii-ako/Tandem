@@ -20,9 +20,21 @@ CATALOG = resources.path("system", "catalog.yaml")
 
 def _run(*cmd: str, timeout: float = 3) -> str:
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=True).stdout
+        argv = list(cmd)
+        if os.environ.get("FLATPAK_ID"):
+            flatpak_spawn = shutil.which("flatpak-spawn")
+            if not flatpak_spawn:
+                return ""
+            argv = [flatpak_spawn, "--host", *cmd]
+        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=True).stdout
     except (OSError, subprocess.SubprocessError):
         return ""
+
+
+def _has_command(name: str) -> bool:
+    if os.environ.get("FLATPAK_ID"):
+        return bool(_run("sh", "-c", 'command -v "$1"', "sh", name).strip())
+    return shutil.which(name) is not None
 
 
 def _os() -> dict:
@@ -77,7 +89,7 @@ def _gpus(mem_total_gb: float | None) -> list[dict]:
             gpus.append({"vendor": "nvidia", "name": parts[0], "vram_gb": round(float(parts[1]) / 1024, 1),
                          "used_gb": round(float(parts[2]) / 1024, 1), "driver": parts[3] if len(parts) > 3 else "",
                          "unified": False})
-    if not gpus and shutil.which("rocm-smi"):
+    if not gpus and _has_command("rocm-smi"):
         out = _run("rocm-smi", "--showproductname", "--showmeminfo", "vram", "--csv")
         names = re.findall(r"Card series,?\s*([^\n,]+)", out) or re.findall(r"card\d+,([^,\n]+)", out)
         sizes = re.findall(r"VRAM Total Memory \(B\),?\s*(\d+)", out) or re.findall(r",(\d{9,})", out)
@@ -212,6 +224,10 @@ def recommend(info: dict) -> dict:
     good = [r for r in rows if r["fit"] in ("fast", "moe") and r.get("rank")]
     if not good:
         good = [r for r in rows if r["fit"] in ("offload", "cpu") and r.get("rank")]
+    if not budget["fast"]:
+        cpu_picks = [r for r in good if r.get("cpu_preferred")]
+        if cpu_picks:
+            good = cpu_picks
     best = max(good, key=lambda r: r["rank"], default=None)
     have_best = max((r for r in good if r["installed"]), key=lambda r: r["rank"], default=None)
     # ponytail: an installed model wins if it's within 6 rank points of the best download

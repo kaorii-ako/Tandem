@@ -56,7 +56,7 @@ def pick_build(info: dict | None = None) -> dict:
     if system != "Linux":
         raise RuntimeError(f"managed llama.cpp supports Linux, macOS and Windows, not {system}")
     if arch in ("aarch64", "arm64"):
-        v = "ubuntu-vulkan-arm64" if shutil.which("vulkaninfo") else "ubuntu-arm64"
+        v = "ubuntu-vulkan-arm64" if detect._has_command("vulkaninfo") else "ubuntu-arm64"
         return {"variant": v, "assets": [f"llama-{tag}-bin-{v}.tar.gz"], "why": "ARM64 build"}
     if vendor == "nvidia":
         drv = _nvidia_driver_major() or 0
@@ -64,7 +64,7 @@ def pick_build(info: dict | None = None) -> dict:
         v = f"ubuntu-cuda-{cuda}-x64"
         return {"variant": v, "assets": [f"llama-{tag}-bin-{v}.tar.gz", f"cudart-llama-{tag}-bin-{v}.tar.gz"],
                 "why": f"CUDA {cuda} build for your NVIDIA GPU (driver {drv})"}
-    if vendor in ("amd", "intel") or shutil.which("vulkaninfo"):
+    if vendor in ("amd", "intel") or detect._has_command("vulkaninfo"):
         return {"variant": "ubuntu-vulkan-x64", "assets": [f"llama-{tag}-bin-ubuntu-vulkan-x64.tar.gz"],
                 "why": "Vulkan build (works on AMD and Intel GPUs)"}
     return {"variant": "ubuntu-x64", "assets": [f"llama-{tag}-bin-ubuntu-x64.tar.gz"], "why": "CPU build"}
