@@ -159,6 +159,8 @@ def _install_windows() -> str:
 
 
 def install_launcher() -> str:
+    if os.environ.get("FLATPAK_ID"):
+        return "Tandem is installed as a Flatpak: it is already in your app menu"
     if platform.system() == "Windows":
         return _install_windows()
     if platform.system() == "Darwin":

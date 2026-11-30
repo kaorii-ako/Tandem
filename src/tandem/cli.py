@@ -848,6 +848,14 @@ def cmd_app(a) -> int:
     from .system import desktop
     cfg = config.load()
     port = a.port or cfg.daemon.port
+    appimage = os.environ.get("APPIMAGE")
+    if appimage and not a.install:  # first run of a downloaded AppImage: put Tandem in the app menu, no terminal
+        entry = Path("~/.local/share/applications/tandem.desktop").expanduser()
+        if not entry.exists() or appimage not in entry.read_text(errors="replace"):
+            try:
+                print(desktop.install_launcher())
+            except OSError as e:
+                print(f"couldn't add Tandem to the app menu: {e}")
     if a.install:
         print(desktop.install_launcher())
         if not a.open:

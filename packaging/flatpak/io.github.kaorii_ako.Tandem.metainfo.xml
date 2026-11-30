@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.kaorii_ako.Tandem</id>
+  <name>Tandem</name>
+  <summary>Local models do the legwork. Claude steps in when it matters.</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0</project_license>
+  <description>
+    <p>Tandem is a local-first workspace for AI agents. A background service runs tasks on a local model; when a local
+    attempt fails on an objective signal, Tandem asks you before handing the task to Claude.</p>
+    <p>Everything an agent changes lands in a sandbox as a diff you apply or discard, anything with outside effects
+    waits for your approval, and private work never leaves your machine.</p>
+  </description>
+  <launchable type="desktop-id">io.github.kaorii_ako.Tandem.desktop</launchable>
+  <url type="homepage">https://github.com/kaorii-ako/Tandem</url>
+  <url type="bugtracker">https://github.com/kaorii-ako/Tandem/issues</url>
+  <developer id="io.github.kaorii_ako"><name>kaorii-ako</name></developer>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.4.0" date="2026-11-30"/>
+  </releases>
+</component>

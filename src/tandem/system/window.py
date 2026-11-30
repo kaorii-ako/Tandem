@@ -65,7 +65,8 @@ def run(url: str, selftest: bool = False) -> int:
     app.setApplicationName("Tandem")
     app.setApplicationDisplayName("Tandem")
     app.setOrganizationName("Tandem")
-    app.setDesktopFileName("tandem")  # matches tandem.desktop, so docks group the window under Tandem's icon
+    # matches the installed .desktop file (tandem.desktop, or the Flatpak's app ID), so docks show Tandem's icon
+    app.setDesktopFileName(os.environ.get("FLATPAK_ID") or "tandem")
     icon = QIcon(str(resources.path("web", "static", "icon.svg")))
     app.setWindowIcon(icon)
 

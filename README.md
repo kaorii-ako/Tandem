@@ -32,7 +32,7 @@ effects waits for your approval. Private work never leaves your machine.
 
 ## Download and install
 
-Releases have three files, each with a SHA-256 sum next to it.
+Releases have four downloads, each with a SHA-256 sum next to it.
 
 **Windows 10 and 11 (x64)**
 
@@ -45,7 +45,15 @@ Releases have three files, each with a SHA-256 sum next to it.
 - Tandem keeps agents' changes reviewable with Git: install [Git for Windows](https://git-scm.com) if you don't
   have it.
 
-**Linux (x86_64: Bazzite, Fedora, Ubuntu 22.04 or newer)**
+**Linux: Flatpak (easiest; Bazzite, Fedora, Steam Deck, any distro with Flatpak)**
+
+Download `Tandem-<version>-x86_64.flatpak` and double-click it: Discover (or GNOME Software) installs it like any other
+app, no terminal needed. Tandem then appears in your app menu and opens in its own window. To update, install the newer
+file the same way; to remove it, uninstall it from Discover. It has access to your home folder (for `~/.tandem` and the
+project folders you share with agents), the network and the GPU (for local models), and runs git and podman on your
+system.
+
+**Linux: AppImage (x86_64: Bazzite, Fedora, Ubuntu 22.04 or newer)**
 
 ```sh
 chmod +x Tandem-<version>-x86_64.AppImage
