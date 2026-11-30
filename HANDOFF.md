@@ -252,6 +252,16 @@ release runs; it could not run Windows itself). Its findings, fixed in c758fd4:
    holds the write lock, and the kill-file poll waits with it. CLI writes are short, so this is rare; moving the
    daemon's writes off the loop (`asyncio.to_thread`) would remove it.
 
+## v0.2.1: the AppImage service lost its files
+
+Found on a real Bazzite laptop with v0.2.0: double-clicking the AppImage opened "Internal Server Error". The launcher
+started the background service from inside its own temporary mount (`/tmp/.mount_*`), and that mount is removed when
+the launcher exits, so the service lost its files (`FileNotFoundError: .../static/onboarding.html`). The smoke test
+missed it because it ran `up` in the foreground. **Fixed**: `desktop.daemon_argv` starts the service through the
+AppImage file itself (`$APPIMAGE up`), which gets its own mount. `scripts/smoke_test.sh` now also opens Tandem the way a
+double-click does (`TANDEM_NO_WINDOW=1 ... app`), waits for the launcher to exit, and then loads pages. Test:
+`test_an_appimage_starts_its_service_through_the_appimage_file`. Windows is unaffected (no mount).
+
 ## Final verification (commit c758fd4, the code as shipped)
 
 - A last independent reviewer checked goal items 1-10 against the spec on the final code (c758fd4): all ten PASS, no

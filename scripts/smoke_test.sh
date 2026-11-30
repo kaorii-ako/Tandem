@@ -43,6 +43,18 @@ for i in $(seq 1 40); do kill -0 "$PID" 2>/dev/null || break; sleep 0.25; done
 if kill -0 "$PID" 2>/dev/null; then fail "still running 10 s after Quit"; fi
 wait "$PID" && RC=0 || RC=$?
 [ "$RC" = 0 ] || fail "exited with code $RC"
+
+echo "== opened like a double-click: the launcher exits, the service keeps its files"
+P2=$((PORT + 1))
+TANDEM_NO_WINDOW=1 "$BIN" app --port "$P2" > "$TANDEM_HOME/app.log" 2>&1 || fail "tandem app failed: $(cat "$TANDEM_HOME/app.log")"
+sleep 2  # the launcher has exited; an AppImage's mount for it is gone by now
+for path in /onboarding /static/login.html /static/onboarding.js /api/status; do
+  C=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$P2$path")
+  [ "$C" = 200 ] || { tail -30 "$TANDEM_HOME/tandem.log" 2>/dev/null; fail "$path returned $C after the launcher exited"; }
+done
+TOKEN="$(cat "$TANDEM_HOME/token")"
+curl -fsS -X POST -H "X-Tandem-Token: $TOKEN" -H 'Content-Type: application/json' -d '{}' "http://127.0.0.1:$P2/api/quit" >/dev/null
+for i in $(seq 1 40); do curl -s "http://127.0.0.1:$P2/api/status" >/dev/null || break; sleep 0.25; done
 python3 - "$TANDEM_HOME/tandem.db" <<'PY' || fail "no clean stop in the audit log"
 import sqlite3, sys
 events = [r[0] for r in sqlite3.connect(sys.argv[1]).execute("SELECT event FROM audit_log ORDER BY id")]

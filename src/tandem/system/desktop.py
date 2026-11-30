@@ -69,7 +69,15 @@ def up(port: int) -> bool:
 
 
 def daemon_argv(port: int) -> list[str]:
-    """How to start `tandem up` from this install: the frozen app's own binary, or this Python."""
+    """How to start `tandem up` from this install: the frozen app's own binary, or this Python.
+
+    From an AppImage, run the AppImage file again, never the binary inside it: the mount it runs from
+    (/tmp/.mount_*) goes away as soon as the program that opened it exits, and a service started from it
+    would lose its own files ("Internal Server Error" on the first page it hadn't read yet)."""
+    import os
+    appimage = os.environ.get("APPIMAGE")
+    if resources.frozen() and appimage and os.path.isfile(appimage):
+        return [appimage, "up", "--port", str(port)]
     if resources.frozen():
         return [sys.executable, "up", "--port", str(port)]
     return [sys.executable, "-m", "tandem.cli", "up", "--port", str(port)]

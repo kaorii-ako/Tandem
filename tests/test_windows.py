@@ -318,3 +318,17 @@ def test_pin_local_folder_rule_matches_windows_paths(monkeypatch):
     assert router.path_matches(r"C:\Users\me\Secret\notes", r"C:\Users\me\secret/**")
     assert router.path_matches(r"C:\Users\me\secret", "C:/Users/me/secret/**")
     assert not router.path_matches(r"C:\Users\me\secretive\notes", r"C:\Users\me\secret/**")
+
+
+def test_an_appimage_starts_its_service_through_the_appimage_file(tmp_path, monkeypatch):
+    """The AppImage's mount disappears when the launcher exits: the service must be started from the AppImage
+    file itself (its own mount), never from the binary inside the launcher's mount."""
+    from tandem import resources
+    from tandem.system import desktop
+    img = tmp_path / "Tandem-0.2.0-x86_64.AppImage"
+    img.write_text("")
+    monkeypatch.setattr(resources, "frozen", lambda: True)
+    monkeypatch.setenv("APPIMAGE", str(img))
+    assert desktop.daemon_argv(7777) == [str(img), "up", "--port", "7777"]
+    monkeypatch.delenv("APPIMAGE")
+    assert desktop.daemon_argv(7777)[1:] == ["up", "--port", "7777"]  # a frozen folder (Windows) runs its own binary

@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 import json
+import os
 import sys
 
 from . import audit, config, db, killswitch, tasks
@@ -854,6 +855,9 @@ def cmd_app(a) -> int:
     if not desktop.ensure_daemon(port):
         print(f"Tandem didn't start; see {config.home() / 'tandem.log'}")
         return 1
+    if os.environ.get("TANDEM_NO_WINDOW"):  # smoke tests: start the service the way the launcher does, no window
+        print(desktop.daemon_url(port))
+        return 0
     print(desktop.open_window(desktop.daemon_url(port) + ("/app" if cfg.configured else "/onboarding")))
     return 0
 
