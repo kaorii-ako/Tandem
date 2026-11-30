@@ -51,7 +51,7 @@ jobs:
       - name: Build and smoke-test the Flatpak (installs by double-click on Bazzite / Fedora)
         if: matrix.kind == 'appimage'
         run: |
-          sudo apt-get install -y -q flatpak flatpak-builder dbus-user-session appstream-compose
+          sudo apt-get install -y -q flatpak flatpak-builder dbus-user-session
           # a session bus, as on a desktop: flatpak-spawn --host (git, podman on the system) needs one
           dbus-run-session -- scripts/build_flatpak.sh
 

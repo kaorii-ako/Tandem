@@ -2,6 +2,7 @@
 # Wraps the same PyInstaller build as the AppImage (build/dist/Tandem, from scripts/build_appimage.sh).
 # Built and smoke-tested by scripts/build_flatpak.sh.
 app-id: io.github.kaorii_ako.Tandem
+appstream-compose: false
 runtime: org.freedesktop.Platform
 runtime-version: '24.08'
 sdk: org.freedesktop.Sdk
