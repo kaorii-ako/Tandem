@@ -54,7 +54,8 @@ for path in /onboarding /static/login.html /static/onboarding.js /api/status; do
 done
 TOKEN="$(cat "$TANDEM_HOME/token")"
 curl -fsS -X POST -H "X-Tandem-Token: $TOKEN" -H 'Content-Type: application/json' -d '{}' "http://127.0.0.1:$P2/api/quit" >/dev/null
-for i in $(seq 1 40); do curl -s "http://127.0.0.1:$P2/api/status" >/dev/null || break; sleep 0.25; done
+for i in $(seq 1 80); do pgrep -f "up --port $P2" >/dev/null || break; sleep 0.25; done  # until it has fully exited
+pgrep -f "up --port $P2" >/dev/null && fail "the service started by the launcher still runs 20 s after Quit"
 python3 - "$TANDEM_HOME/tandem.db" <<'PY' || fail "no clean stop in the audit log"
 import sqlite3, sys
 events = [r[0] for r in sqlite3.connect(sys.argv[1]).execute("SELECT event FROM audit_log ORDER BY id")]
