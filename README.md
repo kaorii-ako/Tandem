@@ -1,6 +1,25 @@
+<div align="center">
+
+<img src="docs/images/icon.svg" width="96" height="96" alt="">
+
 # Tandem
 
 **Local models do the legwork. Claude steps in when it matters.**
+
+[![Release](https://img.shields.io/github/v/release/kaorii-ako/Tandem?label=release)](https://github.com/kaorii-ako/Tandem/releases/latest)
+![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4)
+![Linux](https://img.shields.io/badge/Linux-AppImage-FCC624)
+![Python](https://img.shields.io/badge/python-3.12-3776AB)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](#license)
+
+[Download](#download-and-install) · [The app](#the-app) · [How routing works](#how-routing-works) · [Safety](#safety)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.png">
+  <img src="docs/images/hero-light.png" width="860" alt="Tandem's one screen in a Life space: a Today card with what needs you, today's calendar, coursework due soon, email waiting for a reply and the latest agent report, above the message box.">
+</picture>
+
+</div>
 
 Tandem is an open-source, local-first workspace for autonomous agents. A background daemon runs tasks on a
 local model (Ollama, llama.cpp, LM Studio, vLLM: anything OpenAI-compatible). When a local attempt fails on
@@ -56,6 +75,34 @@ tandem service install    # optional: start Tandem at login (systemd user unit /
 
 Tandem opens in its own window to one screen: a thin top bar, one conversation and a box to type in. There is no
 sidebar and no tabs. Everything else is a card in the chat, a command, or one of two sheets.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/dev-changes.png" alt="A Dev chat: the agent's changes to two files as a diff, with its done-when checks passed, and Review, Apply to folder and Discard."><br><sub><b>Review before anything lands.</b> An agent's changes arrive as a diff with its "done when" checks; you apply or discard them.</sub></td>
+    <td width="50%"><img src="docs/images/analyze.png" alt="The /analyze card for NVDA: price, a 120-day candle chart with moving averages, trend checks and the paper-trading setup."><br><sub><b><code>/analyze NVDA</code></b> draws the chart, the trend checks and the paper plan, all computed in code, not by a model.</sub></td>
+  </tr>
+  <tr>
+    <td><img src="docs/images/activity.png" alt="The Activity sheet with an email waiting for approval and a task asking to use Claude."><br><sub><b>Activity</b> collects everything that needs you: approvals, "Claude could take this", ideas, and every task.</sub></td>
+    <td><img src="docs/images/approval.png" alt="An approval card in the chat showing the exact email an agent wants to send, with Approve and Reject."><br><sub>Anything with outside effects waits for <b>Approve</b>, and you see exactly what would be sent.</sub></td>
+  </tr>
+  <tr>
+    <td><img src="docs/images/palette.png" alt="The command palette filtered by 'set', listing commands and Settings sections."><br><sub><kbd>Ctrl</kbd>+<kbd>K</kbd> opens the command palette: every command and setting in one search.</sub></td>
+    <td><img src="docs/images/stopped.png" alt="A red strip across the top: all agents stopped, with a Resume button."><br><sub><b>Stop all agents</b> is always in the top bar. One click, every agent halts, and a red strip shows until you resume.</sub></td>
+  </tr>
+  <tr>
+    <td><img src="docs/images/today-dev.png" alt="An empty Dev chat with a Today card: failing CI, pull requests waiting for review, and changes ready to review."><br><sub>Each space gets its own <b>Today</b> card from your real accounts. Here, a Dev space shows failing CI and pull requests.</sub></td>
+    <td><img src="docs/images/settings.png" alt="The Settings sheet, General section: theme, agent harness, Claude settings and spending caps."><br><sub><b>Settings</b> is one sheet: models, memory, spaces, stocks, alerts, accounts and folders.</sub></td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="docs/images/phone-life.png" width="250" alt="Tandem on a phone: the Life Today card.">
+  &nbsp;
+  <img src="docs/images/phone-dev.png" width="250" alt="Tandem on a phone: a Dev chat with a diff.">
+  &nbsp;
+  <img src="docs/images/phone-analyze.png" width="250" alt="Tandem on a phone: the NVDA analysis card.">
+  <br><sub>The same app on a phone, in light and dark.</sub>
+</p>
 
 - **Chat.** Ask for something in plain words. Your local model takes it first. Under each reply a quiet line says
   who did the work and why (for example "Local · Qwen3.6 35B-A3B", or "Claude · after tests failed"). Anything with
@@ -157,6 +204,18 @@ Tandem never stores passwords or tokens. The provider's own tools keep the crede
 them. `tandem claude verify` makes one free request to prove it works.
 
 ## How routing works
+
+```mermaid
+flowchart LR
+    T([Your task]) --> R1["Rung 1<br/>local model"]
+    R1 -->|done| D([Diff or answer<br/>for you to review])
+    R1 -->|objective failure| R2["Rung 2<br/>local model,<br/>stricter prompt"]
+    R2 -->|done| D
+    R2 -->|objective failure| A{"Use Claude?<br/>(asks you first)"}
+    A -->|yes| R3["Rung 3<br/>Claude gets the task,<br/>the attempt and the reason"]
+    A -->|keep it local| H([Held, stays on<br/>your machine])
+    R3 --> D
+```
 
 ```
 rung 1  local model                      default: cheap first
