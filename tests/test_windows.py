@@ -366,3 +366,49 @@ def test_on_windows_the_window_runs_from_the_windowed_exe(monkeypatch, tmp_path)
     monkeypatch.setattr(desktop.sys, "executable", str(tmp_path / "tandem.com"))
     assert desktop.self_argv("window", "u", windowed=True) == [str(tmp_path / "Tandem.exe"), "window", "u"]
     assert desktop.self_argv("up")[0] == str(tmp_path / "tandem.com")
+
+
+def test_the_window_draws_in_software_on_linux_unless_asked(monkeypatch):
+    """Bundled Qt's OpenGL doesn't match every Linux driver (Bazzite: invisible window, GLX abort): software by
+    default there; TANDEM_WINDOW_GPU=1 opts back in. Windows keeps GPU drawing."""
+    from tandem.system import window
+    for k in ("QT_QUICK_BACKEND", "QT_XCB_GL_INTEGRATION", "QTWEBENGINE_CHROMIUM_FLAGS", "TANDEM_WINDOW_GPU"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setattr(window.sys, "platform", "linux")
+    window._graphics()
+    assert os.environ["QT_QUICK_BACKEND"] == "software" and os.environ["QT_XCB_GL_INTEGRATION"] == "none"
+    assert "--disable-gpu" in os.environ["QTWEBENGINE_CHROMIUM_FLAGS"]
+    for k in ("QT_QUICK_BACKEND", "QT_XCB_GL_INTEGRATION", "QTWEBENGINE_CHROMIUM_FLAGS"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("TANDEM_WINDOW_GPU", "1")
+    window._graphics()
+    assert "QT_QUICK_BACKEND" not in os.environ and "--disable-gpu" not in os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS", "")
+    monkeypatch.delenv("TANDEM_WINDOW_GPU")
+    monkeypatch.setattr(window.sys, "platform", "win32")
+    monkeypatch.delenv("QTWEBENGINE_CHROMIUM_FLAGS", raising=False)
+    window._graphics()
+    assert "--disable-gpu" not in os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS", "")
+
+
+def test_in_a_flatpak_services_start_through_flatpak_run_and_the_menu_entry_is_already_there(monkeypatch):
+    from tandem.system import desktop, service
+    monkeypatch.setenv("FLATPAK_ID", "io.github.kaorii_ako.Tandem")
+    assert service._exe() == "/usr/bin/flatpak run io.github.kaorii_ako.Tandem"
+    assert "already in your app menu" in desktop.install_launcher()
+
+
+def test_a_downloaded_appimage_adds_itself_to_the_app_menu_on_first_run(tmp_path, monkeypatch):
+    """No terminal needed: the first double-click puts Tandem in the app menu (and again if the file moved)."""
+    from types import SimpleNamespace
+    from tandem import cli
+    from tandem.system import desktop
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("APPIMAGE", str(tmp_path / "Tandem.AppImage"))
+    monkeypatch.setenv("TANDEM_NO_WINDOW", "1")
+    monkeypatch.delenv("FLATPAK_ID", raising=False)
+    monkeypatch.setattr(desktop, "ensure_daemon", lambda port: True)
+    monkeypatch.setattr(desktop, "tandem_cmd", lambda: str(tmp_path / "Tandem.AppImage"))
+    monkeypatch.setattr(desktop.platform, "system", lambda: "Linux")
+    assert cli.cmd_app(SimpleNamespace(port=7777, install=False, open=False)) == 0
+    entry = tmp_path / ".local/share/applications/tandem.desktop"
+    assert entry.exists() and "Tandem.AppImage app" in entry.read_text()

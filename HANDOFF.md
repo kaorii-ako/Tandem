@@ -252,6 +252,19 @@ release runs; it could not run Windows itself). Its findings, fixed in c758fd4:
    holds the write lock, and the kill-file poll waits with it. CLI writes are short, so this is rare; moving the
    daemon's writes off the loop (`asyncio.to_thread`) would remove it.
 
+## v0.3.1: the window on Bazzite
+
+First run of the v0.3.0 window on a real Bazzite laptop: a dock icon but no window on Wayland, and X11 aborted with
+"Could not initialize GLX". The OpenGL the bundled Qt finds doesn't match every system's drivers. **Fixed**: on Linux
+the window draws in software by default (`QT_QUICK_BACKEND=software`, `QT_XCB_GL_INTEGRATION=none`, Chromium
+`--disable-gpu`); confirmed working on that laptop. This only concerns the window: llama.cpp is a separate program
+and still uses the GPU. `TANDEM_WINDOW_GPU=1` turns GPU drawing back on; Windows keeps GPU drawing.
+
+Also from that test: an old v0.2.0 service was still holding port 7777, so the new window showed its errors, and
+after it was stopped the window sat on an error page. **Fixed**: a page that fails to load retries every 2 s; a check
+every 5 s restarts the service if it is gone and reloads once it answers (tested by killing the service under an
+open window: it was back within 10 s); opening Tandem again also reloads a window that shows an error.
+
 ## v0.3.0: Tandem's own app window
 
 Tandem now opens in a native window with a built-in Chromium engine (PySide6 / QtWebEngine), like Discord or Slack,

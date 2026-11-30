@@ -33,8 +33,18 @@ def _server_name() -> str:
     return "tandem-window-" + hashlib.sha256(str(home().resolve()).encode()).hexdigest()[:16]
 
 
-def _chromium_flags() -> None:
+def _graphics() -> None:
+    """How the window draws. On Linux it draws in software by default: the OpenGL the bundled Qt finds there
+    does not match every system's drivers (on Bazzite the window stayed invisible on Wayland and X11 aborted
+    with "Could not initialize GLX"). A chat window draws text and cards, so the CPU cost is small, and this
+    only concerns the window: local models (llama.cpp) are a separate program that uses the GPU as before.
+    TANDEM_WINDOW_GPU=1 turns GPU drawing back on."""
     flags = os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS", "")
+    if sys.platform.startswith("linux") and os.environ.get("TANDEM_WINDOW_GPU") != "1":
+        os.environ.setdefault("QT_QUICK_BACKEND", "software")
+        os.environ.setdefault("QT_XCB_GL_INTEGRATION", "none")  # X11: no GLX probe, so no abort
+        if "--disable-gpu" not in flags:
+            flags += " --disable-gpu"
     if hasattr(os, "geteuid") and os.geteuid() == 0 and "--no-sandbox" not in flags:
         flags += " --no-sandbox"  # Chromium refuses to sandbox as root (containers, CI); never the case for a user
     os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = flags.strip()
@@ -43,8 +53,8 @@ def _chromium_flags() -> None:
 def run(url: str, selftest: bool = False) -> int:
     """Open the window on `url` and run until it closes. With `selftest`, load the page, check it, save a
     screenshot in the data folder, print a JSON line and exit (0 when the page loaded)."""
-    _chromium_flags()
-    from PySide6.QtCore import QSettings, QTimer, QUrl
+    _graphics()
+    from PySide6.QtCore import QObject, QSettings, QTimer, QUrl, Signal
     from PySide6.QtGui import QDesktopServices, QIcon, QKeySequence, QShortcut
     from PySide6.QtNetwork import QLocalServer, QLocalSocket
     from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineSettings
@@ -55,7 +65,8 @@ def run(url: str, selftest: bool = False) -> int:
     app.setApplicationName("Tandem")
     app.setApplicationDisplayName("Tandem")
     app.setOrganizationName("Tandem")
-    app.setDesktopFileName("tandem")  # matches tandem.desktop, so docks group the window under Tandem's icon
+    # matches the installed .desktop file (tandem.desktop, or the Flatpak's app ID), so docks show Tandem's icon
+    app.setDesktopFileName(os.environ.get("FLATPAK_ID") or "tandem")
     icon = QIcon(str(resources.path("web", "static", "icon.svg")))
     app.setWindowIcon(icon)
 
@@ -137,13 +148,72 @@ def run(url: str, selftest: bool = False) -> int:
             conn = server.nextPendingConnection()
             conn.waitForReadyRead(300)
             asked = bytes(conn.readAll()).decode(errors="replace").strip()
-            if asked and QUrl(asked).host() in LOCAL_HOSTS and view.url().path() in ("", "/"):
-                view.load(QUrl(asked))
+            if asked and QUrl(asked).host() in LOCAL_HOSTS and (view.url().path() in ("", "/") or failures["n"]):
+                view.load(QUrl(asked))  # also when the window was showing an error
             win.showNormal() if win.isMinimized() else win.show()
             win.raise_()
             win.activateWindow()
 
         server.newConnection.connect(bring_to_front)
+
+    # The service can be missing (stopped, restarting, an old copy still holding the port when this one opened).
+    # A page that fails to load retries every 2 s, and the service is started again if nothing answers.
+    failures = {"n": 0, "starting": False}
+
+    def start_service():
+        if failures["starting"]:
+            return
+        failures["starting"] = True
+        import threading
+
+        def go():
+            try:
+                from . import desktop
+                desktop.ensure_daemon(QUrl(url).port() or 7777)
+            finally:
+                failures["starting"] = False
+        threading.Thread(target=go, daemon=True).start()
+
+    def after_load(ok: bool):
+        if ok or selftest:
+            failures["n"] = 0
+            return
+        failures["n"] += 1
+        if failures["n"] in (2, 10, 30):
+            start_service()
+        QTimer.singleShot(2000, view.reload)
+
+    page.loadFinished.connect(after_load)
+
+    # ...and a quiet check every 5 s while the window is open: if the service went away under a loaded page,
+    # start it again and reload once it answers.
+    health = {"down": False}
+
+    class Bridge(QObject):
+        back = Signal()  # emitted from the checking thread; Qt runs the reload on the window's thread
+
+    bridge = Bridge(win)
+    bridge.back.connect(view.reload)
+
+    def check():
+        import threading
+
+        def go():
+            from . import desktop
+            port = QUrl(url).port() or 7777
+            if desktop.up(port):
+                if health["down"]:
+                    health["down"] = False
+                    bridge.back.emit()  # back: show the live app again
+                return
+            health["down"] = True
+            start_service()
+        threading.Thread(target=go, daemon=True).start()
+
+    if not selftest:
+        beat = QTimer(win)
+        beat.timeout.connect(check)
+        beat.start(5000)
 
     result = {"ok": False}
     if selftest:
