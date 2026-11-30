@@ -1,0 +1,171 @@
+"""Tandem's own app window: a native window (Qt) with a built-in Chromium engine (QtWebEngine), the way Discord
+or Slack ship theirs. No address bar, no tabs, its own icon in the taskbar and dock, and nothing to install
+besides Tandem.
+
+The window only shows the app; the background service (`tandem up`) keeps agents running when it is closed.
+One window per data folder: opening Tandem again brings the existing window to the front. Links to anything
+other than Tandem itself open in your normal browser.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import sys
+from pathlib import Path
+
+from ..config import home
+from .. import resources
+
+LOCAL_HOSTS = {"127.0.0.1", "localhost"}
+
+
+def available() -> bool:
+    """Is the built-in engine here? (Always in the packaged app; optional when running from source.)"""
+    try:
+        import PySide6.QtWebEngineWidgets  # noqa: F401
+        return True
+    except Exception:  # noqa: BLE001 (missing package, or a Qt library the system lacks)
+        return False
+
+
+def _server_name() -> str:
+    return "tandem-window-" + hashlib.sha256(str(home().resolve()).encode()).hexdigest()[:16]
+
+
+def _chromium_flags() -> None:
+    flags = os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS", "")
+    if hasattr(os, "geteuid") and os.geteuid() == 0 and "--no-sandbox" not in flags:
+        flags += " --no-sandbox"  # Chromium refuses to sandbox as root (containers, CI); never the case for a user
+    os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = flags.strip()
+
+
+def run(url: str, selftest: bool = False) -> int:
+    """Open the window on `url` and run until it closes. With `selftest`, load the page, check it, save a
+    screenshot in the data folder, print a JSON line and exit (0 when the page loaded)."""
+    _chromium_flags()
+    from PySide6.QtCore import QSettings, QTimer, QUrl
+    from PySide6.QtGui import QDesktopServices, QIcon, QKeySequence, QShortcut
+    from PySide6.QtNetwork import QLocalServer, QLocalSocket
+    from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineSettings
+    from PySide6.QtWebEngineWidgets import QWebEngineView
+    from PySide6.QtWidgets import QApplication, QMainWindow
+
+    app = QApplication.instance() or QApplication([sys.argv[0]])
+    app.setApplicationName("Tandem")
+    app.setApplicationDisplayName("Tandem")
+    app.setOrganizationName("Tandem")
+    app.setDesktopFileName("tandem")  # matches tandem.desktop, so docks group the window under Tandem's icon
+    icon = QIcon(str(resources.path("web", "static", "icon.svg")))
+    app.setWindowIcon(icon)
+
+    # one window per data folder: a second launch hands over its URL and exits
+    name = _server_name()
+    if not selftest:
+        probe = QLocalSocket()
+        probe.connectToServer(name)
+        if probe.waitForConnected(300):
+            probe.write(url.encode())
+            probe.flush()
+            probe.waitForBytesWritten(300)
+            probe.disconnectFromServer()
+            return 0
+        QLocalServer.removeServer(name)  # a stale socket from a crash
+
+    def external(u: QUrl) -> bool:
+        return u.scheme() in ("http", "https", "mailto") and u.host() not in LOCAL_HOSTS
+
+    class Page(QWebEnginePage):
+        def acceptNavigationRequest(self, u, kind, main_frame):  # noqa: N802 (Qt override)
+            if external(u):
+                QDesktopServices.openUrl(u)  # GitHub, Gmail, a pull request: your normal browser
+                return False
+            return super().acceptNavigationRequest(u, kind, main_frame)
+
+        def createWindow(self, kind):  # noqa: N802 (target=_blank / window.open)
+            return Popup(self.profile(), self)
+
+    class Popup(QWebEnginePage):
+        """A page for links that ask for a new window: it hands the URL to the browser and goes away."""
+        def acceptNavigationRequest(self, u, kind, main_frame):  # noqa: N802
+            if u.isValid() and not u.isEmpty():
+                QDesktopServices.openUrl(u) if external(u) else view.load(u)
+                self.deleteLater()
+            return False
+
+    data = home() / "app-window"
+    data.mkdir(parents=True, exist_ok=True)
+    profile = QWebEngineProfile("tandem", app)
+    profile.setPersistentStoragePath(str(data / "storage"))  # theme and other small preferences survive restarts
+    profile.setCachePath(str(data / "cache"))
+    profile.settings().setAttribute(QWebEngineSettings.WebAttribute.JavascriptCanAccessClipboard, True)
+    profile.downloadRequested.connect(lambda d: d.accept())  # into your Downloads folder
+
+    win = QMainWindow()
+    win.setWindowTitle("Tandem")
+    win.setWindowIcon(icon)
+    win.setMinimumSize(380, 520)
+    view = QWebEngineView(win)
+    page = Page(profile, view)
+    view.setPage(page)
+    win.setCentralWidget(view)
+    page.titleChanged.connect(lambda t: win.setWindowTitle(t or "Tandem"))
+
+    settings = QSettings(str(data / "window.ini"), QSettings.Format.IniFormat)
+    if not selftest and settings.value("geometry"):
+        win.restoreGeometry(settings.value("geometry"))
+    else:
+        win.resize(1320, 880)
+
+    def remember():
+        if not selftest:
+            settings.setValue("geometry", win.saveGeometry())
+
+    app.aboutToQuit.connect(remember)
+    QShortcut(QKeySequence("Ctrl+R"), win, activated=view.reload)
+    QShortcut(QKeySequence("F5"), win, activated=view.reload)
+    QShortcut(QKeySequence("Ctrl+Q"), win, activated=win.close)
+    QShortcut(QKeySequence("Ctrl+="), win, activated=lambda: view.setZoomFactor(min(view.zoomFactor() + 0.1, 3)))
+    QShortcut(QKeySequence("Ctrl+-"), win, activated=lambda: view.setZoomFactor(max(view.zoomFactor() - 0.1, 0.5)))
+    QShortcut(QKeySequence("Ctrl+0"), win, activated=lambda: view.setZoomFactor(1.0))
+
+    if not selftest:
+        server = QLocalServer(app)
+        server.listen(name)
+
+        def bring_to_front():
+            conn = server.nextPendingConnection()
+            conn.waitForReadyRead(300)
+            asked = bytes(conn.readAll()).decode(errors="replace").strip()
+            if asked and QUrl(asked).host() in LOCAL_HOSTS and view.url().path() in ("", "/"):
+                view.load(QUrl(asked))
+            win.showNormal() if win.isMinimized() else win.show()
+            win.raise_()
+            win.activateWindow()
+
+        server.newConnection.connect(bring_to_front)
+
+    result = {"ok": False}
+    if selftest:
+        def loaded(ok: bool):
+            if result.get("done"):
+                return
+            def finish():
+                result.update(done=True, ok=ok, title=page.title(), url=view.url().toString())
+                shot = home() / "window-selftest.png"
+                view.grab().save(str(shot))
+                result["screenshot"] = str(shot)
+                print(json.dumps(result), flush=True)
+                app.exit(0 if ok and page.title() else 1)
+            QTimer.singleShot(1500, finish)  # let the app's scripts draw before the screenshot
+        page.loadFinished.connect(loaded)
+
+        def timeout():
+            if not result.get("done"):
+                print(json.dumps({"ok": False, "error": "page did not load in 60 s", "url": url}), flush=True)
+                app.exit(1)
+        QTimer.singleShot(60000, timeout)
+
+    view.load(QUrl(url))
+    win.show()
+    return app.exec()

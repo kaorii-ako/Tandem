@@ -19,10 +19,10 @@ if (-not (Test-Path "$Venv\Scripts\python.exe")) {
 }
 $Py = "$Venv\Scripts\python.exe"
 if (Get-Command uv -ErrorAction SilentlyContinue) {
-  uv pip install -q --python $Py . "pyinstaller>=6.10"   # uv-made venvs have no pip
+  uv pip install -q --python $Py ".[desktop]" "pyinstaller>=6.10"   # uv-made venvs have no pip
 } else {
   & $Py -m pip install -q --upgrade pip
-  & $Py -m pip install -q . "pyinstaller>=6.10"
+  & $Py -m pip install -q ".[desktop]" "pyinstaller>=6.10"
 }
 if ($LASTEXITCODE) { throw "installing Tandem and PyInstaller failed" }
 
@@ -55,6 +55,11 @@ $r = Invoke-WebRequest "http://127.0.0.1:$Port/static/app.html" -UseBasicParsing
 if ($r.StatusCode -ne 200) { throw "/static/app.html returned $($r.StatusCode)" }
 $r = Invoke-WebRequest "http://127.0.0.1:$Port/onboarding" -UseBasicParsing
 if ($r.Content -notmatch "Set up Tandem") { throw "onboarding page content missing" }
+# the app window (built-in engine) loads the app
+$env:QT_QPA_PLATFORM = "offscreen"
+$w = & "$App\tandem.com" window "http://127.0.0.1:$Port/onboarding" --selftest 2>&1 | Out-String
+Remove-Item Env:QT_QPA_PLATFORM
+if ($w -notmatch '"ok": true') { Write-Host $w; throw "the app window did not load the app" }
 # the kill switch without SIGUSR1: engage from another process, check the daemon sees it, release
 & "$App\tandem.com" kill
 Start-Sleep -Milliseconds 500

@@ -1,5 +1,6 @@
-"""Tandem as a desktop app: its own window (a chromeless app window of a Chromium-family browser you
-already have) and an entry in your application menu. Falls back to your default browser."""
+"""Tandem as a desktop app: its own window (system/window.py: a native window with a built-in Chromium engine)
+and an entry in your application menu. Without that engine (from source, no `[desktop]` extra) it uses a
+Chromium-family browser's app window, then your default browser."""
 from __future__ import annotations
 
 import os
@@ -68,11 +69,26 @@ def up(port: int) -> bool:
         return False
 
 
-def daemon_argv(port: int) -> list[str]:
-    """How to start `tandem up` from this install: the frozen app's own binary, or this Python."""
+def self_argv(*args: str, windowed: bool = False) -> list[str]:
+    """How to run this install of Tandem with `args`: the AppImage file, the frozen app's binary, or this
+    Python. `windowed` picks Tandem.exe over the console tandem.com on Windows, so no console flashes up."""
+    import os
+    appimage = os.environ.get("APPIMAGE")
+    if resources.frozen() and appimage and os.path.isfile(appimage):
+        return [appimage, *args]
     if resources.frozen():
-        return [sys.executable, "up", "--port", str(port)]
-    return [sys.executable, "-m", "tandem.cli", "up", "--port", str(port)]
+        exe = Path(sys.executable)
+        if windowed and platform.system() == "Windows" and exe.with_name("Tandem.exe").exists():
+            exe = exe.with_name("Tandem.exe")
+        return [str(exe), *args]
+    return [sys.executable, "-m", "tandem.cli", *args]
+
+
+def daemon_argv(port: int) -> list[str]:
+    """How to start `tandem up` from this install. From an AppImage this runs the AppImage file again, never the
+    binary inside it: the mount it runs from (/tmp/.mount_*) goes away as soon as the program that opened it exits,
+    and a service started from it would lose its own files ("Internal Server Error" on a page it hadn't read)."""
+    return self_argv("up", "--port", str(port))
 
 
 def ensure_daemon(port: int) -> bool:
@@ -91,6 +107,12 @@ def ensure_daemon(port: int) -> bool:
 
 
 def open_window(url: str) -> str:
+    """Tandem's own window (built-in engine) when it is here; else a Chromium-family browser's app window."""
+    from . import window
+    if window.available() and not os.environ.get("TANDEM_BROWSER_WINDOW"):
+        subprocess.Popen(self_argv("window", url, windowed=True), stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, **spawn_kwargs(detached=True))
+        return "opened the Tandem window"
     found = app_browser()
     if not found:
         webbrowser.open(url)

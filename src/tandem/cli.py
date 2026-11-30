@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 import json
+import os
 import sys
 
 from . import audit, config, db, killswitch, tasks
@@ -854,8 +855,25 @@ def cmd_app(a) -> int:
     if not desktop.ensure_daemon(port):
         print(f"Tandem didn't start; see {config.home() / 'tandem.log'}")
         return 1
+    if os.environ.get("TANDEM_NO_WINDOW"):  # smoke tests: start the service the way the launcher does, no window
+        print(desktop.daemon_url(port))
+        return 0
     print(desktop.open_window(desktop.daemon_url(port) + ("/app" if cfg.configured else "/onboarding")))
     return 0
+
+
+def cmd_window(a) -> int:
+    """Tandem's own app window (normally started by `tandem app`, not by hand)."""
+    from .system import desktop, window
+    if not window.available():
+        print("The built-in window needs PySide6 with QtWebEngine (it ships in the packaged app). "
+              "From source: uv pip install -e '.[desktop]'")
+        return 1
+    url = a.url or desktop.daemon_url(a.port or config.load().daemon.port)
+    if not a.selftest and not desktop.ensure_daemon(int(url.rsplit(":", 1)[1].split("/")[0])):
+        print(f"Tandem didn't start; see {config.home() / 'tandem.log'}")
+        return 1
+    return window.run(url, selftest=a.selftest)
 
 
 def cmd_selftest(a) -> int:
@@ -902,6 +920,12 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="tandem", description="Local models do the legwork. Claude steps in when it matters.")
     p.add_argument("--version", action="version", version=f"tandem {resources.version()}")
     sub = p.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("window", help="Tandem's own app window (what `tandem app` opens)")
+    s.add_argument("url", nargs="?", help="page to open (default: the app)")
+    s.add_argument("--port", type=int)
+    s.add_argument("--selftest", action="store_true", help="load the page, save a screenshot, exit (packaging checks)")
+    s.set_defaults(fn=cmd_window)
+
     s = sub.add_parser("selftest", help="check a packaged build: bundled files and the sqlite-vec extension")
     s.set_defaults(fn=cmd_selftest)
     s = sub.add_parser("stop", help="quit the background service cleanly (agents stop; sandboxes are kept)")

@@ -20,9 +20,9 @@ if [ ! -x build/venv/bin/python ]; then
 fi
 PY="$ROOT/build/venv/bin/python"
 if command -v uv >/dev/null; then
-  uv pip install -q --python "$PY" . "pyinstaller>=6.10"
+  uv pip install -q --python "$PY" ".[desktop]" "pyinstaller>=6.10"
 else
-  "$PY" -m pip install -q . "pyinstaller>=6.10"
+  "$PY" -m pip install -q ".[desktop]" "pyinstaller>=6.10"
 fi
 
 echo "== Freeze with PyInstaller (one folder)"
