@@ -48,6 +48,13 @@ jobs:
             libxtst6 libxkbfile1 libfontconfig1 libdbus-1-3 libxcb-cursor0 libasound2t64
           scripts/build_appimage.sh
 
+      - name: Build and smoke-test the Flatpak (installs by double-click on Bazzite / Fedora)
+        if: matrix.kind == 'appimage'
+        run: |
+          sudo apt-get install -y -q flatpak flatpak-builder dbus-user-session
+          # a session bus, as on a desktop: flatpak-spawn --host (git, podman on the system) needs one
+          dbus-run-session -- scripts/build_flatpak.sh
+
       - name: Build and smoke-test the Windows installer and portable zip
         if: matrix.kind == 'windows'
         shell: pwsh
@@ -67,6 +74,8 @@ jobs:
           path: |
             build/Tandem-*.AppImage
             build/Tandem-*.AppImage.sha256
+            build/Tandem-*.flatpak
+            build/Tandem-*.flatpak.sha256
             build/Tandem-*-windows-x64-setup.exe
             build/Tandem-*-windows-x64-setup.exe.sha256
             build/Tandem-*-windows-x64-portable.zip

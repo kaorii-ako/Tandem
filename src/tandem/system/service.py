@@ -20,8 +20,10 @@ def _exe() -> str:
     """The `tandem` of this install (its venv), not whichever one is first on PATH; menus and services have no venv."""
     from pathlib import Path
     from .. import resources
+    import os
+    if os.environ.get("FLATPAK_ID"):  # inside the sandbox: systemd and Task Scheduler start it from the host
+        return f"/usr/bin/flatpak run {os.environ['FLATPAK_ID']}"
     if resources.frozen():
-        import os
         if os.environ.get("APPIMAGE"):  # the AppImage file itself, not its temporary mount
             return os.environ["APPIMAGE"]
         if platform.system() == "Windows":  # the windowed Tandem.exe: starts the daemon without a console
