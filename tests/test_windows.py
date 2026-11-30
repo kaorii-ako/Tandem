@@ -366,3 +366,25 @@ def test_on_windows_the_window_runs_from_the_windowed_exe(monkeypatch, tmp_path)
     monkeypatch.setattr(desktop.sys, "executable", str(tmp_path / "tandem.com"))
     assert desktop.self_argv("window", "u", windowed=True) == [str(tmp_path / "Tandem.exe"), "window", "u"]
     assert desktop.self_argv("up")[0] == str(tmp_path / "tandem.com")
+
+
+def test_the_window_draws_in_software_on_linux_unless_asked(monkeypatch):
+    """Bundled Qt's OpenGL doesn't match every Linux driver (Bazzite: invisible window, GLX abort): software by
+    default there; TANDEM_WINDOW_GPU=1 opts back in. Windows keeps GPU drawing."""
+    from tandem.system import window
+    for k in ("QT_QUICK_BACKEND", "QT_XCB_GL_INTEGRATION", "QTWEBENGINE_CHROMIUM_FLAGS", "TANDEM_WINDOW_GPU"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setattr(window.sys, "platform", "linux")
+    window._graphics()
+    assert os.environ["QT_QUICK_BACKEND"] == "software" and os.environ["QT_XCB_GL_INTEGRATION"] == "none"
+    assert "--disable-gpu" in os.environ["QTWEBENGINE_CHROMIUM_FLAGS"]
+    for k in ("QT_QUICK_BACKEND", "QT_XCB_GL_INTEGRATION", "QTWEBENGINE_CHROMIUM_FLAGS"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("TANDEM_WINDOW_GPU", "1")
+    window._graphics()
+    assert "QT_QUICK_BACKEND" not in os.environ and "--disable-gpu" not in os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS", "")
+    monkeypatch.delenv("TANDEM_WINDOW_GPU")
+    monkeypatch.setattr(window.sys, "platform", "win32")
+    monkeypatch.delenv("QTWEBENGINE_CHROMIUM_FLAGS", raising=False)
+    window._graphics()
+    assert "--disable-gpu" not in os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS", "")
