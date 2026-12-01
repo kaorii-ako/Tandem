@@ -267,9 +267,10 @@ def cmd_up(a) -> int:
     port = a.port or cfg.daemon.port
     from .system.procs import InstanceLock
     lock = InstanceLock(config.home() / "daemon.lock")
-    if not lock.acquire() or killswitch.daemon_pid():
+    if not lock.acquire():
         print(f"a Tandem daemon is already running (pid {killswitch.daemon_pid() or '?'})")
         return 1
+    killswitch.pid_file().unlink(missing_ok=True)
     conn = _conn(cfg)
     from .notify import Notifier
     from .proposals import Proposer

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Smoke-test a built Tandem (the AppImage, or the frozen folder's binary): it starts, answers /api/status,
 # serves the app page, loads sqlite-vec, and stops cleanly when asked to quit.
-#   scripts/smoke_test.sh build/Tandem-0.2.0-x86_64.AppImage
+#   scripts/smoke_test.sh build/Tandem-<version>-x86_64.AppImage
 set -euo pipefail
 BIN="$(readlink -f "$1")"
 PORT="${PORT:-7898}"

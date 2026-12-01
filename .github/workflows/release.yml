@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Publish a release with this new tag, e.g. v0.2.0 (empty: build only)"
+        description: "Publish a release with this new tag, e.g. v1.0.0 (empty: build only)"
         required: false
         default: ""
 

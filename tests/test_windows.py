@@ -72,12 +72,29 @@ def test_kill_switch_poke_skips_signals_where_there_are_none(monkeypatch):
 
 def test_daemon_pid_never_uses_os_kill_on_windows(tmp_path, monkeypatch):
     monkeypatch.setattr(procs, "WINDOWS", True)
+    monkeypatch.setenv("TANDEM_HOME", str(tmp_path))
     seen = []
     monkeypatch.setattr(procs, "pid_alive", lambda pid: seen.append(pid) or True)
     monkeypatch.setattr(os, "kill", lambda *a: (_ for _ in ()).throw(AssertionError("os.kill would terminate it")))
+
+    class HeldLock:
+        def __init__(self, path):
+            pass
+
+        def acquire(self):
+            return False
+
+    monkeypatch.setattr(procs, "InstanceLock", HeldLock)
     killswitch.pid_file().parent.mkdir(parents=True, exist_ok=True)
     killswitch.pid_file().write_text("4242")
     assert killswitch.daemon_pid() == 4242 and seen == [4242]
+
+
+def test_daemon_pid_ignores_stale_pid_when_instance_lock_is_free(tmp_path, monkeypatch):
+    monkeypatch.setenv("TANDEM_HOME", str(tmp_path))
+    monkeypatch.setattr(procs, "pid_alive", lambda pid: True)
+    killswitch.pid_file().write_text("3")
+    assert killswitch.daemon_pid() is None
 
 
 # ---------- child processes ----------
