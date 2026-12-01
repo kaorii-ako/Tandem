@@ -10,6 +10,7 @@ const S = {
   thread: null, threads: [], data: null, space: store.get("space") || "", sig: "",
   opts: { scope: null, private: false, team: false, review: false, criteria: [] },
   local: new Map(),  // thread id (or "new") -> cards this browser added (stock cards, the interview); not saved
+  threadQuery: "", threadResults: null,
   sse: false, pushedSheet: false,
 };
 const KEY = (t) => t || "new";
@@ -17,13 +18,13 @@ const KEY = (t) => t || "new";
 // ---------- theme ----------
 
 function setTheme(v) {
-  store.set("theme", v === "system" ? null : v);
+  store.set("theme", v);
   applyTheme();
 }
 function applyTheme() {
   const v = store.get("theme");
-  if (v === "light" || v === "dark") document.documentElement.dataset.theme = v;
-  else delete document.documentElement.dataset.theme;
+  if (v === "system") delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = v === "light" ? "light" : "dark";
 }
 applyTheme();
 
@@ -99,6 +100,9 @@ function renderTop() {
   $("#model-line").textContent = s.local_model ? `${s.local_model}${s.claude_model ? (s.user?.admin ? " · Claude asks first" : "") : " · local only"}` : "";
   const mb = $("#menu-btn");
   if (S.user.public && S.user.name) { fill(mb, h("span", { class: "initial", "aria-hidden": "true" }, S.user.name[0].toUpperCase())); }
+  $("#rail-avatar").textContent = S.user.name?.[0]?.toUpperCase() || "T";
+  $("#sidebar-user-name").textContent = S.user.name || "Tandem workspace";
+  renderWorkspace();
 }
 
 $("#brand").addEventListener("click", () => newChat());
@@ -194,18 +198,67 @@ $("#space-btn").addEventListener("click", (e) => spacePopover(e.currentTarget));
 
 // ---------- chats ----------
 
-async function loadThreads(q = "") {
+async function loadThreads(q = "", { sidebar = true } = {}) {
   const d = await api(`/api/threads?limit=20&q=${encodeURIComponent(q)}`).catch(() => ({ threads: [] }));
   if (!q) S.threads = d.threads;
+  if (sidebar) {
+    S.threadResults = d.threads;
+    renderThreadList(d.threads, q);
+  }
   return d.threads;
 }
+
+function renderThreadList(threads = S.threadResults || S.threads, query = S.threadQuery) {
+  const list = $("#thread-list");
+  if (!list) return;
+  if (!threads.length) {
+    fill(list, h("li", { class: "thread-empty" }, query ? "No chats match that search." : "Your chats will show up here."));
+    return;
+  }
+  fill(list, ...threads.map((t) => {
+    const space = S.spaces.find((x) => x.id === t.space_id);
+    const detail = [space?.name, `${t.messages || 0} messages`].filter(Boolean).join(" · ");
+    return h("li", {}, h("button", { type: "button", class: `thread-item${t.id === S.thread ? " current" : ""}`,
+      "aria-current": t.id === S.thread ? "page" : null, onclick: () => go(`#chat/${t.id}`) },
+    h("span", { class: "thread-avatar", "aria-hidden": "true" }, icon(space ? `kind-${space.kind || "general"}` : "chat")),
+    h("span", { class: "thread-copy" }, h("span", { class: "thread-title" }, t.title),
+      h("span", { class: "thread-detail" }, detail || "Tandem chat"))));
+  }));
+}
+
+function renderWorkspace() {
+  const thread = S.threads.find((t) => t.id === S.thread);
+  $("#chat-title").textContent = thread?.title || "New chat";
+  const status = S.status || {};
+  const indicator = $("#agent-indicator");
+  const state = status.killed ? "Paused" : status.daemon ? "Ready" : "Offline";
+  const model = status.local_model || status.provider || "Model not configured";
+  $("#agent-state").textContent = state;
+  $("#agent-model").textContent = model;
+  $(".agent-badge").setAttribute("aria-label", `Tandem agent · ${state} · ${model}`);
+  indicator.classList.toggle("offline", !status.daemon || status.killed);
+  indicator.title = `Agent ${state.toLowerCase()}`;
+  renderThreadList();
+}
+
+$("#thread-new").addEventListener("click", () => newChat());
+$("#thread-new-list").addEventListener("click", () => newChat());
+$("#thread-search").addEventListener("input", (e) => {
+  S.threadQuery = e.currentTarget.value;
+  clearTimeout(S.threadSearchTimer);
+  S.threadSearchTimer = setTimeout(() => loadThreads(S.threadQuery), 120);
+});
+$("#nav-activity").addEventListener("click", () => go("#activity"));
+$("#nav-spaces").addEventListener("click", () => go("#settings/spaces"));
+$("#nav-memory").addEventListener("click", () => go("#settings/memory"));
+$("#nav-settings").addEventListener("click", () => go("#settings"));
 
 function chatsPopover(anchor) {
   popover(anchor, (el, close) => {
     const input = h("input", { type: "search", placeholder: "Search chats", "aria-label": "Search chats", autofocus: true });
     const list = h("div", { class: "menu", role: "menu" });
     const load = async () => {
-      const ths = await loadThreads(input.value);
+      const ths = await loadThreads(input.value, { sidebar: false });
       fill(list, ...(ths.length ? ths.map((t) => h("button", { type: "button", role: "menuitem", class: `mitem${t.id === S.thread ? " current" : ""}`,
         onclick: () => { close(); go(`#chat/${t.id}`); } }, icon("chat"), h("span", { class: "mlabel" }, t.title),
         h("span", { class: "mhint" }, S.spaces.find((x) => x.id === t.space_id)?.name || ""))) : [h("p", { class: "muted small pad" }, "No chats yet.")]),
@@ -222,9 +275,14 @@ function chatsPopover(anchor) {
 function newChat({ keepSpace = false } = {}) {
   S.thread = null; S.threadSpace = null; S.data = null; S.sig = "";
   S.opts.criteria = [];
+  clearTimeout(S.threadSearchTimer);
+  S.threadQuery = "";
+  S.threadResults = null;
+  $("#thread-search").value = "";
   history.replaceState(null, "", "#chat");
   if (!keepSpace) renderTop();
   renderChat(true);
+  renderWorkspace();
   $("#msg").focus();
 }
 
@@ -235,12 +293,19 @@ async function openThread(id) {
   const th = S.threads.find((t) => t.id === id) || (await loadThreads()).find((t) => t.id === id);
   S.threadSpace = th?.space_id || "";
   if (th && th.space_id !== undefined && (th.space_id || "") !== S.space) setSpace(th.space_id || "", { quiet: true });
+  renderWorkspace();
 }
 
 // ---------- the conversation ----------
 
 let observer = null;
 const visibleTasks = new Set();
+
+function agentMessage(content, id = null) {
+  return h("div", { class: "msg agent", id },
+    h("span", { class: "agent-avatar", "aria-hidden": "true" }, mark("mark")),
+    h("div", { class: "agent-content" }, content));
+}
 
 async function refresh(force = false) {
   try {
@@ -276,6 +341,7 @@ async function refresh(force = false) {
 function renderChat(resetScroll) {
   const box = $("#convo");
   const d = S.data;
+  renderWorkspace();
   const local = S.local.get(KEY(S.thread)) || [];
   const empty = !S.thread || (!d?.messages?.length && !local.length);
   document.body.classList.toggle("empty", empty);
@@ -285,12 +351,12 @@ function renderChat(resetScroll) {
   const items = [...d.messages.map((m) => ({ at: m.created_at, m })), ...local.map((c) => ({ at: c.at, c }))]
     .sort((a, b) => a.at.localeCompare(b.at));
   for (const it of items) {
-    if (it.c) { out.push(h("div", { class: "msg agent" }, it.c.build())); continue; }
+    if (it.c) { out.push(agentMessage(it.c.build())); continue; }
     const m = it.m;
     if (m.role === "user") out.push(userMsg(m));
-    if (m.role === "note") out.push(h("div", { class: "msg agent" }, noteCard(m)));
+    if (m.role === "note") out.push(agentMessage(noteCard(m)));
     const t = m.task_id && d.tasks[m.task_id];
-    if (t && (m.role === "user" || m.role === "agent")) out.push(h("div", { class: "msg agent", id: `t-${t.id}` }, cards.taskReply(t, m)));
+    if (t && (m.role === "user" || m.role === "agent")) out.push(agentMessage(cards.taskReply(t, m), `t-${t.id}`));
   }
   // ideas are not about any one chat: show them in your newest chat only (they always wait in Activity too)
   if (!S.threads.length || S.threads[0].id === S.thread) for (const p of d.proposals) out.push(h("div", { class: "msg agent" }, cards.proposalCard(p)));
@@ -376,8 +442,12 @@ let todayToken = 0;
 async function renderEmpty() {
   const box = $("#convo");
   const sp = S.spaces.find((x) => x.id === S.space);
-  const greet = { life: "What should we sort out today?", dev: "What are we building?", stocks: "Which stock should we look at?" }[sp?.kind] || "What should Tandem work on?";
-  const hero = h("div", { class: "hero" }, h("h1", { class: "greet" }, greet), h("div", { id: "today-slot" }));
+  const greet = { life: "What should we sort out today?", dev: "What are we building?", stocks: "What should I look into?" }[sp?.kind] || "What can your agent take on?";
+  const hero = h("div", { class: "hero" },
+    h("span", { class: "hero-mark", "aria-hidden": "true" }, mark("mark")),
+    h("h1", { class: "greet" }, greet),
+    h("p", { class: "hero-copy" }, "Give Tandem a task. It can plan, use your configured tools, and keep working in the background. Review changes and approvals before they take effect."),
+    h("div", { id: "today-slot" }));
   fill(box, hero);
   renderSend();
   const my = ++todayToken;
@@ -486,7 +556,7 @@ async function sendText(text, fromComposer = false) {
       S.thread = r.thread_id; S.threadSpace = S.space; store.set("thread", r.thread_id);
       history.replaceState(null, "", `#chat/${r.thread_id}`);
     }
-    await loadThreads();  // keeps "newest chat" current, so ideas follow the chat you just used
+    await loadThreads(S.threadQuery);  // keeps "newest chat" current, so ideas follow the chat you just used
     await refresh(true);
     if (wasEmpty) settleDock(first);
   } catch (x) { say(x.message); localNote(`That didn't go through: ${x.message}`); }
@@ -512,7 +582,7 @@ function addLocal(build) {
   S.sig = "";
   if (!S.thread) {  // a card in a brand-new chat: show it without making a thread
     document.body.classList.remove("empty");
-    fill($("#convo"), ...list.map((c) => h("div", { class: "msg agent" }, c.build())));
+    fill($("#convo"), ...list.map((c) => agentMessage(c.build())));
     renderTray();
   } else renderChat(false);
   scrollTo({ top: document.documentElement.scrollHeight, behavior: reduceMotion.matches ? "auto" : "smooth" });
@@ -665,7 +735,7 @@ async function stockCmd(kind, arg = "") {
       if (S.local.has("new")) { S.local.set(r.thread_id, S.local.get("new")); S.local.delete("new"); }
       S.thread = r.thread_id; S.threadSpace = S.space || ""; store.set("thread", r.thread_id);
       history.replaceState(null, "", `#chat/${r.thread_id}`);
-      loadThreads();
+      loadThreads(S.threadQuery);
     }
     S.sig = "";
     await refresh(true);
@@ -760,7 +830,7 @@ async function openPalette(prefix = "") {
   input.value = prefix;
   if (!pal.open) pal.showModal();
   input.focus();
-  const [board, ths] = await Promise.all([api("/api/board").catch(() => ({})), loadThreads()]);
+  const [board, ths] = await Promise.all([api("/api/board").catch(() => ({})), loadThreads("", { sidebar: false })]);
   const tasks = Object.values(board).flat().filter((t) => !t.parent_id);
   const groups = () => [
     ...availableCommands().map((c) => ({ g: "Commands", label: `/${c.name}${c.arg ? ` ${c.arg}` : ""}`, hint: c.hint, run: () => (c.arg ? prefill(`/${c.name} `) : c.run("")) })),

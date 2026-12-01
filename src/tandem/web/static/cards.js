@@ -34,7 +34,7 @@ export function taskReply(t, m, opts = {}) {
   const author = m.role === "agent" ? h("p", { class: "author" }, m.text) : null;
   if (author) body.append(author);
   const tools = h("div", { class: "reply-tools" });
-  if (t.status === "queued") body.append(statusLine(t, "Waiting for a free agent"));
+  if (t.status === "queued") body.append(statusLine(t, "Agent is queued and will start when a worker is available"));
   if (t.status === "running") body.append(runningLine(t));
   for (const id of decidedFor.get(t.id) || []) {
     if (!(t.approvals || []).some((a) => a.id === id)) body.append(h("p", { class: "decided" }, icon("check"), decided.get(id)));
@@ -75,7 +75,7 @@ export function runningLine(t) {
   const steps = Object.values(t.steps || {}).reduce((a, n) => a + n, 0);
   const what = steps ? `plan step ${(t.steps.done || 0) + 1} of ${steps}` : `step ${(t.run?.steps || 0) + 1}`;
   const el = h("p", { class: "statusline running", "data-since": t.run?.started_at || t.updated_at },
-    h("span", { class: "pulse", "aria-hidden": "true" }), `Working · ${what} · `, h("span", { class: "tick" }, elapsed(t.updated_at)));
+    h("span", { class: "pulse", "aria-hidden": "true" }), `Agent working · ${what} · `, h("span", { class: "tick" }, elapsed(t.updated_at)));
   return el;
 }
 

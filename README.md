@@ -83,8 +83,9 @@ tandem service install    # optional: start Tandem at login (systemd user unit /
 
 ## The app
 
-Tandem opens in its own window to one screen: a thin top bar, one conversation and a box to type in. There is no
-sidebar and no tabs. Everything else is a card in the chat, a command, or one of two sheets.
+Tandem opens in its own window to a dark, agent-first chat: searchable conversation history on the left and a wide
+conversation with the live agent in the center. Give it a task and Tandem runs it through the configured model and
+tools, showing execution status, approvals and reviewable changes in the conversation.
 
 <table>
   <tr>
@@ -135,8 +136,11 @@ sidebar and no tabs. Everything else is a card in the chat, a command, or one of
   changes to review (Dev); the market, the paper account, setups and price alerts (Stocks). A source that isn't
   connected is left out, never filled in. In a Life space, "remind me …" or "todo …" becomes a Linear issue after
   one approval (or a local reminder if Linear isn't connected). Agent reports arrive in their space's chat.
-- **Chats.** Start a new chat from the mark in the top bar (Ctrl/Cmd+Shift+O); find old ones under **Chats** in the
-  menu or in the command palette (Ctrl/Cmd+K), which searches commands, chats, tasks, spaces and settings.
+- **Chats.** Start a new chat from **New chat** or the Tandem mark (Ctrl/Cmd+Shift+O); search recent chats in the
+  sidebar or use the command palette (Ctrl/Cmd+K), which searches commands, chats, tasks, spaces and settings.
+- **Agent work.** Every chat request creates a real background task handled by Tandem's configured model and tool
+  harness. The conversation shows queued/running status, approvals, results and reviewable changes; open Details or
+  Activity for the execution history and plan steps.
 - **Activity** (the needs-you count, `/tasks`, or the menu): approvals, tasks waiting for Claude and ideas at the
   top, then running and recent tasks with their full attempt history, route reasons and diffs.
 - **Settings** (Ctrl/Cmd+, or the menu): one page with General (theme, harness, Claude, sign-in, ask-first,

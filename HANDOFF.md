@@ -8,9 +8,10 @@ asking again.
 
 ## Where things stand
 
-- **The app is one screen**: a thin top bar, one centered conversation, one composer. No sidebar, tab bar, status
-  band or side panel at any width. Everything else is an inline card, a slash command, the "+" menu, the command
-  palette (Ctrl/Cmd+K), the menu button, or one of two sheets (Activity, Settings). See the coverage checklist below.
+- **Current UI:** a dark, Grok-inspired agent chat with searchable history on the left, live agent/model status in
+  the header, and real task progress, approvals and reviewable changes inline in the conversation. Activity,
+  Spaces, Memory and Settings remain available from the history sidebar; the conversation takes the full screen on
+  phones.
 - **New backend (additive, migration 9)**: chats (`threads`, `chat.thread_id`; old messages went into one chat
   titled "Earlier"), space `kind` and `tint`, task `criteria` ("done when"), `playbooks`. New endpoints:
   `GET/POST /api/threads`, `POST /api/threads/{id}`, `GET /api/chat?thread=`, `POST /api/tasks/{id}/cancel`,
@@ -343,8 +344,9 @@ daemon, `tandem stop`). Still to check by hand on a Windows 10/11 PC:
 - **Reference:** Linger (github.com/simplexai-labs/linger) and LifeOS (github.com/danielmiessler/LifeOS): ideas
   only. No code, branding, look, wording or colors from Linger; none of LifeOS's invented terms in the UI. Both are
   credited in DESIGN.md as inspirations.
-- **UI:** single-screen, minimalist chat (Grok-style): one conversation, one composer, no tab bar, no side panels.
-  New features must be a message, card, command, "+" option, palette entry or Settings section.
+- **UI:** the user's latest request for a Grok-style dark agent bot supersedes the earlier collaboration workspace.
+  Keep Tandem's own branding and capabilities, center the conversation, and show real agent execution rather than
+  simulated activity.
 - **Downloads:** Windows installer + portable Tandem.exe; Linux x86_64 AppImage (Bazzite and Ubuntu 22.04+).
 - **Alerts:** Discord DM (bot), Telegram bot, phone push via ntfy. DM when the system or a task has a problem, an
   approval is waiting, or Claude is needed.

@@ -65,12 +65,21 @@
 
 <header class="topbar">
   <button class="brand" id="brand" type="button" title="New chat (Ctrl Shift O)"><svg class="mark" aria-hidden="true"><use href="#i-mark"/></svg><span>Tandem</span><span class="visually-hidden">: new chat</span></button>
-  <button class="space-btn" id="space-btn" type="button" aria-haspopup="dialog" aria-expanded="false" hidden><span id="space-name">No space</span><svg aria-hidden="true"><use href="#i-chevron"/></svg><span class="visually-hidden">: change space</span></button>
-  <div class="tb-right">
-    <button class="running" id="running" type="button" data-align="end" hidden aria-haspopup="dialog" aria-expanded="false"><span class="pulse" aria-hidden="true"></span><span id="running-text">Working</span></button>
-    <button class="ibtn stopall" id="stop-all" type="button" aria-label="Stop all agents" title="Stop all agents (Ctrl Shift .)"><svg aria-hidden="true"><use href="#i-stopall"/></svg></button>
-    <button class="needs" id="needs" type="button" hidden aria-label="Things that need you"><span id="needs-n">0</span><span class="needs-l" aria-hidden="true">need you</span></button>
-    <button class="ibtn menubtn" id="menu-btn" type="button" data-align="end" aria-label="Menu" title="Menu" aria-haspopup="menu" aria-expanded="false"><svg aria-hidden="true"><use href="#i-more"/></svg></button>
+  <div class="topbar-chat">
+    <h2 id="chat-title">New chat</h2>
+    <div class="agent-badge" aria-label="Tandem agent">
+      <span class="agent-indicator" id="agent-indicator" aria-hidden="true"></span>
+      <span class="agent-badge-name">Agent</span>
+      <span class="agent-state" id="agent-state">Connecting</span>
+      <span class="agent-model" id="agent-model">Connecting…</span>
+    </div>
+    <button class="space-btn" id="space-btn" type="button" aria-haspopup="dialog" aria-expanded="false" hidden><span id="space-name">No space</span><svg aria-hidden="true"><use href="#i-chevron"/></svg><span class="visually-hidden">: change space</span></button>
+    <div class="tb-right">
+      <button class="running" id="running" type="button" data-align="end" hidden aria-haspopup="dialog" aria-expanded="false"><span class="pulse" aria-hidden="true"></span><span id="running-text">Working</span></button>
+      <button class="ibtn stopall" id="stop-all" type="button" aria-label="Stop all agents" title="Stop all agents (Ctrl Shift .)"><svg aria-hidden="true"><use href="#i-stopall"/></svg></button>
+      <button class="needs" id="needs" type="button" hidden aria-label="Things that need you"><span id="needs-n">0</span><span class="needs-l" aria-hidden="true">need you</span></button>
+      <button class="ibtn menubtn" id="menu-btn" type="button" data-align="end" aria-label="Menu" title="Menu" aria-haspopup="menu" aria-expanded="false"><svg aria-hidden="true"><use href="#i-more"/></svg></button>
+    </div>
   </div>
 </header>
 <div class="killstrip" id="killstrip" role="alert" hidden>
@@ -80,7 +89,22 @@
 </div>
 <p class="conn-note" id="conn-note" role="status" hidden></p>
 
-<main class="col" id="main">
+<div class="workspace" id="workspace">
+  <aside class="thread-pane" aria-label="Messages">
+    <button class="new-chat" id="thread-new" type="button"><svg aria-hidden="true"><use href="#i-plus"/></svg><span>New chat</span><kbd>Ctrl ⇧ O</kbd></button>
+    <label class="thread-search"><svg aria-hidden="true"><use href="#i-search"/></svg><span class="visually-hidden">Search chats</span><input id="thread-search" type="search" placeholder="Search chats" autocomplete="off"></label>
+    <div class="thread-list-head"><span>Recent chats</span><button class="ibtn tiny" id="thread-new-list" type="button" aria-label="New chat" title="New chat"><svg aria-hidden="true"><use href="#i-plus"/></svg></button></div>
+    <ul class="thread-list" id="thread-list" aria-label="Recent chats"></ul>
+    <nav class="sidebar-nav" aria-label="Workspace navigation">
+      <button class="side-nav-link" id="nav-activity" type="button"><svg aria-hidden="true"><use href="#i-activity"/></svg><span>Activity</span></button>
+      <button class="side-nav-link" id="nav-spaces" type="button"><svg aria-hidden="true"><use href="#i-spaces"/></svg><span>Spaces &amp; agents</span></button>
+      <button class="side-nav-link" id="nav-memory" type="button"><svg aria-hidden="true"><use href="#i-book"/></svg><span>Memory</span></button>
+      <button class="side-nav-link" id="nav-settings" type="button"><svg aria-hidden="true"><use href="#i-gear"/></svg><span>Settings</span></button>
+      <span class="sidebar-user"><span class="rail-avatar" id="rail-avatar" aria-hidden="true">T</span><span id="sidebar-user-name">Tandem workspace</span></span>
+    </nav>
+  </aside>
+
+  <main class="col" id="main">
   <h1 class="visually-hidden">Tandem chat</h1>
   <div class="convo" id="convo" role="log" aria-live="polite" aria-relevant="additions" aria-label="Conversation"></div>
   <div class="dock" id="dock">
@@ -90,18 +114,20 @@
     </div>
     <ul class="slash" id="slash" role="listbox" aria-label="Commands" hidden></ul>
     <form class="composer" id="composer">
-      <label class="visually-hidden" for="msg">Message Tandem</label>
-      <textarea id="msg" rows="1" placeholder="Ask Tandem anything" autocomplete="off" role="combobox" aria-controls="slash" aria-expanded="false" aria-autocomplete="list"></textarea>
+      <label class="visually-hidden" for="msg">Message your agent</label>
+      <textarea id="msg" rows="1" placeholder="Give your agent a task..." autocomplete="off" role="combobox" aria-controls="slash" aria-expanded="false" aria-autocomplete="list"></textarea>
       <div class="crow">
         <button class="ibtn plusbtn" id="plus" type="button" data-align="start" aria-label="Options: space, folder, private, plan first, Claude reviews, done when" title="Options" aria-haspopup="menu" aria-expanded="false"><svg aria-hidden="true"><use href="#i-plus"/></svg></button>
+        <span class="agent-mode"><svg aria-hidden="true"><use href="#i-mark"/></svg>Agent</span>
         <div class="pills" id="pills"></div>
         <span class="model-line" id="model-line"></span>
         <button class="send" type="submit" id="send" aria-label="Send" title="Send (Enter)"><svg aria-hidden="true"><use href="#i-send"/></svg></button>
       </div>
     </form>
-    <div class="chips" id="chips" aria-label="Suggestions"></div>
+    <div class="chips" id="chips" role="group" aria-label="Suggestions"></div>
   </div>
-</main>
+  </main>
+</div>
 
 <dialog id="sheet" class="sheet"></dialog>
 <dialog id="palette" class="palette" aria-label="Command palette">
