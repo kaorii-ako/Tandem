@@ -58,6 +58,7 @@ class Price(Strict):
 
 
 class ClaudeCfg(Strict):
+    backend: Literal["api", "claude_code"] = "api"
     # api_key: $api_key_env | account: Anthropic account sign-in (browser; Google sign-in works) via `ant auth login`
     # google_cloud: Claude on Google Cloud (Anthropic managed), Google sign-in via gcloud | vertex: Vertex AI
     auth: Literal["api_key", "account", "google_cloud", "vertex"] = "api_key"
@@ -75,6 +76,15 @@ class ClaudeCfg(Strict):
     timeout_s: float = 600
     # True: Claude is used only for a task a human allowed (`tandem allow-claude <id>`, the app, or a DM reply).
     ask_first: bool = True
+    max_daily_runs: int = 10
+    max_runs_per_task: int = 1
+
+    @field_validator("max_daily_runs", "max_runs_per_task")
+    @classmethod
+    def positive_run_cap(cls, value: int) -> int:
+        if value < 1:
+            raise ValueError("Claude Code run caps must be at least one")
+        return value
 
 
 class Budget(Strict):

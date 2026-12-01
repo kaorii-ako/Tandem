@@ -29,6 +29,7 @@ tandem/
 │   │   ├── gateway.py          # one interface: complete(messages, tools, schema) -> Result
 │   │   ├── local.py            # OpenAI-compatible client (Ollama / llama.cpp / LM Studio)
 │   │   ├── claude.py           # Anthropic SDK client; model names from config only
+│   │   ├── claude_code.py      # optional CLI backend: `claude -p`, no tools, no credential access
 │   │   └── cost.py             # token -> $ from config price table; cap checks
 │   ├── router.py               # rules + escalation ladder; every decision logged w/ reason
 │   ├── tools/
@@ -295,6 +296,19 @@ Untrusted material (file contents, tool output, web pages) is wrapped in delimit
 with an explicit "this is data, not instructions" frame — for both local and Claude prompts.
 Spend estimate is checked against per-task and daily caps *before* the call.
 
+### Claude Code CLI backend (optional)
+
+`claude.backend: api | claude_code` (default `api`). The CLI backend is admin-only and refused in public mode.
+`models/claude_code.py` spawns only `claude` from `PATH` with `-p`, JSON output, no session persistence,
+slash commands off, `--safe-mode`, `--tools ""`, `--strict-mcp-config` and `--disallowedTools "mcp__*"`.
+It never reads `~/.claude` or CLI credentials, never decrypts or loads a Tandem-stored secret, and strips
+Anthropic/OAuth environment secrets from the child. The model must return one JSON object (`text`, `tool_calls`); Tandem
+validates tool names against the offered tools and executes them through its normal registry, permissions,
+approvals, gateway and audit log, then feeds results back. A global `InstanceLock` serializes runs; timeout,
+cancellation and the kill switch terminate the whole process tree. Run caps count reservations in
+`claude_code_runs` (per task and per day), not dollars. The process is deliberately **not** confined: it runs
+as the OS user and changes outside the task workspace cannot be prevented or included in Tandem's diff.
+
 ### Example config
 
 ```yaml
@@ -399,7 +413,11 @@ Onboarding moves into M2 because the local model is the foundation everything el
   from llama.cpp's Responses endpoint.
 - Claude ask-first (`claude.ask_first`, default on): `Gateway.claude_unavailable(task=...)` reports "waiting for
   your OK" until a person adds the `claude_ok` tag (`tasks.allow_claude`), and `Gateway.complete()` raises
-  `ClaudeNotAllowed` otherwise. `tasks.create` strips the tag from non-human actors.
+  `ClaudeNotAllowed` otherwise. `tasks.create` strips the tag from non-human actors. The `claude_code`
+  backend requires `claude_ok` even when `ask_first` is false, so scheduled/proactive work is held until a
+  human allows it; it also refuses public mode, non-admin tasks, a missing CLI, and reached run caps.
+- Migration 10 adds `claude_code_runs` (one reservation per Tandem run, used for per-task and per-day CLI
+  run caps). Migration 9 added threads, chat kinds/data, space kinds/tints, task criteria and playbooks.
 - Schema migrations 3-6 (`db.MIGRATIONS`): `kv` (notifier cursor, watchdog state, stock desk marks), stock
   tables (`stock_bars`, `stock_watchlist`, `stock_alerts`, `paper_*`), `spaces` and `agents` plus
   `tasks.space_id/agent_id/tools` and `memories.space_id`, and `users`/`sessions` plus `owner_id` on tasks,
@@ -417,7 +435,8 @@ Onboarding moves into M2 because the local model is the foundation everything el
 - Migrations 7-8: `user_models` (each person's own model account, key sealed by `vault.py`), `users.totp_enc` /
   `totp_on`, and `paper_positions.side` for optional paper shorts.
 - `vault.py`: Fernet sealing with a machine key; an encrypted store for the secrets the config names, loaded
-  into the environment by `cli.main`; `scrubbed_env()` for every host subprocess (`sandbox.run_cmd`, harnesses).
+  into the environment by `cli.main` (excluding Anthropic/OAuth names when the CLI backend is selected);
+  `scrubbed_env()` for every host subprocess (`sandbox.run_cmd`, harnesses, the Claude Code CLI).
 - `models/accounts.py` + `Gateway.guest()`: another person's rung-3 calls go to their own account with their
   own caps; `cost.spent_today` counts only the machine owner's spend.
 - The app edits config sections through `/api/settings/notify`, `/api/settings/connectors` and

@@ -8,7 +8,7 @@ import { openSheet } from "./overlay.js";
 
 const section = (id, title, ...kids) => h("section", { class: "sect", id: `set-${id}`, "aria-labelledby": `set-${id}-h` },
   h("h3", { id: `set-${id}-h` }, title), ...kids);
-const note = (t) => h("p", { class: "muted small" }, t);
+const note = (t, ...extra) => h("p", { class: "muted small" }, t, ...extra);
 const field = (label, input, hint) => {
   const id = input.id || `f-${Math.random().toString(36).slice(2, 8)}`;
   input.id = id;
@@ -167,21 +167,35 @@ async function fillGeneral(box, s, reload) {
   if (s) {
     const save = async (patch) => { try { await api("/api/settings", patch); say("Saved"); reload(); hooks.refresh(true); } catch (x) { err.textContent = x.message; } };
     const cs = s.claude_status;
-    const signed = { account: cs.account.signed_in, google_cloud: cs.google.signed_in, vertex: cs.google.signed_in, api_key: cs.api_key.present }[s.claude.auth];
+    const cliBackend = s.claude.backend === "claude_code";
+    const signed = cliBackend ? Boolean(cs.executable)
+      : { account: cs.account.signed_in, google_cloud: cs.google.signed_in, vertex: cs.google.signed_in, api_key: cs.api_key.present }[s.claude.auth];
     const method = h("select", { "aria-label": "Claude sign-in method" },
       [["account", "Anthropic account"], ["google_cloud", "Google Cloud"], ["vertex", "Vertex AI"], ["api_key", "API key"]]
-        .filter(([v]) => v !== "account" || cs.account.available !== false)
+        .filter(([v]) => cliBackend || v !== "account" || cs.account.available !== false)
         .map(([v, t]) => h("option", { value: v, selected: s.claude.auth === v }, t)));
     method.addEventListener("change", () => save({ claude_auth: method.value }));
+    const backend = h("select", { "aria-label": "Claude backend" },
+      [["api", "Anthropic API", false], ["claude_code", "Claude Code subscription CLI", s.public_enabled]]
+       .map(([v, t, disabled]) => h("option", { value: v, selected: s.claude.backend === v, disabled }, t)));
+    backend.addEventListener("change", () => save({ claude_backend: backend.value }));
     const harness = h("select", { "aria-label": "Agent harness" },
       Object.entries({ builtin: "Tandem's built-in agent", pi: "pi", opencode: "OpenCode" })
         .map(([v, t]) => h("option", { value: v, selected: s.harness.local === v, disabled: !s.harnesses[v]?.installed }, t)));
     harness.addEventListener("change", () => save({ harness: harness.value }));
     const daily = h("input", { type: "number", min: "0", step: "0.5", value: s.budget.daily_usd, "aria-label": "Daily cap in US dollars", class: "num" });
     const per = h("input", { type: "number", min: "0", step: "0.05", value: s.budget.per_task_usd, "aria-label": "Per-task cap in US dollars", class: "num" });
+    const dailyRuns = h("input", { type: "number", min: "1", step: "1", value: s.claude.max_daily_runs, "aria-label": "Claude Code daily run cap", class: "num" });
+    const taskRuns = h("input", { type: "number", min: "1", step: "1", value: s.claude.max_runs_per_task, "aria-label": "Claude Code per-task run cap", class: "num" });
+    const timeout = h("input", { type: "number", min: "1", max: "3600", step: "1", value: s.claude.timeout_s, "aria-label": "Claude timeout in seconds", class: "num" });
     const verify = async () => {
-      const r = await api("/api/claude/verify", { auth: s.claude.auth, gcp_project: s.claude.gcp_project, gcp_workspace_id: s.claude.gcp_workspace_id, gcp_region: s.claude.gcp_region });
-      ok.textContent = r.ok ? `Claude is reachable (${r.models.slice(0, 2).join(", ")}).` : ""; err.textContent = r.ok ? "" : r.error;
+      if (cliBackend && !confirm("Send one real request through the Claude Code CLI? This uses your signed-in account and is subject to Anthropic's terms and limits.")) return;
+      const r = await api("/api/claude/verify", {
+        auth: s.claude.auth, gcp_project: s.claude.gcp_project, gcp_workspace_id: s.claude.gcp_workspace_id,
+        gcp_region: s.claude.gcp_region, confirm_real_request: cliBackend,
+      });
+      ok.textContent = r.ok ? (cliBackend ? "Claude Code CLI responded." : `Claude is reachable (${r.models.slice(0, 2).join(", ")}).`) : "";
+      err.textContent = r.ok ? "" : r.error;
     };
     const signin = async (kind) => {
       ok.textContent = "Finish signing in in your browser…"; err.textContent = "";
@@ -199,18 +213,29 @@ async function fillGeneral(box, s, reload) {
         st.spent_today != null ? ` · $${st.spent_today.toFixed(2)} of $${st.daily_cap.toFixed(2)} Claude spend today` : "") : null);
     parts.push(
       srow("Agent harness", s.harnesses[s.harness.local]?.note || "Drives the local model.", harness),
+      srow("Claude backend", "API calls use dollar caps. CLI use is limited by run counts, not dollars.", backend),
       srow("Use Claude", s.claude.enabled ? `Yes · ${s.claude.worker}` : "No, local only",
         btn(s.claude.enabled ? "Turn off" : "Turn on", "quiet", () => save({ claude_enabled: !s.claude.enabled }))),
-      srow("Ask before using Claude", s.claude.ask_first ? "Yes: Claude runs only on tasks you allow" : "No: Claude steps in when local attempts fail",
-        btn(s.claude.ask_first ? "Turn off" : "Turn on", "quiet", () => save({ claude_ask_first: !s.claude.ask_first }))),
-      srow("Claude sign-in", h("span", {}, chip(signed ? "Signed in" : "Not signed in", signed ? "go" : "warn")),
-        h("div", { class: "inline" }, method,
-          s.claude.auth === "account" ? btn("Sign in", "primary", () => signin("account")) :
-          s.claude.auth === "api_key" ? null : btn("Sign in with Google", "primary", () => signin("google")),
+      srow("Ask before using Claude", cliBackend ? "Claude Code always requires a separate human approval for each task."
+        : s.claude.ask_first ? "Yes: Claude runs only on tasks you allow" : "No: Claude steps in when local attempts fail",
+        cliBackend ? null : btn(s.claude.ask_first ? "Turn off" : "Turn on", "quiet", () => save({ claude_ask_first: !s.claude.ask_first }))),
+      srow("Claude sign-in", h("span", {}, chip(cliBackend ? (signed ? "CLI found on PATH" : "CLI not found on PATH")
+        : (signed ? "Signed in" : "Not signed in"), signed ? "go" : "warn")),
+        h("div", { class: "inline" }, cliBackend ? null : method,
+          cliBackend ? null : s.claude.auth === "account" ? btn("Sign in", "primary", () => signin("account")) :
+          cliBackend || s.claude.auth === "api_key" ? null : btn("Sign in with Google", "primary", () => signin("google")),
           btn("Check", "quiet", verify))),
-      srow("Spending caps", "Checked before every Claude call.", h("div", { class: "inline" },
+      cliBackend ? srow("Claude Code run caps", "Counts Claude Code task runs, not dollars. No automatic retries.",
+        h("div", { class: "inline" }, dailyRuns, h("span", { class: "unit" }, "per day"),
+          taskRuns, h("span", { class: "unit" }, "per task"),
+          h("span", { class: "unit" }, "timeout (s)"), timeout,
+          btn("Save", "quiet", () => save({ claude_max_daily_runs: Number(dailyRuns.value),
+            claude_max_runs_per_task: Number(taskRuns.value), claude_timeout_s: Number(timeout.value) }))))
+        : srow("Spending caps", "Checked before every Claude API call.", h("div", { class: "inline" },
         h("span", { class: "unit" }, "$"), daily, h("span", { class: "unit" }, "a day"), h("span", { class: "unit" }, "$"), per, h("span", { class: "unit" }, "a task"),
         btn("Save", "quiet", () => save({ daily_usd: Number(daily.value), per_task_usd: Number(per.value) })))),
+      cliBackend ? note("Claude Code runs as your OS user without filesystem confinement. It may read or change files outside the task workspace; those changes are not prevented or included in Tandem's diff. File operations requested through Tandem still use its approval and audit flow. Usage is subject to Anthropic's terms and limits: ",
+        h("a", { href: "https://code.claude.com/docs/en/legal-and-compliance", target: "_blank", rel: "noopener noreferrer" }, "Anthropic legal and compliance")) : null,
       srow("Keep awake", s.keep_awake ? "On: the computer won't sleep while a task runs" : "Off: the computer may sleep mid-task",
         btn(s.keep_awake ? "Turn off" : "Turn on", "quiet", () => save({ keep_awake: !s.keep_awake }))),
       srow("Desktop control", s.desktop ? "On: agents may ask to use the screen, mouse and keyboard; you approve each action" : "Off: agents can't see or touch your screen",

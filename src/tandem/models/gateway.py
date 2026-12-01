@@ -58,10 +58,18 @@ class Gateway:
             if provider == "local":
                 from .local import LocalClient
                 self.clients[provider] = LocalClient(self.cfg.local)
+            elif provider == "claude_code" or (
+                    provider == "claude" and self.cfg.claude.backend == "claude_code"):
+                from .claude_code import ClaudeCodeClient
+                self.clients[provider] = ClaudeCodeClient(self.cfg.claude)
             else:
                 from .claude import ClaudeClient
                 self.clients[provider] = ClaudeClient(self.cfg.claude)
         return self.clients[provider]
+
+    @property
+    def claude_provider(self) -> str:
+        return "claude_code" if self.cfg.claude.backend == "claude_code" else "claude"
 
     # ---------- another person's task (public mode): their own model account, never the admin's ----------
 
@@ -115,8 +123,25 @@ class Gateway:
             task_id=task["id"], run_id=run_id)
         return comp
 
-    def claude_unavailable(self, model: str | None = None, task: dict | None = None) -> str | None:
+    def claude_unavailable(self, model: str | None = None, task: dict | None = None,
+                           run_id: str | None = None) -> str | None:
         """Why Claude can't be used right now (for this task, if given), or None if it can."""
+        if self.cfg.claude.backend == "claude_code":
+            if self.cfg.public.enabled:
+                return "Claude Code is disabled in public mode"
+            if task is not None:
+                if not task.get("owner_admin", True):
+                    return "Claude Code is admin-only"
+                if not self.claude_allowed(task):  # scheduled/proactive work never has this tag unless a human added it
+                    return waiting_for_ok(task)
+                if task.get("pin_local"):
+                    return "task is pinned local"
+                if not (run_id and self._claude_code_reserved(run_id)):  # a run's steps share one reservation
+                    capped = self._claude_code_cap(task)
+                    if capped:
+                        return capped
+            from .claude_code import executable
+            return None if executable() else "Claude Code CLI is not on PATH"
         if self.guest(task):
             return self._guest_unavailable(task)
         c = self.cfg.claude
@@ -138,11 +163,42 @@ class Gateway:
         return None
 
     def claude_allowed(self, task: dict) -> bool:
+        if self.cfg.claude.backend == "claude_code":
+            return CLAUDE_OK in (task.get("tags") or [])
         return not self.cfg.claude.ask_first or CLAUDE_OK in (task.get("tags") or [])
+
+    def _claude_code_reserved(self, run_id: str) -> bool:
+        return bool(self.conn.execute("SELECT 1 FROM claude_code_runs WHERE run_id=?", (run_id,)).fetchone())
+
+    def _claude_code_cap(self, task: dict) -> str | None:
+        from ..models.cost import _day_start_utc
+        per_task = self.conn.execute(
+            "SELECT COUNT(*) FROM claude_code_runs WHERE task_id=?", (task["id"],)).fetchone()[0]
+        if per_task >= self.cfg.claude.max_runs_per_task:
+            return f"Claude Code per-task run cap ({self.cfg.claude.max_runs_per_task}) reached"
+        daily = self.conn.execute(
+            "SELECT COUNT(*) FROM claude_code_runs WHERE started_at >= ?", (_day_start_utc(),)).fetchone()[0]
+        if daily >= self.cfg.claude.max_daily_runs:
+            return f"Claude Code daily run cap ({self.cfg.claude.max_daily_runs}) reached"
+        return None
+
+    def _reserve_claude_code_run(self, task: dict, run_id: str) -> str | None:
+        from ..db import now, tx
+        with tx(self.conn):
+            if self._claude_code_reserved(run_id):
+                return None  # one reservation per Tandem run: its steps share the same CLI run
+            reason = self._claude_code_cap(task)
+            if reason:
+                return reason
+            self.conn.execute("INSERT INTO claude_code_runs (run_id,task_id,started_at) VALUES (?,?,?)",
+                              (run_id, task["id"], now()))
+        return None
 
     async def complete(self, provider: str, model: str, messages: list[dict], tools: list[dict] | None = None,
                        *, task: dict, run_id: str, strict: bool = False) -> Completion:
         killswitch.check()
+        if provider == "claude" and self.cfg.claude.backend == "claude_code":
+            provider, model = self.claude_provider, "Claude Code (subscription CLI)"
         if provider == "claude":
             if task.get("pin_local"):
                 raise PinnedLocal(f"task {task['id']} is pinned local")
@@ -153,9 +209,39 @@ class Gateway:
             if self.guest(task):  # never the admin's Claude: the owner's own account, caps and yes
                 return await self._guest_complete(task, run_id, messages, tools, strict)
             cost.check(self.conn, self.cfg, task, model, messages)
-        comp = await self.client(provider).complete(model, messages, tools, strict=strict)
-        comp.cost_usd = cost.of(self.cfg, provider, model, comp.tokens_in, comp.tokens_out,
-                                comp.cache_write, comp.cache_read)
+        if provider == "claude_code":
+            reason = self.claude_unavailable(task=task, run_id=run_id)
+            if reason:
+                audit.log(self.conn, f"agent:{run_id}", "claude_refused", {"reason": reason},
+                          task_id=task["id"], run_id=run_id)
+                raise ClaudeNotAllowed(reason)
+            from ..config import home
+            from ..system.procs import InstanceLock
+            lock = InstanceLock(home() / "claude-code.lock")
+            if not lock.acquire():
+                audit.log(self.conn, f"agent:{run_id}", "claude_refused", {"reason": "another CLI run is active"},
+                          task_id=task["id"], run_id=run_id)
+                raise ClaudeNotAllowed("Claude Code is already running; parallel runs are disabled")
+            try:
+                reason = self._reserve_claude_code_run(task, run_id)
+                if reason:
+                    raise ClaudeNotAllowed(reason)
+                comp = await self.client(provider).complete(model, messages, tools, strict=strict)
+            except ClaudeNotAllowed as e:
+                audit.log(self.conn, f"agent:{run_id}", "claude_refused", {"reason": str(e)},
+                          task_id=task["id"], run_id=run_id)
+                raise
+            except Unavailable as e:  # a started CLI run failed: not a policy refusal
+                audit.log(self.conn, f"agent:{run_id}", "claude_code_failed", {"reason": str(e)},
+                          task_id=task["id"], run_id=run_id)
+                raise
+            finally:
+                lock.release()
+            comp.cost_usd = 0.0
+        else:
+            comp = await self.client(provider).complete(model, messages, tools, strict=strict)
+            comp.cost_usd = cost.of(self.cfg, provider, model, comp.tokens_in, comp.tokens_out,
+                                    comp.cache_write, comp.cache_read)
         audit.log(self.conn, f"agent:{run_id}", "model_call", {
             "provider": provider, "model": model, "tokens_in": comp.tokens_in, "tokens_out": comp.tokens_out,
             "cost_usd": round(comp.cost_usd, 6), "tool_calls": [c.name for c in comp.tool_calls],

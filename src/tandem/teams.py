@@ -39,7 +39,11 @@ PLAN_ONLY_TAGS = {"planning", "multi_file_change", "team"}
 async def _one_shot(ctx, task, role: str, provider: str, model: str, reason: str, messages: list[dict],
                     schema: dict, rung: int = 1) -> tuple[dict | None, str]:
     if provider == "claude":
-        model = ctx.gw.remote_model(task, model)
+        if ctx.cfg.claude.backend == "claude_code":
+            provider, model = "claude_code", "Claude Code (subscription CLI)"
+            reason = f"{reason}; subscription CLI (unconfined host process)"
+        else:
+            model = ctx.gw.remote_model(task, model)
     route = router.Route("run", rung, provider, model, reason)
     rid = loop.start_run(ctx, task, route, role=role)
     audit.log(ctx.conn, "router", "route", {"role": role, "provider": provider, "model": model, "reason": reason},

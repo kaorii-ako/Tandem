@@ -15,7 +15,7 @@ from .config import home
 from . import resources
 
 SCHEMA = resources.path("schema.sql").read_text()
-VERSION = 9
+VERSION = 10
 
 # Additive migrations, applied in order to databases created at an older version.
 MIGRATIONS = {
@@ -121,6 +121,12 @@ MIGRATIONS = {
              scope_dir TEXT, criteria TEXT NOT NULL DEFAULT '[]', enabled INTEGER NOT NULL DEFAULT 1,
              example INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)""",
         "CREATE INDEX playbooks_owner ON playbooks(owner_id, name)",
+    ],
+    10: [  # subscription CLI calls are capped by invocation count, not estimated dollars
+        """CREATE TABLE claude_code_runs (
+             run_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, started_at TEXT NOT NULL)""",
+        "CREATE INDEX claude_code_runs_task ON claude_code_runs(task_id, started_at)",
+        "CREATE INDEX claude_code_runs_day ON claude_code_runs(started_at)",
     ],
 }
 

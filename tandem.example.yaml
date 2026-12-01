@@ -21,6 +21,7 @@ local:
   #   model: hf.co/unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M
 
 claude:                                  # optional; leave models empty to stay local-only
+  backend: api                           # api | claude_code (subscription CLI: opt-in, admin-only, not in public mode)
   auth: account                          # account (browser, Google sign-in works) | google_cloud | vertex | api_key
   api_key_env: ANTHROPIC_API_KEY
   # gcp_project: my-project              # google_cloud / vertex
@@ -32,6 +33,9 @@ claude:                                  # optional; leave models empty to stay 
   effort: medium                         # low | medium | high | xhigh | max
   max_tokens: 8000
   ask_first: true                        # Claude runs only on tasks you allow (tandem allow-claude <id>, the app, /claude in Telegram)
+  timeout_s: 600                         # also the per-run timeout for the Claude Code CLI backend
+  max_daily_runs: 10                     # claude_code only: CLI task runs per day (a count, not dollars)
+  max_runs_per_task: 1                   # claude_code only: CLI task runs per task, each needing your explicit yes
   prices:                                # USD per million tokens; caps can't be enforced without these
     claude-opus-5-5: {in_per_mtok: 4.0, out_per_mtok: 20.0}
     claude-sonnet-5-5: {in_per_mtok: 2.0, out_per_mtok: 10.0}

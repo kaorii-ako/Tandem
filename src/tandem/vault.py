@@ -88,10 +88,12 @@ def stored_names() -> list[str]:
     return sorted(_read())
 
 
-def load_into_env() -> list[str]:
+def load_into_env(exclude: set[str] | None = None) -> list[str]:
     """Stored secrets become env vars for this process; a real env var of the same name wins."""
     loaded = []
     for name, tok in _read().items():
+        if name in (exclude or set()):
+            continue
         if name not in os.environ:
             try:
                 os.environ[name] = unseal(tok)

@@ -68,6 +68,7 @@ def test_migration_puts_old_messages_in_one_earlier_thread(tmp_path):
     conn = db.connect(p, embed_dim=4)
     conn.execute("DROP TABLE threads")
     conn.execute("DROP TABLE playbooks")
+    conn.execute("DROP TABLE claude_code_runs")  # added in migration 10; a version-8 database predates it
     raw = sqlite3.connect(p)  # rebuild a version-8 chat table: no thread column
     raw.close()
     conn.execute("CREATE TABLE chat8 AS SELECT id, role, text, task_id, owner_id, created_at FROM chat")

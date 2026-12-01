@@ -65,6 +65,7 @@ class ClaudeIn(BaseModel):
     gcp_project: str = ""
     gcp_workspace_id: str = ""
     gcp_region: str = "global"
+    confirm_real_request: bool = False
 
 
 class SetupIn(BaseModel):
@@ -261,7 +262,11 @@ class SettingsIn(BaseModel):
     harness: str | None = None
     claude_enabled: bool | None = None
     claude_auth: str | None = None
+    claude_backend: str | None = None
     claude_ask_first: bool | None = None
+    claude_timeout_s: float | None = None
+    claude_max_daily_runs: int | None = None
+    claude_max_runs_per_task: int | None = None
     proactive: bool | None = None
     keep_awake: bool | None = None
     desktop: bool | None = None
@@ -721,6 +726,12 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
     from .. import connectors as connectors_mod, notify as notify_mod, spaces as spaces_mod, threads as threads_mod
     from ..agent import harness as harness_mod
 
+    def _claude_status(cfg):
+        if cfg.claude.backend == "claude_code":
+            from ..models.claude_code import status
+            return status(cfg.claude)
+        return claude_auth.status(cfg)
+
     def _job(kind, title, fn):
         return jobs_mod.start(kind, title, fn).view()
 
@@ -793,10 +804,12 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
 
     @app.get("/api/claude/status")
     def claude_status():
-        return claude_auth.status(config_mod.load())
+        return _claude_status(config_mod.load())
 
     @app.post("/api/claude/login")
     def claude_login(b: LoginIn):
+        if config_mod.load().claude.backend == "claude_code":
+            raise HTTPException(400, "Tandem does not manage Claude Code sign-in; use the official `claude` CLI")
         if b.kind not in ("account", "google"):
             raise HTTPException(400, "kind must be account or google")
         audit.log(conn, "human:ui", "claude_login_started", {"kind": b.kind})
@@ -805,6 +818,11 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
     @app.post("/api/claude/verify")
     async def claude_verify(c: ClaudeIn):
         cfg = config_mod.load()
+        if cfg.claude.backend == "claude_code":
+            if not c.confirm_real_request:
+                raise HTTPException(400, "confirm this real Claude Code request before continuing")
+            from ..models.claude_code import verify_cli
+            return await verify_cli(cfg, conn, "human:ui")
         cfg.claude.auth, cfg.claude.gcp_project = c.auth, c.gcp_project
         cfg.claude.gcp_workspace_id, cfg.claude.gcp_region = c.gcp_workspace_id, c.gcp_region or "global"
         why = claude_auth.unavailable(cfg)
@@ -850,7 +868,8 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         apps = [dict(a) for a in conn.execute("SELECT id, tool, args, tainted, rationale FROM approvals a WHERE status='pending'"
                                               " AND run_id IN (SELECT id FROM runs WHERE task_id=?)", (tid,))]
         cfg = app.state.daemon.cfg if app.state.daemon else config_mod.load()
-        asks = (admin and t["status"] == "held_for_claude" and cfg.claude.ask_first and not t["pin_local"]
+        asks = (admin and t["status"] == "held_for_claude" and not t["pin_local"]
+                and (cfg.claude.ask_first or cfg.claude.backend == "claude_code")
                 and "claude_ok" not in t["tags"])
         from .. import criteria as criteria_mod
         crit = criteria_mod.load(t)
@@ -1112,10 +1131,11 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         cfg = config_mod.load()
         return {"local": cfg.local.model_dump(), "claude": {**cfg.claude.model_dump(exclude={"prices"}),
                                                            "enabled": bool(cfg.claude.worker)},
+                "public_enabled": cfg.public.enabled,
                 "budget": cfg.budget.model_dump(), "harness": cfg.harness.model_dump(),
                 "autonomy": [a.model_dump() for a in cfg.autonomy], "proactive": cfg.proactive.enabled,
                 "quiet_hours": cfg.proactive.quiet_hours, "keep_awake": cfg.daemon.keep_awake, "desktop": cfg.desktop.enabled,
-                "claude_status": claude_auth.status(cfg), "harnesses": harness_mod.available(cfg),
+                "claude_status": _claude_status(cfg), "harnesses": harness_mod.available(cfg),
                 "notify": {"channels": notify_mod.channels(cfg), "events": cfg.notify.events, **cfg.notify.model_dump()},
                 "connectors_cfg": cfg.connectors.model_dump(), "env": _env_status(cfg),
                 "connectors": connectors_mod.status(cfg),
@@ -1148,8 +1168,26 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
                     cfg.claude.prices.setdefault(name, Price(**p))
             else:
                 cfg.claude.planner = cfg.claude.reviewer = cfg.claude.worker = ""
+        if b.claude_backend is not None:
+            if b.claude_backend not in ("api", "claude_code"):
+                raise HTTPException(400, "unknown Claude backend")
+            if b.claude_backend == "claude_code" and cfg.public.enabled:
+                raise HTTPException(400, "Claude Code is disabled in public mode")
+            cfg.claude.backend = b.claude_backend
         if b.claude_ask_first is not None:
             cfg.claude.ask_first = b.claude_ask_first
+        if b.claude_timeout_s is not None:
+            if not 1 <= b.claude_timeout_s <= 3600:
+                raise HTTPException(400, "Claude timeout must be from 1 to 3600 seconds")
+            cfg.claude.timeout_s = b.claude_timeout_s
+        if b.claude_max_daily_runs is not None:
+            if not 1 <= b.claude_max_daily_runs <= 10000:
+                raise HTTPException(400, "daily Claude run cap must be from 1 to 10000")
+            cfg.claude.max_daily_runs = b.claude_max_daily_runs
+        if b.claude_max_runs_per_task is not None:
+            if not 1 <= b.claude_max_runs_per_task <= 100:
+                raise HTTPException(400, "per-task Claude run cap must be from 1 to 100")
+            cfg.claude.max_runs_per_task = b.claude_max_runs_per_task
         if b.proactive is not None:
             cfg.proactive.enabled = b.proactive
         if b.keep_awake is not None:
@@ -1475,7 +1513,8 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
                                               (task_id,))]
         cfg = app.state.daemon.cfg if app.state.daemon else config_mod.load()
         held = [t] + [tasks.get(conn, k["id"]) for k in kids if k["status"] == "held_for_claude"]
-        asks = (_can_escalate(me(request)) and cfg.claude.ask_first and not t["pin_local"] and t["status"] == "held_for_claude"
+        asks = (_can_escalate(me(request)) and (cfg.claude.ask_first or cfg.claude.backend == "claude_code")
+                and not t["pin_local"] and t["status"] == "held_for_claude"
                 and any("claude_ok" not in x["tags"] for x in held))
         # the same view the chat card uses, so Activity can apply or discard changes too
         return {"task": t, "runs": runs, "children": kids, "can_allow_claude": asks, "view": _task_view(task_id, _can_escalate(me(request)))}
