@@ -54,12 +54,13 @@ def test_build_choice(monkeypatch):
 
 def test_server_env_uses_host_library_path_when_frozen(monkeypatch):
     monkeypatch.setattr(llamacpp.procs, "WINDOWS", False)
+    monkeypatch.setattr(llamacpp, "lib_dirs", lambda binary: ["/opt/llama"])
     monkeypatch.setenv("LD_LIBRARY_PATH", "/tmp/app/_internal")
     monkeypatch.setenv("LD_LIBRARY_PATH_ORIG", "/usr/lib64:/lib64")
 
     env = llamacpp._env(Path("/opt/llama-server"))
 
-    assert env["LD_LIBRARY_PATH"].split(":") == ["/opt", "/usr/lib64", "/lib64"]
+    assert env["LD_LIBRARY_PATH"].split(":") == ["/opt/llama", "/usr/lib64", "/lib64"]
 
 
 def test_server_args_leave_fitting_to_llama_cpp():
