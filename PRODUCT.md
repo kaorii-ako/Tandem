@@ -37,11 +37,13 @@ can be pinned so it never leaves the machine.
 
 ## Operating Context
 
-Opened many times a day, briefly, at a desk or on a phone over the local network: one conversation and a composer.
+Opened many times a day, briefly, at a desk or on a phone over the local network: searchable chat history, one
+conversation and a task composer. Agent execution status and review steps appear inline, not in a separate dashboard.
 The current space (Life, Dev, Stocks or General) decides what the empty chat shows (a Today card from real data)
-and which commands come first. Decisions that need the owner (approvals, a Claude yes, changes to apply, ideas)
-arrive as cards in the chat where they happened and wait in the Activity sheet. Agents keep running when the
-window closes; reports arrive in their space's chat, and alerts go to the phone outside quiet hours.
+and which commands come
+first. Decisions that need the owner (approvals, a Claude yes, changes to apply, ideas) arrive as cards in the chat
+where they happened and wait in the Activity sheet. Agents keep running when the window closes; reports arrive in
+their space's chat, and alerts go to the phone outside quiet hours.
 
 ## Capabilities and Constraints
 
@@ -62,8 +64,8 @@ None: no customers, benchmarks or testimonials exist. Do not invent any.
 
 ## Product Principles
 
-1. One screen. A new feature is a message, a card, a command, a "+" option, a palette entry or a Settings
-   section; never a new panel, tab or page.
+1. One workspace. Keep the conversation central and its history and live collaboration close at hand; other
+   features belong in a message, card, command, "+" option, palette entry, Activity or Settings.
 2. Real data only. A source that isn't connected is left out, never filled in. Numbers come from code, not models.
 3. Cheap first, verified always. Objective signals over self-reported confidence.
 4. Autonomy is granted, scoped and reversible. Anything with outside effects waits for a person.

@@ -161,7 +161,7 @@ const titleOf = (id) => SECTIONS.find((s) => s[0] === id)[1];
 async function fillGeneral(box, s, reload) {
   const err = errEl(), ok = okEl();
   const theme = h("select", { "aria-label": "Theme" }, [["system", "Match the system"], ["dark", "Dark"], ["light", "Light"]]
-    .map(([v, t]) => h("option", { value: v, selected: (store.get("theme") || "system") === v }, t)));
+    .map(([v, t]) => h("option", { value: v, selected: (store.get("theme") || "dark") === v }, t)));
   theme.addEventListener("change", () => { hooks.setTheme(theme.value); say(`Theme: ${theme.selectedOptions[0].text}`); });
   const parts = [srow("Theme", "Dark is the default. Saved in this browser.", theme)];
   if (s) {

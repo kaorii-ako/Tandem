@@ -1,4 +1,8 @@
-# Tandem redesign spec (read in full before starting)
+# Tandem redesign spec (archived)
+
+> Historical spec from 2026-11-29. Its single-column/no-side-panel requirement was later superseded by a
+> collaborative workspace, then by the user's request for a Grok-style agent chat. Use DESIGN.md and HANDOFF.md for current UI
+> guidance.
 
 Goal: redesign Tandem's app UI into a single-screen, minimalist chat (Grok-style: one centered conversation, one composer, no tab bar, no persistent side panels), make it genuinely good for everyday Life, Dev and Stock analysis work (and anything else), keep every existing capability reachable, and borrow the best product ideas from Linger and LifeOS without copying Linger's code or look. The work is finished only when every item in "Definition of done" at the bottom of this file is true.
 

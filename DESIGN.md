@@ -52,18 +52,17 @@ spacing:
 
 ## Overview
 
-Tandem is one calm conversation. Open it and there is a thin top bar, a single centered column of messages and a
-composer. Everything else (approvals, diffs, stock charts, the Today card) arrives as a compact card inside the
-agent's reply, and everything rarely needed lives one step away: the "+" menu, a slash command, the command palette,
-the menu button, or one of two sheets (Activity and Settings). There is no sidebar, no tab bar and no status band
-at any width.
+Tandem opens to a dark, agent-first chat: searchable conversation history on the left and a single wide conversation
+in the center. The agent's real task status, approvals, results and reviewable changes appear inline; Activity and
+Settings remain one step away from the sidebar or menu. On phones, the history sidebar gives way to the conversation.
 
-It is quiet and monochrome so the content carries the page. Color carries meaning and nothing else.
+The interface uses layered near-black surfaces, cool blue accents and high-contrast text. Color carries meaning
+without competing with the conversation.
 
 ## Colors
 
-Dark is the default; a light theme follows `prefers-color-scheme`, and Settings › General can force either one
-(saved in the browser). The tokens are in `app.css` on `:root` and are redefined for light under
+Dark is the default; Settings › General can select light or follow `prefers-color-scheme` (saved in the browser).
+The tokens are in `app.css` on `:root` and are redefined for light under
 `@media (prefers-color-scheme: light)` and `[data-theme="light"]`.
 
 - One accent (`accent`): the send button, primary buttons, focus rings and the current selection. Nothing else.
@@ -79,19 +78,19 @@ Dark is the default; a light theme follows `prefers-color-scheme`, and Settings 
 
 | Pair | Use | Dark | Light |
 |---|---|---|---|
-| `text` on `bg` | body text | 16.3:1 | 18.0:1 |
-| `text` on `surface` | text on cards and the composer | 15.0:1 | 16.3:1 |
-| `text-2` on `bg` | secondary text | 7.5:1 | 7.4:1 |
-| `text-2` on `surface-2` | secondary on raised items | 6.2:1 | 6.1:1 |
-| `text-3` on `bg` | metadata | 5.8:1 | 5.6:1 |
+| `text` on `bg` | body text | 17.4:1 | 18.0:1 |
+| `text` on `surface` | text on cards and the composer | 16.2:1 | 16.3:1 |
+| `text-2` on `bg` | secondary text | 9.3:1 | 7.4:1 |
+| `text-2` on `surface-2` | secondary on raised items | 7.8:1 | 6.1:1 |
+| `text-3` on `bg` | metadata | 5.7:1 | 5.6:1 |
 | `text-3` on `surface` | metadata on cards | 5.3:1 | 5.1:1 |
-| `accent` on `bg` | focus ring, links | 9.2:1 | 6.3:1 |
-| `on-accent` on `accent` | send button, primary buttons | 9.2:1 | 6.3:1 |
-| `go` on `surface` | done / applied | 9.4:1 | 5.1:1 |
-| `stop` on `surface` | errors | 7.0:1 | 5.2:1 |
-| `warn` on `surface` | warnings, the needs-you count | 9.4:1 | 5.3:1 |
-| `line-strong` on `bg` | input and control borders | 3.8:1 | 3.9:1 |
-| `line-strong` on `surface` | borders inside cards | 3.5:1 | 3.5:1 |
+| `accent` on `bg` | focus ring, links | 9.5:1 | 6.3:1 |
+| `on-accent` on `accent` | send button, primary buttons | 8.9:1 | 6.3:1 |
+| `go` on `surface` | done / applied | 9.0:1 | 5.1:1 |
+| `stop` on `surface` | errors | 7.1:1 | 5.2:1 |
+| `warn` on `surface` | warnings, the needs-you count | 9.5:1 | 5.3:1 |
+| `line-strong` on `bg` | input and control borders | 3.6:1 | 3.9:1 |
+| `line-strong` on `surface` | borders inside cards | 3.3:1 | 3.5:1 |
 | white on `strip` | the stopped strip | 6.5:1 | 6.5:1 |
 
 | Tint | Dark | on `surface-2` (the pill) | Light | on `surface-2` (the pill) |
@@ -123,12 +122,14 @@ code, diffs, approval arguments, paths and the audit log. Numerals are tabular.
 
 ## Components
 
-### Top bar (52px)
-Left: the mark and "Tandem" (a new chat). Center, from 640px up: the current space as a quiet text button that
-opens the space switcher. Right: the running indicator (a pulsing dot and "Working", only while something runs; it
-opens a popover with the model, Claude sign-in and today's spend), **Stop all agents** (an icon button that never
-hides), the needs-you count (only above zero; opens Activity) and the menu button. A hairline appears only once
-content scrolls under the bar.
+### Agent chat and navigation
+The 60px header aligns the Tandem mark, current conversation, configured agent model/runtime status, current space,
+running indicator, **Stop all agents**, needs-you count and menu. The searchable history sidebar starts new chats and
+links to Activity, Spaces and agents, Memory and Settings. On narrow screens the history sidebar is hidden to keep
+the conversation and composer usable.
+
+Requests go through the existing task API and configured agent harness; status, plan-step progress, approvals,
+results and change-review cards render in the conversation. Activity and task Details expose the full attempt history.
 
 ### Stopped strip
 When the kill switch is engaged, a full-width red strip under the top bar says "All agents stopped" with
@@ -182,10 +183,11 @@ Ctrl/Cmd+K: one search across commands, playbooks, chats, tasks, spaces and sett
 
 WCAG 2.1 AA. Every control is a real button or link with a name; icon-only buttons have `aria-label` and the same
 words as a tooltip. Focus rings are always visible. The conversation is a polite live region; approvals and the
-kill switch are announced assertively. Tab order is top bar, conversation, composer, with a skip link to the
-message box. Shortcuts: Ctrl/Cmd+K palette, Ctrl/Cmd+Shift+O new chat, Ctrl/Cmd+, settings, Ctrl/Cmd+Shift+. stop
-all agents, Ctrl/Cmd+1 to 9 spaces, Esc closes the top overlay, "/" focuses the composer. On phones (390px) tap
-targets are at least 44px and nothing scrolls sideways; diffs and code scroll inside their own box.
+kill switch are announced assertively. Tab order is top bar, chat history and navigation, conversation and composer,
+with a skip link to the message box. Shortcuts: Ctrl/Cmd+K palette, Ctrl/Cmd+Shift+O new chat,
+Ctrl/Cmd+, settings, Ctrl/Cmd+Shift+. stop all agents, Ctrl/Cmd+1 to 9 spaces, Esc closes the top overlay, "/"
+focuses the composer. On phones (390px) tap targets are at least 44px and nothing scrolls sideways; diffs and code
+scroll inside their own box.
 
 ## Credits for ideas
 
