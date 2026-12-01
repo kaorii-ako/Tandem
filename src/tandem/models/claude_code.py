@@ -93,6 +93,20 @@ def _decode(stdout: bytes, tools: list[dict]) -> Completion:
         return Completion(malformed="Claude Code returned an invalid JSON response")
 
 
+def _cli_error(stdout: bytes) -> str:
+    """The CLI's own one-line error from its JSON result, if it printed one (signed out, no credit, overloaded).
+    Untrusted text: carried as data for the person reading the error, never parsed for instructions."""
+    try:
+        outer = json.loads(stdout)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return ""
+    message = outer.get("result") if isinstance(outer, dict) else None
+    if not isinstance(message, str):
+        return ""
+    message = " ".join(message.split())[:200]
+    return f": {message}" if message else ""
+
+
 class ClaudeCodeClient:
     def __init__(self, cfg):
         self.cfg = cfg
@@ -112,6 +126,10 @@ class ClaudeCodeClient:
         env.pop(self.cfg.api_key_env, None)
         for name in _SECRET_ENV:
             env.pop(name, None)
+        # The CLI retries failed API requests internally (10 attempts by default, with backoff). Tandem does
+        # not retry CLI calls, and those retries would consume the whole timeout while hiding the real cause
+        # (signed out, no credit, overloaded). Fail on the first attempt so the error is reported as itself.
+        env["CLAUDE_CODE_MAX_RETRIES"] = "0"
         try:
             proc = await asyncio.create_subprocess_exec(
                 *argv, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
@@ -129,5 +147,5 @@ class ClaudeCodeClient:
             await proc.communicate()
             raise
         if proc.returncode:
-            raise Unavailable(f"Claude Code CLI exited with status {proc.returncode}")
+            raise Unavailable(f"Claude Code CLI exited with status {proc.returncode}{_cli_error(stdout)}")
         return _decode(stdout, allowed)
