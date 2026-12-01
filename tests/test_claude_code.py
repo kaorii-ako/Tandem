@@ -33,6 +33,10 @@ elif mode == "nonzero":
 elif mode == "malformed":
     print("{not json")
     sys.exit(0)
+elif mode == "error_result":
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": True,
+                      "result": "Credit balance is too low"}))
+    sys.exit(1)
 elif mode == "tool_call":
     counter = os.environ["FAKE_CALL_COUNT"]
     count = int(open(counter).read()) if os.path.exists(counter) else 0
@@ -50,6 +54,7 @@ else:
             "api_key": "ANTHROPIC_API_KEY" in os.environ,
             "oauth": "CLAUDE_CODE_OAUTH_TOKEN" in os.environ,
             "custom_key": "CUSTOM_ANTHROPIC_KEY" in os.environ,
+            "max_retries": os.environ.get("CLAUDE_CODE_MAX_RETRIES"),
             "prompt": prompt,
         }, f)
     print(json.dumps({
@@ -132,6 +137,21 @@ def test_cli_runs_json_without_tools_and_does_not_inherit_credentials(fake_claud
     assert "shell" not in report["prompt"] and "web_fetch" not in report["prompt"]
 
 
+def test_cli_disables_the_cli_own_retry_loop(fake_claude, monkeypatch):
+    # The CLI retries failed API requests internally (10 attempts by default, with backoff). Those retries
+    # would spend Tandem's whole timeout and then be reported as a timeout, hiding the real cause
+    # (signed out, no credit, overloaded). Tandem does not retry CLI calls, so the child must not either.
+    monkeypatch.delenv("CLAUDE_CODE_MAX_RETRIES", raising=False)
+    cfg = config.ClaudeCfg(backend="claude_code")
+
+    asyncio.run(ClaudeCodeClient(cfg).complete("Claude Code (subscription CLI)", [
+        {"role": "user", "content": "do the task"},
+    ], []))
+
+    report = json.loads(Path(os.environ["FAKE_ENV_REPORT"]).read_text())
+    assert report["max_retries"] == "0"
+
+
 def test_cli_nonzero_exit_is_refused_without_logging_child_output(fake_claude, monkeypatch):
     monkeypatch.setenv("FAKE_MODE", "nonzero")
     client = ClaudeCodeClient(config.ClaudeCfg(backend="claude_code"))
@@ -141,6 +161,20 @@ def test_cli_nonzero_exit_is_refused_without_logging_child_output(fake_claude, m
 
     assert "17" in str(exc.value)
     assert "must not be logged" not in str(exc.value)
+
+
+def test_cli_nonzero_exit_reports_the_cli_own_error_as_data(fake_claude, monkeypatch):
+    # A real CLI failure (signed out, no credit, overloaded) is one line of JSON on stdout; without it every
+    # failure reads "exited with status 1" and the person has no idea what actually went wrong.
+    monkeypatch.setenv("FAKE_MODE", "error_result")
+    client = ClaudeCodeClient(config.ClaudeCfg(backend="claude_code"))
+
+    with pytest.raises(Unavailable) as exc:
+        asyncio.run(client.complete("Claude Code (subscription CLI)", [], []))
+
+    assert "exited with status 1" in str(exc.value)
+    assert "Credit balance is too low" in str(exc.value)
+    assert "\n" not in str(exc.value)
 
 
 def test_cli_malformed_json_is_returned_as_untrusted_malformed_completion(fake_claude, monkeypatch):
