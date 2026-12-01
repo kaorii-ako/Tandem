@@ -793,6 +793,20 @@ def cmd_claude(a) -> int:
     import asyncio
     from .system import claude_auth
     cfg = config.load()
+    if cfg.claude.backend == "claude_code":
+        from .models import claude_code
+        if a.action == "status":
+            print(json.dumps(claude_code.status(cfg.claude), indent=2))
+            return 0
+        if a.action == "login":
+            print("Tandem does not manage Claude Code sign-in. Install and sign in with the official `claude` CLI.")
+            return 0
+        if not a.confirm_real_request:
+            print("No request sent. Repeat with --confirm-real-request to make a real CLI request.")
+            return 2
+        result = asyncio.run(claude_code.verify_cli(cfg, _conn(cfg), "human:cli"))
+        print("Claude Code reachable" if result["ok"] else f"Claude Code check failed: {result['error']}")
+        return 0 if result["ok"] else 1
     if a.action == "login":
         kind = "google" if a.google else "account"
         if kind == "account":
@@ -1098,6 +1112,8 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("claude", help="sign in to Claude (Anthropic account, Google Cloud) or check it")
     s.add_argument("action", choices=["login", "status", "verify"])
     s.add_argument("--google", action="store_true", help="sign in with Google for Claude on Google Cloud / Vertex")
+    s.add_argument("--confirm-real-request", action="store_true",
+                   help="with Claude Code verify, explicitly allow one real CLI request")
     s.set_defaults(fn=cmd_claude)
 
     s = sub.add_parser("harness", help="external agent harnesses (pi, opencode)")
@@ -1119,7 +1135,12 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     a = build_parser().parse_args(argv)
     from .vault import load_into_env
-    load_into_env()  # secrets saved in the app or with `tandem secret set`
+    cfg = config.load()
+    excluded = set()
+    if cfg.claude.backend == "claude_code":
+        excluded = {cfg.claude.api_key_env, "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
+                    "CLAUDE_CODE_OAUTH_TOKEN"}
+    load_into_env(exclude=excluded)  # secrets saved in the app or with `tandem secret set`
     return a.fn(a)
 
 

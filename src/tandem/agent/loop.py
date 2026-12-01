@@ -104,8 +104,8 @@ async def attempt(ctx: Ctx, task: dict, route, prior: Outcome | None, sb) -> Out
                                             "reason": route.reason}, task_id=task["id"], run_id=rid)
     level = permissions.level_for(ctx.cfg, task)
     from ..auth import owner_of
-    procedures = ctx.memory.procedures(include_private=route.provider != "claude", space_id=task.get("space_id"),
-                                       owner=owner_of(task)) if ctx.memory else []
+    procedures = ctx.memory.procedures(include_private=route.provider not in ("claude", "claude_code"),
+                                       space_id=task.get("space_id"), owner=owner_of(task)) if ctx.memory else []
     messages = prompts.build(task, level, route.rung, prior, procedures)
     for m in messages:
         record(ctx, rid, m, trusted=True)
@@ -251,7 +251,12 @@ async def run_task(ctx: Ctx, task_id: str) -> str:
             route = router.decide(ctx.cfg, task, rung, claude_unavailable=ctx.gw.claude_unavailable(task=task),
                                   local_capable=_local_capable(ctx), prior_signal=prior.signal if prior else None)
             if route.provider == "claude":  # another person's task runs on their own account's model
-                route.model = ctx.gw.remote_model(task, route.model)
+                if ctx.cfg.claude.backend == "claude_code":
+                    route.provider = "claude_code"
+                    route.model = "Claude Code (subscription CLI)"
+                    route.reason = f"{route.reason}; subscription CLI (unconfined host process)"
+                else:
+                    route.model = ctx.gw.remote_model(task, route.model)
             if route.action != "run":
                 audit.log(ctx.conn, "router", "route", {"action": route.action, "rung": route.rung,
                                                         "reason": route.reason}, task_id=task_id)

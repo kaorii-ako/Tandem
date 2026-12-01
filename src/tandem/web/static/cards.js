@@ -22,7 +22,8 @@ const act = (fn) => async (e) => {
 export function routeText(t) {
   const r = t.run;
   if (!r) return t.tags?.includes("capture") ? "Quick capture · your words, no model" : "";
-  const who = r.provider === "claude" ? `Claude · ${r.model}` : r.model === "quick capture" ? "Quick capture" : `Local · ${r.model}`;
+  const who = r.provider === "claude_code" ? "Claude Code (subscription CLI)"
+    : r.provider === "claude" ? `Claude · ${r.model}` : r.model === "quick capture" ? "Quick capture" : `Local · ${r.model}`;
   const esc = t.signals?.length ? ` · after ${t.signals.map((s) => s.replaceAll("_", " ")).join(", ")}` : "";
   return `${who}${r.role && r.role !== "worker" ? ` · ${r.role}` : ""}${esc}${t.pin_local ? " · private" : ""}`;
 }
@@ -90,8 +91,9 @@ export async function taskDetail(id) {
   const d = await api(`/api/tasks/${id}`);
   const t = d.task;
   const ladder = h("ol", { class: "ladder" }, d.runs.map((r) => h("li", {},
-    h("span", { class: `rung ${r.provider === "claude" ? "claude" : ""}`, "aria-label": `rung ${r.attempt}` }, String(r.attempt)),
-    h("div", {}, h("p", { class: "who" }, `${r.role} · ${r.provider === "claude" ? "Claude" : "local"} · ${r.model}`,
+    h("span", { class: `rung ${["claude", "claude_code"].includes(r.provider) ? "claude" : ""}`,
+      "aria-label": `rung ${r.attempt}` }, String(r.attempt)),
+    h("div", {}, h("p", { class: "who" }, `${r.role} · ${r.provider === "claude_code" ? "Claude Code" : r.provider === "claude" ? "Claude" : "local"} · ${r.model}`,
       r.fail_signal ? h("span", { class: "sig" }, ` · ${r.fail_signal.replaceAll("_", " ")}`) : null),
     h("p", { class: "why" }, `${r.route_reason}${r.fail_detail ? ` · ${r.fail_detail.slice(0, 240)}` : ""}${r.tainted ? " · read untrusted content" : ""}`),
     h("p", { class: "fit" }, `${r.steps} steps · $${r.cost_usd.toFixed(4)} · ${r.status}`)))));

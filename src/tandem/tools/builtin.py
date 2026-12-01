@@ -184,7 +184,8 @@ async def memory_search(env: Env, a: dict) -> str:
     if not mem:
         return "memory is not enabled"
     from ..auth import owner_of
-    items = await mem.search(a["query"], k=5, include_private=env.extra.get("provider") != "claude",
+    items = await mem.search(a["query"], k=5,
+                             include_private=env.extra.get("provider") not in ("claude", "claude_code"),
                              space_id=env.task.get("space_id"), owner=owner_of(env.task))
     if any(m["private"] for m in items) and not env.task.get("pin_local"):
         tasks.pin(env.conn, env.task["id"], "read a private memory")  # sticky: never escalates now

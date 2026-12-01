@@ -203,7 +203,8 @@ The local model can be driven by Tandem's own agent loop (default), by **[pi](ht
 unattended (`tandem harness setup pi` builds the container). Any harness on your host, or one with a shell
 tool, needs your approval for every launch, because it can reach your files and the network. Whichever
 harness runs, Tandem checks the result itself: the output schema, your `verify` command, and the diff.
-Claude always runs in Tandem's own loop so spend caps stay exact.
+Claude API calls always run in Tandem's own loop so spend caps stay exact. The optional Claude Code CLI
+backend runs as a no-tools subprocess and returns proposals to that same loop.
 
 ## Claude, without pasting a key
 
@@ -216,6 +217,32 @@ Claude always runs in Tandem's own loop so spend caps stay exact.
 
 Tandem never stores passwords or tokens. The provider's own tools keep the credentials, and the SDK reads
 them. `tandem claude verify` makes one free request to prove it works.
+
+### Claude Code subscription CLI (opt-in)
+
+`claude.backend: claude_code` uses the official `claude` command you installed and signed in to, instead of
+the Anthropic API. It is off by default (`backend: api`), available only to an admin, and disabled in
+public/multi-user mode. Tandem finds `claude` on `PATH`; it never reads or copies `~/.claude` or the CLI's
+stored credentials, and it neither passes API/OAuth tokens to the child nor decrypts the configured
+Anthropic API key. Sign-in stays with the official CLI.
+
+- **Every task still needs your explicit yes**, even with `ask_first: false`. Scheduled, proactive, webhook
+  and agent tasks are never auto-escalated to it.
+- **One CLI process at a time** across all Tandem tasks (a cross-process file lock). Per-day and per-task
+  run caps count Claude Code task runs, not dollars; each failed attempt counts and there are no automatic
+  CLI retries. A configurable timeout and the kill switch both kill the whole process tree.
+- **No native tools.** Tandem runs `claude -p` with JSON output, no session persistence, slash commands off,
+  `--tools ""`, and MCP servers blocked. The model returns proposed Tandem tool calls as JSON; Tandem
+  validates them and runs them through its normal tools, approvals, gateway, audit log, sandbox, diff and
+  verification. This flow exists precisely so proposed tool calls are handled by Tandem, not by Claude Code.
+- **It is not sandboxed.** By choosing this backend you allow the CLI to run as your OS user without
+  filesystem confinement. It may read or change files outside the task workspace; Tandem cannot prevent
+  those changes or include them in its diff. Only enable it if you accept that. File operations Tandem
+  performs on the model's behalf still follow the usual approval and audit rules.
+
+`tandem claude status` only checks `PATH`. `tandem claude verify` makes one real request and requires
+`--confirm-real-request`; the app asks you to confirm first. Usage is subject to Anthropic's terms and
+limits: https://code.claude.com/docs/en/legal-and-compliance
 
 ## How routing works
 
@@ -266,7 +293,8 @@ network-less podman container when available; otherwise every shell command need
 
 ## Safety
 
-- Spend caps per task and per day, checked before each Claude call is sent.
+- Spend caps per task and per day for API calls, checked before each call is sent. The Claude Code CLI
+  backend instead has per-day and per-task run caps (counts, not dollars).
 - Step limits and stuck-loop detection.
 - A kill switch (`tandem kill`, **Stop all agents** in the app's top bar, or `/kill` in Telegram) halts every agent
   in under a second, on Linux, macOS and Windows.
@@ -397,7 +425,7 @@ Read the public-mode section of [THREAT_MODEL.md](THREAT_MODEL.md) before you ex
 
 `init` `doctor` `up` `stop` `app` `selftest` `run` `team` `show` `status` `board` `kill [--release]` `approvals` `approve` `reject`
 `allow-claude` `diff` `apply` `discard` `proposals` `accept` `decline` `memory add|search|consolidate`
-`audit [--verify]` `models [pull]` `llama install|start|stop|status` `claude login|status|verify`
+`audit [--verify]` `models [pull]` `llama install|start|stop|status` `claude login|status|verify [--confirm-real-request]`
 `harness status|setup` `service install|uninstall|status` `notify status|test` `spaces`
 `space add|archive` `agent templates|add|run|enable|disable|remove` `connect [google]`
 `stocks [add|remove|alert|run|reset]` `user list|add|passwd|disable` `secret list|set|delete`

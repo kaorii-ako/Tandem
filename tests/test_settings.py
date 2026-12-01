@@ -108,6 +108,33 @@ def test_keep_awake_toggle(c):
     assert config.load().daemon.keep_awake is False
 
 
+def test_claude_code_settings_status_is_path_only_and_verify_requires_confirmation(c, monkeypatch):
+    from tandem.models import claude_code
+    from tandem.system import claude_auth
+
+    cfg = config.load()
+    cfg.claude.backend = "claude_code"
+    config.save(cfg)
+    monkeypatch.setattr(claude_auth, "status", lambda _: pytest.fail("API status inspected credentials"))
+    monkeypatch.setattr(claude_code, "status", lambda _: {
+        "backend": "claude_code", "executable": "/fake/path/claude"})
+
+    assert c.get("/api/claude/status").json() == {
+        "backend": "claude_code", "executable": "/fake/path/claude"}
+    assert c.get("/api/settings").json()["claude_status"]["executable"] == "/fake/path/claude"
+    assert c.post("/api/claude/verify", json={"confirm_real_request": False}).status_code == 400
+    assert c.post("/api/claude/login", json={"kind": "account"}).status_code == 400
+
+
+def test_claude_code_backend_is_refused_when_public_mode_is_on(c):
+    cfg = config.load()
+    cfg.public.enabled = True
+    config.save(cfg)
+
+    assert c.post("/api/settings", json={"claude_backend": "claude_code"}).status_code == 400
+    assert config.load().claude.backend == "api"
+
+
 def test_models_view_rereads_hardware(c, monkeypatch):
     """A profile saved before a GPU was detectable must not hide it; the view shows live GPU and RAM use."""
     from tandem.system import detect
