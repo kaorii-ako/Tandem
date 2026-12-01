@@ -37,7 +37,11 @@ def check() -> None:
 
 
 def daemon_pid() -> int | None:
-    from .system.procs import pid_alive  # os.kill(pid, 0) would *terminate* the process on Windows
+    from .system.procs import InstanceLock, pid_alive  # os.kill(pid, 0) would *terminate* the process on Windows
+    lock = InstanceLock(home() / "daemon.lock")
+    if lock.acquire():
+        lock.release()
+        return None
     try:
         pid = int(pid_file().read_text())
     except (OSError, ValueError):
