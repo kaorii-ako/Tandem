@@ -1,6 +1,6 @@
 [project]
 name = "tandem"
-version = "1.0.0"
+version = "1.0.1"
 description = "Local-first autonomous agent workspace. Local models do the legwork. Claude steps in when it matters."
 readme = "README.md"
 requires-python = ">=3.12"

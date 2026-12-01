@@ -52,6 +52,16 @@ def test_build_choice(monkeypatch):
     assert llamacpp.pick_build({"gpus": []})["variant"] == "macos-arm64"
 
 
+def test_server_env_uses_host_library_path_when_frozen(monkeypatch, tmp_path):
+    monkeypatch.setattr(llamacpp.procs, "WINDOWS", False)
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/tmp/app/_internal")
+    monkeypatch.setenv("LD_LIBRARY_PATH_ORIG", "/usr/lib64:/lib64")
+
+    env = llamacpp._env(tmp_path / "llama-server")
+
+    assert env["LD_LIBRARY_PATH"].split(":") == [str(tmp_path), "/usr/lib64", "/lib64"]
+
+
 def test_server_args_leave_fitting_to_llama_cpp():
     a = llamacpp.server_args(Path("/b/llama-server"), Path("/m.gguf"), 8080, "m", ctx=32768)
     assert "--jinja" in a and "-ngl" not in a and "--cpu-moe" not in a and "127.0.0.1" in a

@@ -115,7 +115,14 @@ def devices(binary: Path | None = None) -> str:
 def _env(binary: Path) -> dict:
     """Where the server finds its shared libraries: LD_LIBRARY_PATH on Linux, PATH (DLL search) on Windows."""
     var, sep = ("PATH", ";") if procs.WINDOWS else ("LD_LIBRARY_PATH", ":")
-    return {**os.environ, var: sep.join(lib_dirs(binary) + [os.environ.get(var, "")])}
+    inherited = os.environ.get(var, "")
+    if not procs.WINDOWS:
+        # PyInstaller prepends its bundled libraries to LD_LIBRARY_PATH and saves the host path here.
+        inherited = os.environ.get("LD_LIBRARY_PATH_ORIG", inherited)
+    paths = lib_dirs(binary)
+    if inherited:
+        paths.append(inherited)
+    return {**os.environ, var: sep.join(paths)}
 
 
 def server_binary() -> Path | None:
