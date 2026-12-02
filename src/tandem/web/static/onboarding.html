@@ -41,7 +41,7 @@
 
 <div class="band" role="region" aria-label="Current step">
   <div class="title">
-    <p class="kicker" id="gate">Step 1 of 5</p>
+    <p class="kicker" id="gate">Step 1 of 6</p>
     <h1 id="band-title">Your machine</h1>
     <p class="sub" id="band-sub">Reading your hardware</p>
   </div>
@@ -124,8 +124,27 @@
     <div id="harness-detail"></div>
   </section>
 
-  <!-- 5. review -->
+  <!-- 5. integrations -->
   <section class="step" data-step="5" hidden>
+    <p class="lede">Connect services through Composio. Search the live provider catalog, including Google services,
+      GitHub, Linear, Notion and other providers enabled for your Composio project. Connections are optional.</p>
+    <div class="panel notice">
+      <p class="note" style="margin-top:0">Tandem checks connection status in the background. Provider data is fetched
+        live when an agent uses an integration; Tandem does not mirror all provider data locally. Reads are available
+        to agents, while actions that send or change data still ask for your approval.</p>
+    </div>
+    <div class="field">
+      <label for="provider-search">Search providers</label>
+      <input id="provider-search" type="search" placeholder="Google, Gmail, GitHub, Slack…" autocomplete="off">
+    </div>
+    <p class="error" id="integration-error" role="alert"></p>
+    <div class="board" id="provider-catalog" aria-live="polite"></div>
+    <h2>Connected accounts</h2>
+    <div class="board" id="integration-accounts"></div>
+  </section>
+
+  <!-- 6. review -->
+  <section class="step" data-step="6" hidden>
     <p class="lede" id="review-lede">This is the file Tandem will write. Secrets are never stored in it, only the names of the environment variables that hold them.</p>
     <pre class="yaml" id="yaml" tabindex="0" aria-label="tandem.yaml preview"></pre>
     <p class="error" id="save-error" role="alert"></p>

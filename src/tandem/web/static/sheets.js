@@ -282,6 +282,16 @@ async function fillModels(box, s, reload) {
           try { await waitJob(await api("/api/models/start", {}), (j) => { out.textContent = j.message || "Starting…"; }); reload(); }
           catch (x) { err.textContent = x.message; }
         }, "play")) : null);
+  const context = h("select", { "aria-label": "Model context" },
+    [32768, 65536, 131072, 262144].map((n) => h("option", { value: String(n), selected: L.ctx === n }, `${(n / 1024).toFixed(0)}K tokens`)));
+  const setContext = btn("Apply", "quiet", guard(box, async () => {
+    if (Number(context.value) === L.ctx) return;
+    if (d.running && !confirm("Changing model context restarts llama.cpp and interrupts any current model requests. Continue?")) return;
+    await waitJob(await api("/api/models/context", { ctx: Number(context.value) }), (j) => { out.textContent = j.message || "Restarting model…"; });
+    say(`Model context set to ${Number(context.value).toLocaleString()} tokens`); reload(); hooks.refresh(true);
+  }));
+  context.disabled = !L.managed;
+  setContext.disabled = !L.managed;
   const rows = rec.chat.filter((m) => m.repo).map((m) => {
     const here = (d.llama.models || []).some((f) => f.file === m.file);
     const current = L.managed && L.gguf === m.name;
@@ -292,6 +302,9 @@ async function fillModels(box, s, reload) {
         btn(here ? "Use" : "Get and use", m.name === rec.pick ? "primary" : "quiet", (e) => useModel(m, e.currentTarget), here ? null : "down"));
   });
   fill(box, head(box, "Models"), lead, out, err,
+    srow("Model context", L.managed
+      ? "Larger windows need more memory and must be supported by the model. 1M is not a universal setting."
+      : "Set the context window in the external model server.", inline(context, setContext)),
     h("p", { class: "label" }, "Quantized models for this machine"),
     note(`Sized against ${rec.budget.where}. Mixture-of-experts models keep their experts in system RAM and still run quickly. Switching downloads the file (verified), restarts llama.cpp and tests the model before Tandem uses it.`),
     h("ul", { class: "mlist" }, rows));

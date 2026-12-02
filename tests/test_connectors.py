@@ -352,3 +352,59 @@ def test_composio_search(cfg, api, monkeypatch):
     assert out.startswith("SLACK_SEND_MESSAGE (slack): Send a message") and "arguments: channel*, text" in out
     q = api.reqs[-1].url.params
     assert q["query"] == "send slack message" and q["toolkit_slug"] == "slack" and api.reqs[-1].headers["x-api-key"] == "ak_x"
+
+
+def test_composio_catalog_connection_controls(cfg, api, monkeypatch):
+    monkeypatch.setenv("COMPOSIO_API_KEY", "ak_x")
+    api.on("GET", "backend.composio.dev/api/v3/toolkits", lambda r: httpx.Response(200, json={"items": [
+        {"slug": "gmail", "name": "Gmail", "description": "Google mail"},
+        {"slug": "github", "name": "GitHub", "description": "Code hosting"},
+    ]}))
+    api.on("GET", "backend.composio.dev/api/v3.1/auth_configs", lambda r: httpx.Response(200, json={"items": [
+        {"id": "ac_gmail", "toolkit": {"slug": "gmail"}, "status": "ENABLED"},
+    ]}))
+    api.on("POST", "backend.composio.dev/api/v3.1/connected_accounts/link",
+           lambda r: httpx.Response(200, json={"id": "ca_1", "redirect_url": "https://connect.example/1"}))
+    api.on("GET", "backend.composio.dev/api/v3.1/connected_accounts", lambda r: httpx.Response(200, json={"items": [
+        {"id": "ca_1", "toolkit": {"slug": "gmail"}, "status": "ACTIVE", "enabled": True},
+    ]}))
+    api.on("PATCH", "backend.composio.dev/api/v3.1/connected_accounts/ca_1/status",
+           lambda r: httpx.Response(200, json={"enabled": json.loads(r.content)["enabled"]}))
+    api.on("DELETE", "backend.composio.dev/api/v3.1/connected_accounts/ca_1",
+           lambda r: httpx.Response(200, json={"deleted": True}))
+
+    assert [p["slug"] for p in run(connectors.composio_catalog(cfg, "google"))] == ["gmail"]
+    link = run(connectors.composio_start_connection(cfg, "gmail"))
+    assert link == {"id": "ca_1", "url": "https://connect.example/1", "toolkit": "gmail"}
+    assert json.loads([r for r in api.reqs if r.url.path.endswith("/link")][0].content) == {
+        "auth_config_id": "ac_gmail", "user_id": "default"}
+    assert run(connectors.composio_accounts(cfg))[0]["id"] == "ca_1"
+    run(connectors.composio_set_account_enabled(cfg, "ca_1", False))
+    run(connectors.composio_set_account_enabled(cfg, "ca_1", True))
+    run(connectors.composio_disconnect(cfg, "ca_1"))
+    assert [r.url.params["revoke_on_delete"] for r in api.reqs if r.method == "DELETE"] == ["true"]
+
+    with pytest.raises(ValueError, match="No Composio auth configuration"):
+        run(connectors.composio_start_connection(cfg, "not_configured"))
+
+
+def test_composio_onboarding_api(cfg, api, monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+    from tandem import config
+    from tandem.web.app import create_app, token
+
+    monkeypatch.setenv("COMPOSIO_API_KEY", "ak_x")
+    config.save(cfg)
+    api.on("GET", "backend.composio.dev/api/v3/toolkits",
+           lambda r: httpx.Response(200, json={"items": [{"slug": "gmail", "name": "Gmail"}]}))
+    api.on("GET", "backend.composio.dev/api/v3.1/auth_configs", lambda r: httpx.Response(200, json={"items": [
+        {"id": "ac_gmail", "toolkit": {"slug": "gmail"}},
+    ]}))
+    api.on("POST", "backend.composio.dev/api/v3.1/connected_accounts/link",
+           lambda r: httpx.Response(200, json={"redirect_url": "https://connect.example/1"}))
+    client = TestClient(create_app(db.connect(tmp_path / "api.db", embed_dim=4)))
+    assert client.get("/api/connectors/composio/catalog?q=mail").json()["providers"][0]["slug"] == "gmail"
+    assert client.post("/api/connectors/composio/connect", json={"toolkit": "gmail"}).status_code == 403
+    client.headers["X-Tandem-Token"] = token()
+    result = client.post("/api/connectors/composio/connect", json={"toolkit": "gmail"})
+    assert result.status_code == 200 and result.json()["url"] == "https://connect.example/1"

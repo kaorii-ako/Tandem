@@ -8,8 +8,9 @@ const STEPS = [
   { n: 1, title: "Your machine", next: "Choose a local model" },
   { n: 2, title: "Local model", next: "Set up Claude" },
   { n: 3, title: "Claude", next: "Choose folders" },
-  { n: 4, title: "Folders and agent", next: "Review the config" },
-  { n: 5, title: "Review", next: "Write tandem.yaml" },
+  { n: 4, title: "Folders and agent", next: "Connect services" },
+  { n: 5, title: "Integrations", next: "Review the config" },
+  { n: 6, title: "Review", next: "Write tandem.yaml" },
 ];
 
 const state = {
@@ -100,7 +101,7 @@ function renderRoute() {
   ol.replaceChildren();
   STEPS.forEach((s, i) => {
     const cur = s.n === state.step;
-    const done = s.n < state.reached || (state.saved && s.n <= 5);
+    const done = s.n < state.reached || (state.saved && s.n <= 6);
     const b = h("button", {
       type: "button", class: done && !cur ? "done" : "", "aria-current": cur ? "step" : null,
       disabled: s.n > state.reached || state.saved, onclick: () => go(s.n),
@@ -121,15 +122,15 @@ function go(n) {
     if (on && prev !== n) { void sec.offsetWidth; sec.classList.add(n > prev ? "enter-fwd" : "enter-back"); }
   }
   const s = STEPS[n - 1];
-  $("#gate").textContent = `Step ${n} of 5`;
+  $("#gate").textContent = `Step ${n} of 6`;
   flap($("#band-title"), s.title);
   $("#back").hidden = n === 1 || state.saved;
   renderRoute();
-  ({ 1: enterMachine, 2: enterModel, 3: enterClaude, 4: enterScopes, 5: enterReview })[n]();
+  ({ 1: enterMachine, 2: enterModel, 3: enterClaude, 4: enterScopes, 5: enterIntegrations, 6: enterReview })[n]();
   updateNext();
   if (prev !== n) {
     window.scrollTo({ top: 0, behavior: reduceMotion.matches ? "auto" : "smooth" });
-    say(`Step ${n} of 5: ${s.title}`);
+    say(`Step ${n} of 6: ${s.title}`);
   }
 }
 
@@ -145,7 +146,7 @@ function updateNext() {
   if (state.step === 3) sub = state.claude === "on" ? "Escalate only on objective failure" : "Local-only: nothing goes to the cloud";
   if (state.step === 4) sub = state.scopes.filter((x) => x.path.trim()).length
     ? `${state.scopes.filter((x) => x.path.trim()).length} folder(s) granted` : "Optional: grant folders now or later";
-  if (state.step === 5) {
+  if (state.step === 6) {
     sub = state.saved ? `Written to ${state.configPath}` : "Read it, then write it";
     if (state.saved) { label = "Open Tandem"; }
   }
@@ -155,7 +156,7 @@ function updateNext() {
 }
 
 $("#next").addEventListener("click", async () => {
-  if (state.step < 5) return go(state.step + 1);
+  if (state.step < 6) return go(state.step + 1);
   if (state.saved) { location.href = "/app"; return; }
   await save();
 });
@@ -665,7 +666,112 @@ function renderHarnesses() {
   } else d.replaceChildren();
 }
 
-// ---------- 5. review ----------
+// ---------- 5. Composio integrations ----------
+
+let integrationsEntered = false;
+let catalogTimer = null;
+let providerCatalog = null;
+async function enterIntegrations() {
+  if (!integrationsEntered) {
+    integrationsEntered = true;
+    $("#provider-search").addEventListener("input", () => {
+      clearTimeout(catalogTimer);
+      catalogTimer = setTimeout(() => loadProviderCatalog($("#provider-search").value), 250);
+    });
+  }
+  await Promise.all([loadProviderCatalog($("#provider-search").value), loadConnectedAccounts()]);
+}
+
+async function loadProviderCatalog(query = "") {
+  const board = $("#provider-catalog");
+  if (!providerCatalog) board.replaceChildren(h("p", { class: "note" }, "Loading Composio providers…"));
+  $("#integration-error").textContent = "";
+  try {
+    if (!providerCatalog) providerCatalog = (await json("/api/connectors/composio/catalog")).providers;
+    const q = query.trim().toLowerCase();
+    const providers = providerCatalog.filter((p) => !q || `${p.slug} ${p.name} ${p.description}`.toLowerCase().includes(q));
+    board.replaceChildren(...providers.map((provider) => {
+      const description = h("div", { class: "value" }, provider.description || "Available through Composio");
+      const connect = h("button", { class: "btn small quiet", type: "button" }, "Connect");
+      connect.addEventListener("click", () => connectProvider(provider, connect));
+      return h("div", { class: "row" },
+        h("div", { class: "picto" }, icon("box")),
+        h("div", { class: "label" }, provider.name),
+        description,
+        h("div", { class: "actions" }, connect));
+    }));
+    if (!providers.length) board.replaceChildren(h("p", { class: "note" }, "No matching providers in this Composio project."));
+  } catch (e) {
+    board.replaceChildren();
+    $("#integration-error").textContent = e.message;
+    if (/COMPOSIO_API_KEY|Composio is not connected/i.test(e.message))
+      $("#integration-error").textContent = `${e.message}. Set the configured Composio API-key environment variable, restart Tandem, and return here.`;
+  }
+}
+
+async function connectProvider(provider, button) {
+  button.disabled = true;
+  $("#integration-error").textContent = "";
+  try {
+    const result = await json("/api/connectors/composio/connect", { toolkit: provider.slug });
+    if (!result.url) throw new Error("Composio did not return an authorization link.");
+    const opened = window.open(result.url, "_blank", "noopener");
+    if (!opened) $("#integration-error").replaceChildren(
+      "Finish connecting ", provider.name, " in your browser: ",
+      h("a", { href: result.url, target: "_blank", rel: "noopener" }, "open Composio authorization"));
+    say(`Connecting ${provider.name}`);
+    for (let i = 0; i < 30; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      await loadConnectedAccounts();
+      if ($("#integration-accounts").textContent.toLowerCase().includes(provider.name.toLowerCase())) break;
+    }
+  } catch (e) { $("#integration-error").textContent = e.message; }
+  finally { button.disabled = false; }
+}
+
+async function loadConnectedAccounts() {
+  const board = $("#integration-accounts");
+  try {
+    const { accounts } = await json("/api/connectors/composio/accounts");
+    if (!accounts.length) {
+      board.replaceChildren(h("p", { class: "note" }, "No Composio accounts connected yet."));
+      return;
+    }
+    board.replaceChildren(...accounts.map((account) => {
+      const enabled = account.enabled;
+      const toggle = h("button", { class: "btn small quiet", type: "button" }, enabled ? "Pause" : "Resume");
+      toggle.addEventListener("click", async () => {
+        toggle.disabled = true;
+        try {
+          await json(`/api/connectors/composio/accounts/${encodeURIComponent(account.id)}/${enabled ? "pause" : "resume"}`, {});
+          await loadConnectedAccounts();
+        } catch (e) { $("#integration-error").textContent = e.message; toggle.disabled = false; }
+      });
+      const disconnect = h("button", { class: "btn small quiet", type: "button" }, "Disconnect");
+      disconnect.addEventListener("click", async () => {
+        if (!confirm(`Disconnect ${account.name}? Composio will revoke the connected credentials.`)) return;
+        disconnect.disabled = true;
+        try {
+          const r = await fetch(`/api/connectors/composio/accounts/${encodeURIComponent(account.id)}`, {
+            method: "DELETE", headers: { "X-Tandem-Token": TOKEN },
+          });
+          if (!r.ok) {
+            const data = await r.json().catch(() => ({}));
+            throw new Error(data.detail || r.statusText);
+          }
+          await loadConnectedAccounts();
+        } catch (e) { $("#integration-error").textContent = e.message; disconnect.disabled = false; }
+      });
+      return h("div", { class: "row" },
+        h("div", { class: "picto" }, icon("check")),
+        h("div", { class: "label" }, account.name),
+        h("div", { class: "value" }, `${account.toolkit} · ${enabled ? "Connected" : "Paused"} (${account.status})`),
+        h("div", { class: "actions" }, toggle, disconnect));
+    }));
+  } catch (e) { board.replaceChildren(); $("#integration-error").textContent = e.message; }
+}
+
+// ---------- 6. review ----------
 
 function payload() {
   const m = selectedRow();

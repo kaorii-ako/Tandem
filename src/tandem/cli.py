@@ -290,8 +290,9 @@ def cmd_up(a) -> int:
     daemon = Daemon(cfg, conn)
     from .stocks.desk import Desk
     from .watchdog import Watchdog
+    from . import connectors as connectors_mod
     daemon.extras = [Scheduler(daemon).run(), Proposer(daemon).run(), Notifier(daemon).run(), Watchdog(daemon).run(),
-                     Desk(daemon).run()]
+                     Desk(daemon).run(), connectors_mod.composio_sync_loop(daemon)]
     app = create_app(conn, daemon=daemon, port=port)
     server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning",
                                            proxy_headers=cfg.public.enabled, forwarded_allow_ips="127.0.0.1"))

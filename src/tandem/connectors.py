@@ -7,9 +7,11 @@ that account. Secrets come from env vars; Google's OAuth tokens live in ~/.tande
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
+import logging
 import os
 import secrets
 import time
@@ -23,6 +25,7 @@ from .config import home
 from .tools.registry import Env, NotConnected, Tool
 
 TRANSPORT = None  # tests swap in an httpx.MockTransport
+log = logging.getLogger(__name__)
 GOOGLE_SCOPES = [
     "https://www.googleapis.com/auth/gmail.readonly", "https://www.googleapis.com/auth/gmail.send",
     "https://www.googleapis.com/auth/calendar.readonly", "https://www.googleapis.com/auth/drive.readonly",
@@ -467,6 +470,126 @@ async def composio_search_tools(env: Env, a: dict) -> str:
         out.append(f"{t.get('slug')} ({(t.get('toolkit') or {}).get('slug', '?')}): {_clip(t.get('description'), 200)}"
                    + (f"\n    arguments: {shown}" if shown else ""))
     return "\n".join(out) or "no matching Composio tools"
+
+
+def _composio_key(cfg) -> str:
+    return _env(cfg.connectors.composio_api_key_env, "Composio")
+
+
+async def composio_catalog(cfg, query: str = "") -> list[dict]:
+    """Return searchable provider metadata from the live Composio toolkit catalog."""
+    items, cursor = [], None
+    async with _client() as c:
+        for _ in range(20):
+            params = {"limit": 100}
+            if cursor:
+                params["cursor"] = cursor
+            r = await c.get("https://backend.composio.dev/api/v3/toolkits",
+                            headers={"x-api-key": _composio_key(cfg)}, params=params)
+            _check(r, "Composio")
+            page = r.json()
+            items.extend(page.get("items", []))
+            next_cursor = page.get("next_cursor") or page.get("nextCursor")
+            if not next_cursor or next_cursor == cursor:
+                break
+            cursor = next_cursor
+    q = (query or "").strip().casefold()
+    providers = []
+    for item in items:
+        slug = item.get("slug") or item.get("toolkit", {}).get("slug")
+        if not slug:
+            continue
+        name = item.get("name") or item.get("display_name") or slug.replace("_", " ").title()
+        desc = item.get("description") or ""
+        if q and q not in f"{slug} {name} {desc}".casefold():
+            continue
+        providers.append({"slug": slug, "name": name, "description": _clip(desc, 240),
+                          "logo": item.get("logo") or item.get("logo_url") or ""})
+    return providers
+
+
+async def composio_accounts(cfg) -> list[dict]:
+    async with _client() as c:
+        r = await c.get("https://backend.composio.dev/api/v3.1/connected_accounts",
+                        headers={"x-api-key": _composio_key(cfg)},
+                        params={"user_id": cfg.connectors.composio_user_id, "limit": 100})
+        _check(r, "Composio")
+    accounts = []
+    for item in r.json().get("items", []):
+        account_id = item.get("id") or item.get("nanoid")
+        toolkit = item.get("toolkit") or {}
+        slug = item.get("toolkit_slug") or toolkit.get("slug") or ""
+        if not account_id or not slug:
+            continue
+        accounts.append({"id": account_id, "toolkit": slug,
+                         "name": item.get("name") or item.get("display_name") or slug.replace("_", " ").title(),
+                         "status": item.get("status", "UNKNOWN"),
+                         "enabled": item.get("enabled", item.get("status") == "ACTIVE")})
+    return accounts
+
+
+async def composio_start_connection(cfg, toolkit_slug: str) -> dict:
+    slug = (toolkit_slug or "").strip().lower()
+    if not slug or not slug.replace("_", "").isalnum():
+        raise ValueError("provider must be a Composio toolkit slug")
+    key = _composio_key(cfg)
+    async with _client() as c:
+        r = await c.get("https://backend.composio.dev/api/v3.1/auth_configs",
+                        headers={"x-api-key": key}, params={"toolkit_slug": slug, "limit": 100})
+        _check(r, "Composio")
+        configs = r.json().get("items", [])
+        auth_config = next((x for x in configs
+                            if (x.get("toolkit") or {}).get("slug", x.get("toolkit_slug", "")).lower() == slug
+                            and x.get("status", "ENABLED") != "DISABLED"), None)
+        if not auth_config:
+            raise ValueError(f"No Composio auth configuration exists for {slug}. Configure one in your Composio project first.")
+        r = await c.post("https://backend.composio.dev/api/v3.1/connected_accounts/link",
+                         headers={"x-api-key": key},
+                         json={"auth_config_id": auth_config["id"], "user_id": cfg.connectors.composio_user_id})
+        _check(r, "Composio")
+    data = r.json()
+    return {"url": data.get("redirect_url") or data.get("redirectUrl"),
+            "id": data.get("id") or data.get("connected_account_id"),
+            "toolkit": slug}
+
+
+async def composio_set_account_enabled(cfg, account_id: str, enabled: bool) -> None:
+    if not account_id or not account_id.replace("_", "").replace("-", "").isalnum():
+        raise ValueError("invalid Composio connected account id")
+    async with _client() as c:
+        r = await c.patch(f"https://backend.composio.dev/api/v3.1/connected_accounts/{quote(account_id, safe='')}/status",
+                          headers={"x-api-key": _composio_key(cfg)}, json={"enabled": enabled})
+        _check(r, "Composio")
+
+
+async def composio_disconnect(cfg, account_id: str) -> None:
+    if not account_id or not account_id.replace("_", "").replace("-", "").isalnum():
+        raise ValueError("invalid Composio connected account id")
+    async with _client() as c:
+        r = await c.delete(f"https://backend.composio.dev/api/v3.1/connected_accounts/{quote(account_id, safe='')}",
+                           headers={"x-api-key": _composio_key(cfg)}, params={"revoke_on_delete": "true"})
+        _check(r, "Composio")
+
+
+async def composio_sync_loop(daemon) -> None:
+    """Keep local connection health/status current; provider content is read live by tools."""
+    while True:
+        cfg = daemon.cfg
+        if status(cfg)["composio"]["connected"]:
+            try:
+                accounts = await composio_accounts(cfg)
+                stamp = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+                for account in accounts:
+                    daemon.conn.execute(
+                        "INSERT INTO composio_accounts (account_id,user_id,toolkit_slug,name,status,enabled,last_seen_at)"
+                        " VALUES (?,?,?,?,?,?,?) ON CONFLICT(account_id) DO UPDATE SET"
+                        " user_id=excluded.user_id,toolkit_slug=excluded.toolkit_slug,name=excluded.name,"
+                        " status=excluded.status,enabled=excluded.enabled,last_seen_at=excluded.last_seen_at",
+                        (account["id"], cfg.connectors.composio_user_id, account["toolkit"], account["name"],
+                         account["status"], int(account["enabled"]), stamp))
+            except (httpx.HTTPError, ValueError, PermissionError, NotConnected) as e:
+                log.warning("Composio account refresh failed (%s)", type(e).__name__)
+        await asyncio.sleep(300)
 
 
 async def composio_execute(env: Env, a: dict) -> str:

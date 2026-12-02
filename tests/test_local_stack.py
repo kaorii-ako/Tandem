@@ -70,6 +70,44 @@ def test_server_args_leave_fitting_to_llama_cpp():
     assert "--embedding" in e and "--jinja" not in e
 
 
+def test_managed_model_defaults_to_64k_context():
+    assert Config().local.ctx == 65536
+
+
+def test_local_model_context_overflow_has_actionable_error():
+    from tandem.models.local import _context_limit_error
+
+    cfg = Config().local
+    cfg.managed = True
+    error = _context_limit_error(
+        Exception("request (47296 tokens) exceeds the available context size (32768)"), cfg)
+    assert error is not None
+    assert "65,536 tokens" in str(error)
+    assert "Settings → Models" in str(error)
+    assert "1M context is not supported by every model" in str(error)
+    assert _context_limit_error(Exception("invalid request body"), cfg) is None
+
+
+def test_local_client_translates_context_overflow(monkeypatch):
+    import openai
+    from tandem.models.local import ContextLimitExceeded, LocalClient
+
+    cfg = Config().local
+    cfg.managed = True
+    client = LocalClient(cfg)
+    request = httpx.Request("POST", "http://127.0.0.1/v1/chat/completions")
+    error = openai.BadRequestError(
+        "request (47296 tokens) exceeds the available context size (32768)",
+        response=httpx.Response(400, request=request), body={"error": "context length exceeded"})
+
+    async def reject(**kwargs):
+        raise error
+
+    monkeypatch.setattr(client.client.chat.completions, "create", reject)
+    with pytest.raises(ContextLimitExceeded, match="Settings → Models"):
+        asyncio.run(client.complete("qwen3.6-35b-a3b", [{"role": "user", "content": "task"}]))
+
+
 def test_download_resumes_and_verifies(tmp_path, monkeypatch):
     import hashlib
     blob = os.urandom(300_000)

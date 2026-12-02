@@ -15,7 +15,7 @@ from .config import home
 from . import resources
 
 SCHEMA = resources.path("schema.sql").read_text()
-VERSION = 10
+VERSION = 11
 
 # Additive migrations, applied in order to databases created at an older version.
 MIGRATIONS = {
@@ -127,6 +127,13 @@ MIGRATIONS = {
              run_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, started_at TEXT NOT NULL)""",
         "CREATE INDEX claude_code_runs_task ON claude_code_runs(task_id, started_at)",
         "CREATE INDEX claude_code_runs_day ON claude_code_runs(started_at)",
+    ],
+    11: [  # cached Composio account state, refreshed by the daemon
+        """CREATE TABLE composio_accounts (
+             account_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, toolkit_slug TEXT NOT NULL,
+             name TEXT NOT NULL, status TEXT NOT NULL, enabled INTEGER NOT NULL,
+             last_seen_at TEXT NOT NULL)""",
+        "CREATE INDEX composio_accounts_toolkit ON composio_accounts(toolkit_slug)",
     ],
 }
 
