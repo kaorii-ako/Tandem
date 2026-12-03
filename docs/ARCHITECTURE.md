@@ -423,12 +423,15 @@ Onboarding moves into M2 because the local model is the foundation everything el
   `tasks.space_id/agent_id/tools` and `memories.space_id`, and `users`/`sessions` plus `owner_id` on tasks,
   chat and memories.
 - Background coroutines started by `tandem up`: `Scheduler` (cron, watches, scheduled agents), `Proposer`,
-  `notify.Notifier` (tails `audit_log` by id; Telegram replies), `watchdog.Watchdog`, `stocks.desk.Desk`.
+  `notify.Notifier` (tails `audit_log` by id; Telegram replies), `watchdog.Watchdog`, `stocks.desk.Desk`,
+  and the Composio connection-status refresh.
   Anything can send a DM by writing a `notify` audit event.
 - `spaces.py`: spaces, agents and templates; an agent run is a task with `source='agent'` and a tool allowlist
   (`permissions.decide` denies anything else). Memory search and procedures filter by space and owner.
 - `connectors.py`: GitHub, Google, Linear, Notion and Composio tools, each with an `account`; offered only when
   connected and allowed by the task's space. Reads are `read`, writes `external`; all output is untrusted.
+- Composio's catalog and account controls use its API directly. Background refresh caches account status only;
+  provider data is fetched live by tools and is not mirrored locally.
 - `stocks/`: `data` (Yahoo chart/search, cached bars), `indicators`, `screener` (rules and market regime),
   `paper` (broker), `desk` (daily run, alerts, snapshot).
 - `auth.py` and public mode: see THREAT_MODEL.md. `auth.visible()` is the one ownership rule every listing uses.

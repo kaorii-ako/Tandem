@@ -70,6 +70,58 @@ def test_server_args_leave_fitting_to_llama_cpp():
     assert "--embedding" in e and "--jinja" not in e
 
 
+def test_qwen_1m_context_uses_yarn_and_quantized_kv_cache():
+    args = llamacpp.server_args(Path("/b/llama-server"), Path("/m.gguf"), 8080,
+                                "qwen3.6-35b-a3b", ctx=1_010_000)
+    assert args[args.index("--rope-scaling") + 1] == "yarn"
+    assert args[args.index("--rope-scale") + 1] == "3.8528442"
+    assert args[args.index("--yarn-orig-ctx") + 1] == "262144"
+    assert args[args.index("--cache-type-k") + 1] == "q8_0"
+    assert args[args.index("--cache-type-v") + 1] == "q8_0"
+    with pytest.raises(ValueError, match="only configured for qwen3.6"):
+        llamacpp.server_args(Path("/b/llama-server"), Path("/m.gguf"), 8080, "other-model", ctx=1_010_000)
+
+
+def test_managed_model_defaults_to_qwen_1m_context():
+    assert Config().local.ctx == 1_010_000
+
+
+def test_local_model_context_overflow_has_actionable_error():
+    from tandem.models.local import _context_limit_error
+
+    cfg = Config().local
+    cfg.managed = True
+    cfg.model = "qwen3.6-35b-a3b"
+    error = _context_limit_error(
+        Exception("request (47296 tokens) exceeds the available context size (32768)"), cfg)
+    assert error is not None
+    assert "1,010,000 tokens" in str(error)
+    assert "Settings → Models" in str(error)
+    assert "already configured for Qwen3.6 1M YaRN" in str(error)
+    assert _context_limit_error(Exception("invalid request body"), cfg) is None
+
+
+def test_local_client_translates_context_overflow(monkeypatch):
+    import openai
+    from tandem.models.local import ContextLimitExceeded, LocalClient
+
+    cfg = Config().local
+    cfg.managed = True
+    cfg.model = "qwen3.6-35b-a3b"
+    client = LocalClient(cfg)
+    request = httpx.Request("POST", "http://127.0.0.1/v1/chat/completions")
+    error = openai.BadRequestError(
+        "request (47296 tokens) exceeds the available context size (32768)",
+        response=httpx.Response(400, request=request), body={"error": "context length exceeded"})
+
+    async def reject(**kwargs):
+        raise error
+
+    monkeypatch.setattr(client.client.chat.completions, "create", reject)
+    with pytest.raises(ContextLimitExceeded, match="Settings → Models"):
+        asyncio.run(client.complete("qwen3.6-35b-a3b", [{"role": "user", "content": "task"}]))
+
+
 def test_download_resumes_and_verifies(tmp_path, monkeypatch):
     import hashlib
     blob = os.urandom(300_000)

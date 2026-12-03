@@ -69,6 +69,59 @@ def test_every_json_endpoint_parses_its_body(client):
     assert client.post("/api/llama/start", json={"name": "not-a-model"}).status_code == 404
     assert client.post("/api/claude/login", json={"kind": "nope"}).status_code == 400
     assert client.post("/api/models/use", json={"name": "not-a-model"}).status_code == 404
+    assert client.post("/api/models/context", json={"ctx": 1}).status_code == 400
+    assert client.post("/api/models/context", json={"ctx": 65536}).status_code == 400
+
+
+def test_managed_model_context_change_restarts_and_saves(client, monkeypatch):
+    from tandem import config
+    from tandem.system import jobs, llamacpp
+
+    cfg = config.load()
+    cfg.local.managed = True
+    cfg.local.model = "qwen3.6-35b-a3b"
+    cfg.local.ctx = 32768
+    config.save(cfg)
+    calls = []
+    monkeypatch.setattr(llamacpp, "running_pid", lambda port: 1234)
+    monkeypatch.setattr(llamacpp, "stop_all", lambda cfg: calls.append(("stop", cfg.local.ctx)))
+    monkeypatch.setattr(llamacpp, "ensure_running", lambda cfg, job: calls.append(("start", cfg.local.ctx)))
+
+    def run_job(kind, title, fn):
+        job = jobs.Job("test", kind, title)
+        job.result = fn(job)
+        job.status = "done"
+        return job
+
+    monkeypatch.setattr(jobs, "start", run_job)
+    response = client.post("/api/models/context", json={"ctx": 1010000})
+
+    assert response.status_code == 200 and response.json()["result"] == {"ctx": 1010000, "running": True}
+    assert calls == [("stop", 1010000), ("start", 1010000)]
+    assert config.load().local.ctx == 1010000
+
+
+def test_one_m_context_is_only_allowed_for_managed_qwen(client, tmp_path):
+    from tandem import config
+    cfg = config.load()
+    cfg.local.managed = True
+    cfg.local.model = "other-model"
+    config.save(cfg)
+    response = client.post("/api/models/context", json={"ctx": 1010000})
+    assert response.status_code == 400
+    assert "only supported for the managed Qwen3.6" in response.json()["detail"]
+
+
+def test_onboarding_selects_one_m_only_for_managed_qwen():
+    from tandem.config import Config
+    from tandem.web.app import LocalIn, SetupIn, build_config
+
+    def build(model):
+        return build_config(Config(), SetupIn(local=LocalIn(
+            provider="llamacpp", managed=True, model=model, base_url="http://127.0.0.1:8080/v1")))
+
+    assert build("qwen3.6-35b-a3b").local.ctx == 1_010_000
+    assert build("qwen3.5-9b").local.ctx == 65536
 
 
 def test_app_starts_on_a_fresh_install(tmp_path, monkeypatch):

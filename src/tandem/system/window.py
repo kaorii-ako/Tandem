@@ -10,14 +10,19 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
+import subprocess
 import sys
 from pathlib import Path
+
+import httpx
 
 from ..config import home
 from .. import resources
 
 LOCAL_HOSTS = {"127.0.0.1", "localhost"}
+log = logging.getLogger(__name__)
 
 
 def available() -> bool:
@@ -54,12 +59,12 @@ def run(url: str, selftest: bool = False) -> int:
     """Open the window on `url` and run until it closes. With `selftest`, load the page, check it, save a
     screenshot in the data folder, print a JSON line and exit (0 when the page loaded)."""
     _graphics()
-    from PySide6.QtCore import QObject, QSettings, QTimer, QUrl, Signal
+    from PySide6.QtCore import QObject, QSettings, QTimer, QUrl, Signal, Slot
     from PySide6.QtGui import QDesktopServices, QIcon, QKeySequence, QShortcut
     from PySide6.QtNetwork import QLocalServer, QLocalSocket
     from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineSettings
     from PySide6.QtWebEngineWidgets import QWebEngineView
-    from PySide6.QtWidgets import QApplication, QMainWindow
+    from PySide6.QtWidgets import QApplication, QMainWindow, QMessageBox
 
     app = QApplication.instance() or QApplication([sys.argv[0]])
     app.setApplicationName("Tandem")
@@ -191,6 +196,37 @@ def run(url: str, selftest: bool = False) -> int:
 
     class Bridge(QObject):
         back = Signal()  # emitted from the checking thread; Qt runs the reload on the window's thread
+        update_ready = Signal(str)
+        prepare_restart = Signal(object)
+        restart_failed = Signal(str)
+        schedule_update_check = Signal()
+
+        def __init__(self, parent=None):
+            super().__init__(parent)
+            self.on_update = None
+            self.on_prepare_restart = None
+            self.on_restart_failed = None
+            self.on_schedule_update_check = None
+
+        @Slot(str)
+        def present_update(self, version):
+            if self.on_update:
+                self.on_update(version)
+
+        @Slot(object)
+        def release_window(self, released):
+            if self.on_prepare_restart:
+                self.on_prepare_restart(released)
+
+        @Slot(str)
+        def show_restart_error(self, message):
+            if self.on_restart_failed:
+                self.on_restart_failed(message)
+
+        @Slot()
+        def schedule_next_check(self):
+            if self.on_schedule_update_check:
+                self.on_schedule_update_check()
 
     bridge = Bridge(win)
     bridge.back.connect(view.reload)
@@ -214,6 +250,92 @@ def run(url: str, selftest: bool = False) -> int:
         beat = QTimer(win)
         beat.timeout.connect(check)
         beat.start(5000)
+
+        from .updater import appimage_update_supported, check_and_install
+        appimage = os.environ.get("APPIMAGE")
+        if appimage_update_supported(appimage):
+            update_timer = QTimer(win)
+            update_timer.setSingleShot(True)
+
+            def offer_update(version: str):
+                answer = QMessageBox.question(
+                    win, "Tandem update ready",
+                    f"Tandem {version} has been downloaded and installed. Restart now to finish updating? "
+                    "Running tasks will be requeued when Tandem starts again.",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.Yes)
+                if answer != QMessageBox.StandardButton.Yes:
+                    return
+
+                from threading import Event, Thread
+                from . import desktop
+
+                def restart():
+                    port = QUrl(url).port() or 7777
+                    token_file = home() / "token"
+                    try:
+                        import httpx
+                        if token_file.exists():
+                            response = httpx.post(f"http://127.0.0.1:{port}/api/quit",
+                                                  headers={"X-Tandem-Token": token_file.read_text().strip()},
+                                                  json={}, timeout=5)
+                            response.raise_for_status()
+                        for _ in range(60):
+                            if not desktop.up(port):
+                                break
+                            import time
+                            time.sleep(0.25)
+                        else:
+                            raise RuntimeError("Tandem's background service did not stop in time")
+                    except Exception as e:
+                        bridge.restart_failed.emit(str(e)[:250])
+                        return
+
+                    released = Event()
+                    bridge.prepare_restart.emit(released)
+                    if not released.wait(5):
+                        bridge.restart_failed.emit("The app window could not prepare for restart")
+                        return
+                    from .procs import spawn_kwargs
+                    subprocess.Popen(desktop.self_argv("app"), stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                     **spawn_kwargs(detached=True))
+
+                Thread(target=restart, name="tandem-update-restart", daemon=False).start()
+
+            def prepare_restart(released):
+                server.close()
+                QLocalServer.removeServer(name)
+                win.close()
+                released.set()
+
+            bridge.on_update = offer_update
+            bridge.on_prepare_restart = prepare_restart
+            bridge.on_restart_failed = lambda message: QMessageBox.warning(
+                    win, "Restart unavailable",
+                    f"The update is installed, but Tandem could not restart automatically: {message}\n"
+                    "Close Tandem and open it again to use the update.")
+            bridge.on_schedule_update_check = lambda: update_timer.start(6 * 60 * 60 * 1000)
+            bridge.update_ready.connect(bridge.present_update)
+            bridge.prepare_restart.connect(bridge.release_window)
+            bridge.restart_failed.connect(bridge.show_restart_error)
+            bridge.schedule_update_check.connect(bridge.schedule_next_check)
+
+            def check_update():
+                def download():
+                    try:
+                        updated = check_and_install(appimage, resources.version())
+                        if updated:
+                            bridge.update_ready.emit(updated)
+                            return
+                    except (httpx.HTTPError, ValueError, OSError, subprocess.SubprocessError) as e:
+                        log.warning("AppImage update check failed (%s): %s", type(e).__name__, e)
+                    bridge.schedule_update_check.emit()
+                from threading import Thread
+                Thread(target=download, name="tandem-appimage-update", daemon=True).start()
+
+            update_timer.timeout.connect(check_update)
+            update_timer.start(20_000)
 
     result = {"ok": False}
     if selftest:

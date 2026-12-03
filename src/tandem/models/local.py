@@ -11,6 +11,39 @@ from ..db import new_id
 from .gateway import Completion, ToolCall, Unavailable
 
 THINK = re.compile(r"<think>.*?</think>", re.S)
+CONTEXT_LIMIT = re.compile(
+    r"(?:context_length_exceeded|maximum context length|exceeds the available context size|"
+    r"request .* tokens .* exceeds)",
+    re.I,
+)
+
+
+class ContextLimitExceeded(Exception):
+    """The local server rejected a request because its prompt exceeds the configured context window."""
+
+
+def _context_limit_error(error: openai.BadRequestError, cfg) -> ContextLimitExceeded | None:
+    detail = str(error)
+    if not CONTEXT_LIMIT.search(detail):
+        return None
+    configured = getattr(cfg, "ctx", None)
+    if getattr(cfg, "managed", False):
+        model = str(getattr(cfg, "model", "")).casefold()
+        if configured and configured >= 1_010_000 and model == "qwen3.6-35b-a3b":
+            remedy = ("Tandem is already configured for Qwen3.6 1M YaRN. Restart the model from Settings → Models "
+                      "to apply it; if the request still does not fit, shorten the task/input.")
+        elif model == "qwen3.6-35b-a3b":
+            remedy = "Set Model context to 1M (YaRN) in Settings → Models, then retry the task."
+        else:
+            remedy = "Increase Model context in Settings → Models, or shorten the task/input."
+    else:
+        remedy = "Increase the context/window setting on your local model server, then retry the task."
+    size = f" Tandem is configured for {configured:,} tokens." if isinstance(configured, int) else ""
+    return ContextLimitExceeded(
+        f"The request exceeds this model server's context window.{size} {remedy} "
+        "Qwen3.6's 1M YaRN mode needs substantial system/GPU memory and is not supported by other models. "
+        f"Provider detail: {detail[:500]}"
+    )
 
 
 def strip_think(text: str) -> str:
@@ -70,6 +103,11 @@ class LocalClient:
             raise Unavailable(f"local model server unreachable ({e.__class__.__name__})") from e
         except openai.NotFoundError as e:
             raise Unavailable(f"model {model!r} not found on local server") from e
+        except openai.BadRequestError as e:
+            context_error = _context_limit_error(e, self.cfg)
+            if context_error:
+                raise context_error from e
+            raise
         if not r.choices:
             return Completion(malformed="empty response")
         m = r.choices[0].message

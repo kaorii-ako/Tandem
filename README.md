@@ -30,9 +30,19 @@ relies on a model's own opinion of how confident it is.
 Everything an agent changes lands in a sandbox as a diff you apply or discard. Anything with outside
 effects waits for your approval. Private work never leaves your machine.
 
+Tandem-managed Qwen3.6-35B-A3B uses a 1,010,000-token context by default, extended from its native 262,144 tokens
+with YaRN and an 8-bit KV cache. The cache alone can use roughly 10 GB, in addition to the 22 GB model and normal
+system/GPU use. Startup may fail on machines without enough memory; Tandem offers smaller settings and restores the
+previous context if changing a running model fails. This 1M profile is Qwen-specific, not equivalent to Claude's
+hosted context, and is not applied to other models.
+
 ## Download and install
 
 Releases have four downloads, each with a SHA-256 sum next to it.
+The AppImage checks for stable releases, verifies both GitHub's SHA-256 asset digest and the published `.sha256`
+file, installs a newer image when its location is writable, and asks before restarting. The release is not detached
+code-signed; verification relies on GitHub's HTTPS metadata and SHA-256 checksums. Flatpak, Windows installer,
+and portable builds remain manual updates; releases are not published to a Flatpak or Windows update repository.
 
 **Windows 10 and 11 (x64)**
 
@@ -70,6 +80,8 @@ bar, no browser needed (the window has a built-in Chromium engine). Opening Tand
 front, and links to other sites open in your normal browser. The window talks to Tandem's background service, which
 it starts if it isn't running (one per data folder). Closing the window leaves agents working; **Quit Tandem** in the menu (or `tandem stop`) stops the service. Your
 data lives in `~/.tandem` on Linux and macOS, `%APPDATA%\Tandem` on Windows (`TANDEM_HOME` overrides both).
+The AppImage updater only runs when Tandem was launched directly from a writable, non-symlink AppImage file; it
+does not update Flatpak installs or source installs.
 
 ## From source
 
@@ -362,11 +374,13 @@ its own space's, never another space's.
 | Google | Gmail search, Calendar, Drive search, Classroom coursework; Gmail send (asks first) | `tandem connect google` (your own OAuth client) |
 | Linear | open issues (yours, by team or project); create issue (asks first) | `LINEAR_API_KEY` |
 | Notion | search; create page (asks first) | `NOTION_TOKEN` |
-| Composio | search Composio's tools; run any of them by name (always asks first) | `COMPOSIO_API_KEY` |
+| Composio | searchable live provider catalog; connect, pause/resume, or disconnect accounts; search/run tools | `COMPOSIO_API_KEY` and a Composio auth config for each provider |
 
 Reading runs on its own; sending or changing anything waits for your approval. Everything a connector returns
 is treated as untrusted data. Paste tokens in **Settings → Connected accounts** (encrypted, like alert tokens)
-or set the environment variables. `tandem connect` shows what is connected.
+or set the environment variables. `tandem connect` shows what is connected. During onboarding, Integrations
+searches Composio's live provider catalog; providers appear only when enabled for your Composio project. See
+[Composio integration setup](docs/INTEGRATIONS.md) for credentials and limitations.
 
 ## Stocks (paper trading)
 

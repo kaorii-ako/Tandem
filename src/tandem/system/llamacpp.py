@@ -293,6 +293,13 @@ def server_args(binary: Path, model: Path, port: int, alias: str, *, ctx: int, g
     pass -ngl / --cpu-moe when the user overrides them."""
     args = [str(binary), "-m", str(model), "--host", "127.0.0.1", "--port", str(port), "--alias", alias,
             "-c", str(ctx)]
+    if ctx > 262144:
+        if alias.casefold() != "qwen3.6-35b-a3b":
+            raise ValueError("1M context with YaRN is only configured for qwen3.6-35b-a3b")
+        # Qwen3.6 trains at 262,144 tokens; YaRN extends to ~1.01M. Q8 KV cache keeps
+        # the long-context cache materially smaller, but still requires substantial RAM/VRAM.
+        args += ["--rope-scaling", "yarn", "--rope-scale", f"{ctx / 262144:.8g}",
+                 "--yarn-orig-ctx", "262144", "--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
     if gpu_layers is not None:
         args += ["-ngl", str(gpu_layers)]
     if embedding:

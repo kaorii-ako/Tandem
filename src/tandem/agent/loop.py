@@ -97,6 +97,7 @@ def parse_json(text: str):
 # ---------- one attempt ----------
 
 async def attempt(ctx: Ctx, task: dict, route, prior: Outcome | None, sb) -> Outcome:
+    from ..models.local import ContextLimitExceeded
     from ..tools.registry import Env, SchemaInvalid
     rid = start_run(ctx, task, route)
     ctx.conn.execute("UPDATE runs SET sandbox_ref=? WHERE id=?", (sb.ref(), rid))
@@ -137,6 +138,8 @@ async def attempt(ctx: Ctx, task: dict, route, prior: Outcome | None, sb) -> Out
     except Unavailable as e:
         end_run(ctx, rid, "failed", "local_unavailable" if route.provider == "local" else "provider_unavailable", str(e))
         raise
+    except ContextLimitExceeded as e:
+        return fail("context_limit", str(e))
     except BudgetExceeded as e:
         end_run(ctx, rid, "failed", "budget", str(e))
         raise

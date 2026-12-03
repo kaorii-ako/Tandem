@@ -195,6 +195,11 @@ class ShareIn(BaseModel):
 class UseModelIn(BaseModel):
     name: str
 
+
+class ModelContextIn(BaseModel):
+    ctx: int
+
+
 class MemIn(BaseModel):
     content: str
     space: str | None = None
@@ -246,6 +251,11 @@ class AlertIn(BaseModel):
 class EnableIn(BaseModel):
     enabled: bool
 
+
+class ComposioConnectIn(BaseModel):
+    toolkit: str
+
+
 class SecretIn(BaseModel):
     name: str
     value: str = ""
@@ -280,6 +290,7 @@ def build_config(cur: config_mod.Config, s: SetupIn) -> config_mod.Config:
     L = cfg.local
     L.provider, L.base_url, L.model, L.embed_model = s.local.provider, s.local.base_url, s.local.model, s.local.embed_model
     L.embed_base_url, L.managed, L.gguf, L.embed_gguf = s.local.embed_base_url, s.local.managed, s.local.gguf, s.local.embed_gguf
+    L.ctx = 1_010_000 if s.local.managed and s.local.model.casefold() == "qwen3.6-35b-a3b" else 65536
     if s.local.embed_dim:
         L.embed_dim = s.local.embed_dim
     c = s.claude or ClaudeIn(enabled=s.claude_enabled)
@@ -784,6 +795,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         emb = _entry(b.embed) if b.embed else None
         tmp = config_mod.Config(local=config_mod.LocalCfg(
             provider="llamacpp", managed=True, model=chat["name"], gguf=chat["name"],
+            ctx=1_010_000 if chat["name"].casefold() == "qwen3.6-35b-a3b" else 65536,
             embed_model=emb["name"] if emb else "", embed_gguf=emb["name"] if emb else ""))
 
         def run(j):
@@ -1040,6 +1052,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
                 llamacpp.download_model(emb, j)
             L = cfg.local
             L.provider, L.managed, L.model, L.gguf = "llamacpp", True, e["name"], e["name"]
+            L.ctx = 1_010_000 if e["name"].casefold() == "qwen3.6-35b-a3b" else 65536
             L.base_url = f"http://127.0.0.1:{L.port}/v1"
             L.embed_model, L.embed_gguf, L.embed_dim = emb["name"], emb["name"], emb["dim"]
             L.embed_base_url = f"http://127.0.0.1:{L.embed_port}/v1"
@@ -1083,6 +1096,47 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         if not cfg.local.managed:
             raise HTTPException(400, "this model runs in a server you manage yourself")
         return _job("llama-start", cfg.local.model, lambda j: llamacpp.ensure_running(cfg, j))
+
+    @app.post("/api/models/context")
+    def models_context(b: ModelContextIn, request: Request):
+        sizes = (32768, 65536, 131072, 262144, 1_010_000)
+        if b.ctx not in sizes:
+            raise HTTPException(400, f"context must be one of {', '.join(f'{n:,}' for n in sizes)} tokens")
+        cfg = config_mod.load()
+        if not cfg.local.managed:
+            raise HTTPException(400, "change the context window in your external model server")
+        if b.ctx > 262144 and cfg.local.model.casefold() != "qwen3.6-35b-a3b":
+            raise HTTPException(400, "1M context with YaRN is only supported for the managed Qwen3.6-35B-A3B model")
+        previous = cfg.local.ctx
+        was_running = bool(llamacpp.running_pid(cfg.local.port))
+        audit.log(conn, f"human:{me(request).name}", "model_context_change",
+                  {"from": previous, "to": b.ctx, "running": was_running})
+
+        def run(j):
+            cfg.local.ctx = b.ctx
+            if was_running:
+                llamacpp.stop_all(cfg)
+                try:
+                    llamacpp.ensure_running(cfg, j)
+                except Exception as e:
+                    llamacpp.stop_all(cfg)
+                    cfg.local.ctx = previous
+                    try:
+                        llamacpp.ensure_running(cfg, j)
+                    except Exception as rollback_error:
+                        raise RuntimeError(
+                            f"Context {b.ctx:,} failed to start ({e}); restoring {previous:,} also failed "
+                            f"({rollback_error}). Tandem's saved setting remains unchanged."
+                        ) from e
+                    raise RuntimeError(
+                        f"Context {b.ctx:,} could not start; restored the previous {previous:,}-token setting: {e}"
+                    ) from e
+            config_mod.save(cfg)
+            if app.state.daemon:
+                app.state.daemon.reload()
+            return {"ctx": cfg.local.ctx, "running": was_running}
+
+        return _job("model-context", f"{b.ctx:,} tokens", run)
 
     @app.post("/api/models/stop")
     def models_stop():
@@ -1221,6 +1275,73 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
     @app.get("/api/connectors")
     def connectors_status():
         return connectors_mod.status(config_mod.load())
+
+    @app.get("/api/connectors/composio/catalog")
+    async def composio_catalog(q: str = ""):
+        try:
+            return {"providers": await connectors_mod.composio_catalog(config_mod.load(), q)}
+        except (ValueError, PermissionError, connectors_mod.NotConnected) as e:
+            raise HTTPException(503, str(e))
+        except httpx.HTTPError as e:
+            raise HTTPException(502, f"Composio request failed ({e.__class__.__name__})")
+
+    @app.get("/api/connectors/composio/accounts")
+    async def composio_accounts():
+        cfg = config_mod.load()
+        try:
+            accounts = await connectors_mod.composio_accounts(cfg)
+        except (ValueError, PermissionError, connectors_mod.NotConnected) as e:
+            raise HTTPException(503, str(e))
+        except httpx.HTTPError as e:
+            raise HTTPException(502, f"Composio request failed ({e.__class__.__name__})")
+        stamp = now()
+        for account in accounts:
+            conn.execute(
+                "INSERT INTO composio_accounts (account_id,user_id,toolkit_slug,name,status,enabled,last_seen_at)"
+                " VALUES (?,?,?,?,?,?,?) ON CONFLICT(account_id) DO UPDATE SET"
+                " user_id=excluded.user_id,toolkit_slug=excluded.toolkit_slug,name=excluded.name,"
+                " status=excluded.status,enabled=excluded.enabled,last_seen_at=excluded.last_seen_at",
+                (account["id"], cfg.connectors.composio_user_id, account["toolkit"], account["name"],
+                 account["status"], int(account["enabled"]), stamp))
+        return {"accounts": accounts}
+
+    @app.post("/api/connectors/composio/connect")
+    async def composio_connect(b: ComposioConnectIn, request: Request):
+        try:
+            result = await connectors_mod.composio_start_connection(config_mod.load(), b.toolkit)
+        except (ValueError, PermissionError, connectors_mod.NotConnected) as e:
+            raise HTTPException(400, str(e))
+        except httpx.HTTPError as e:
+            raise HTTPException(502, f"Composio request failed ({e.__class__.__name__})")
+        audit.log(conn, f"human:{me(request).name}", "composio_connection_started", {"toolkit": result["toolkit"]})
+        return result
+
+    @app.post("/api/connectors/composio/accounts/{account_id}/{action}")
+    async def composio_account_action(account_id: str, action: str, request: Request):
+        if action not in ("pause", "resume"):
+            raise HTTPException(404, "unknown connection action")
+        try:
+            await connectors_mod.composio_set_account_enabled(config_mod.load(), account_id, action == "resume")
+        except (ValueError, PermissionError, connectors_mod.NotConnected) as e:
+            raise HTTPException(400, str(e))
+        except httpx.HTTPError as e:
+            raise HTTPException(502, f"Composio request failed ({e.__class__.__name__})")
+        conn.execute("UPDATE composio_accounts SET enabled=?, status=?, last_seen_at=? WHERE account_id=?",
+                     (int(action == "resume"), "ACTIVE" if action == "resume" else "INACTIVE", now(), account_id))
+        audit.log(conn, f"human:{me(request).name}", "composio_connection_" + action, {"account": account_id})
+        return {"id": account_id, "enabled": action == "resume"}
+
+    @app.delete("/api/connectors/composio/accounts/{account_id}")
+    async def composio_account_delete(account_id: str, request: Request):
+        try:
+            await connectors_mod.composio_disconnect(config_mod.load(), account_id)
+        except (ValueError, PermissionError, connectors_mod.NotConnected) as e:
+            raise HTTPException(400, str(e))
+        except httpx.HTTPError as e:
+            raise HTTPException(502, f"Composio request failed ({e.__class__.__name__})")
+        conn.execute("DELETE FROM composio_accounts WHERE account_id=?", (account_id,))
+        audit.log(conn, f"human:{me(request).name}", "composio_connection_disconnected", {"account": account_id})
+        return {"disconnected": True}
 
     @app.post("/api/connectors/google/login")
     def connectors_google():

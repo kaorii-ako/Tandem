@@ -25,6 +25,7 @@ def test_bad_host_rejected(client):
 def test_page_has_token_and_no_placeholder(client):
     html = client.get("/onboarding").text
     assert token() in html and "{{TOKEN}}" not in html
+    assert 'id="provider-catalog"' in html and "Step 1 of 6" in html
 
 
 def test_save_writes_config_and_refuses_l2(client, tmp_path):
