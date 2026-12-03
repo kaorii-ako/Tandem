@@ -13,7 +13,7 @@ local:
   embed_gguf: embeddinggemma-300m
   embed_base_url: http://127.0.0.1:8081/v1
   embed_dim: 768
-  ctx: 65536
+  ctx: 1010000                         # Qwen3.6 only: 1M via YaRN with Q8 KV cache; needs substantial memory
   thinking: true                         # false asks the server to skip the reasoning phase
   # Or any server you run yourself, e.g. Ollama:
   #   provider: ollama

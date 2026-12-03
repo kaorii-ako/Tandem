@@ -47,7 +47,7 @@ class LocalCfg(Strict):
     embed_gguf: str = ""
     port: int = 8080
     embed_port: int = 8081
-    ctx: int = 65536
+    ctx: int = 1_010_000  # Qwen3.6 1M YaRN profile; only enabled for that managed model
     gpu_layers: int | None = None  # None = llama.cpp fits layers and MoE experts to your VRAM
     cpu_moe: bool = False
 

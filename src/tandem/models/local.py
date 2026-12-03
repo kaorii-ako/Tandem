@@ -28,13 +28,20 @@ def _context_limit_error(error: openai.BadRequestError, cfg) -> ContextLimitExce
         return None
     configured = getattr(cfg, "ctx", None)
     if getattr(cfg, "managed", False):
-        remedy = "Increase Model context in Settings → Models, then retry the task."
+        model = str(getattr(cfg, "model", "")).casefold()
+        if configured and configured >= 1_010_000 and model == "qwen3.6-35b-a3b":
+            remedy = ("Tandem is already configured for Qwen3.6 1M YaRN. Restart the model from Settings → Models "
+                      "to apply it; if the request still does not fit, shorten the task/input.")
+        elif model == "qwen3.6-35b-a3b":
+            remedy = "Set Model context to 1M (YaRN) in Settings → Models, then retry the task."
+        else:
+            remedy = "Increase Model context in Settings → Models, or shorten the task/input."
     else:
         remedy = "Increase the context/window setting on your local model server, then retry the task."
     size = f" Tandem is configured for {configured:,} tokens." if isinstance(configured, int) else ""
     return ContextLimitExceeded(
         f"The request exceeds this model server's context window.{size} {remedy} "
-        "The model and available system/GPU memory determine the maximum; 1M context is not supported by every model. "
+        "Qwen3.6's 1M YaRN mode needs substantial system/GPU memory and is not supported by other models. "
         f"Provider detail: {detail[:500]}"
     )
 

@@ -233,6 +233,7 @@ def _init_managed(a, cfg, info) -> int:
     new = cfg.model_copy(deep=True)
     L = new.local
     L.provider, L.managed, L.model, L.gguf = "llamacpp", True, entry["name"], entry["name"]
+    L.ctx = 1_010_000 if entry["name"].casefold() == "qwen3.6-35b-a3b" else 65536
     L.base_url, L.embed_model, L.embed_gguf = f"http://127.0.0.1:{L.port}/v1", emb["name"], emb["name"]
     L.embed_base_url, L.embed_dim = f"http://127.0.0.1:{L.embed_port}/v1", emb["dim"]
     _run_job(f"starting {name}", lambda j: llamacpp.ensure_running(new, j))

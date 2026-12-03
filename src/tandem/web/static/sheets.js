@@ -282,10 +282,15 @@ async function fillModels(box, s, reload) {
           try { await waitJob(await api("/api/models/start", {}), (j) => { out.textContent = j.message || "Starting…"; }); reload(); }
           catch (x) { err.textContent = x.message; }
         }, "play")) : null);
+  const qwenOneM = L.model?.toLowerCase() === "qwen3.6-35b-a3b";
+  const contextSizes = [32768, 65536, 131072, 262144, ...(qwenOneM ? [1010000] : [])];
   const context = h("select", { "aria-label": "Model context" },
-    [32768, 65536, 131072, 262144].map((n) => h("option", { value: String(n), selected: L.ctx === n }, `${(n / 1024).toFixed(0)}K tokens`)));
+    contextSizes.map((n) => h("option", { value: String(n), selected: L.ctx === n },
+      n === 1010000 ? "1M tokens (YaRN)" : `${(n / 1024).toFixed(0)}K tokens`)));
   const setContext = btn("Apply", "quiet", guard(box, async () => {
     if (Number(context.value) === L.ctx) return;
+    if (Number(context.value) === 1010000
+      && !confirm("Enable Qwen3.6's 1M-token YaRN context? This requests an 8-bit KV cache of roughly 10 GB, in addition to the 22 GB model and other memory use. Your system may not have enough RAM/VRAM; Tandem will try to restore the previous context if startup fails. Continue?")) return;
     if (d.running && !confirm("Changing model context restarts llama.cpp and interrupts any current model requests. Continue?")) return;
     await waitJob(await api("/api/models/context", { ctx: Number(context.value) }), (j) => { out.textContent = j.message || "Restarting model…"; });
     say(`Model context set to ${Number(context.value).toLocaleString()} tokens`); reload(); hooks.refresh(true);
@@ -303,7 +308,8 @@ async function fillModels(box, s, reload) {
   });
   fill(box, head(box, "Models"), lead, out, err,
     srow("Model context", L.managed
-      ? "Larger windows need more memory and must be supported by the model. 1M is not a universal setting."
+      ? qwenOneM ? "Qwen3.6 supports 1M with YaRN scaling and an 8-bit KV cache; this needs substantial system/GPU memory."
+        : "This model uses its native context window. 1M YaRN is only enabled for Qwen3.6-35B-A3B."
       : "Set the context window in the external model server.", inline(context, setContext)),
     h("p", { class: "label" }, "Quantized models for this machine"),
     note(`Sized against ${rec.budget.where}. Mixture-of-experts models keep their experts in system RAM and still run quickly. Switching downloads the file (verified), restarts llama.cpp and tests the model before Tandem uses it.`),

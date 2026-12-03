@@ -30,9 +30,11 @@ relies on a model's own opinion of how confident it is.
 Everything an agent changes lands in a sandbox as a diff you apply or discard. Anything with outside
 effects waits for your approval. Private work never leaves your machine.
 
-Tandem-managed local models start with a 65,536-token context window. Change it in **Settings → Models → Model
-context** if your model and available system/GPU memory support another size. A 1M-token window is not a universal
-model capability or a practical default.
+Tandem-managed Qwen3.6-35B-A3B uses a 1,010,000-token context by default, extended from its native 262,144 tokens
+with YaRN and an 8-bit KV cache. The cache alone can use roughly 10 GB, in addition to the 22 GB model and normal
+system/GPU use. Startup may fail on machines without enough memory; Tandem offers smaller settings and restores the
+previous context if changing a running model fails. This 1M profile is Qwen-specific, not equivalent to Claude's
+hosted context, and is not applied to other models.
 
 ## Download and install
 

@@ -290,6 +290,7 @@ def build_config(cur: config_mod.Config, s: SetupIn) -> config_mod.Config:
     L = cfg.local
     L.provider, L.base_url, L.model, L.embed_model = s.local.provider, s.local.base_url, s.local.model, s.local.embed_model
     L.embed_base_url, L.managed, L.gguf, L.embed_gguf = s.local.embed_base_url, s.local.managed, s.local.gguf, s.local.embed_gguf
+    L.ctx = 1_010_000 if s.local.managed and s.local.model.casefold() == "qwen3.6-35b-a3b" else 65536
     if s.local.embed_dim:
         L.embed_dim = s.local.embed_dim
     c = s.claude or ClaudeIn(enabled=s.claude_enabled)
@@ -794,6 +795,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         emb = _entry(b.embed) if b.embed else None
         tmp = config_mod.Config(local=config_mod.LocalCfg(
             provider="llamacpp", managed=True, model=chat["name"], gguf=chat["name"],
+            ctx=1_010_000 if chat["name"].casefold() == "qwen3.6-35b-a3b" else 65536,
             embed_model=emb["name"] if emb else "", embed_gguf=emb["name"] if emb else ""))
 
         def run(j):
@@ -1050,6 +1052,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
                 llamacpp.download_model(emb, j)
             L = cfg.local
             L.provider, L.managed, L.model, L.gguf = "llamacpp", True, e["name"], e["name"]
+            L.ctx = 1_010_000 if e["name"].casefold() == "qwen3.6-35b-a3b" else 65536
             L.base_url = f"http://127.0.0.1:{L.port}/v1"
             L.embed_model, L.embed_gguf, L.embed_dim = emb["name"], emb["name"], emb["dim"]
             L.embed_base_url = f"http://127.0.0.1:{L.embed_port}/v1"
@@ -1096,12 +1099,14 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
 
     @app.post("/api/models/context")
     def models_context(b: ModelContextIn, request: Request):
-        sizes = (32768, 65536, 131072, 262144)
+        sizes = (32768, 65536, 131072, 262144, 1_010_000)
         if b.ctx not in sizes:
             raise HTTPException(400, f"context must be one of {', '.join(f'{n:,}' for n in sizes)} tokens")
         cfg = config_mod.load()
         if not cfg.local.managed:
             raise HTTPException(400, "change the context window in your external model server")
+        if b.ctx > 262144 and cfg.local.model.casefold() != "qwen3.6-35b-a3b":
+            raise HTTPException(400, "1M context with YaRN is only supported for the managed Qwen3.6-35B-A3B model")
         previous = cfg.local.ctx
         was_running = bool(llamacpp.running_pid(cfg.local.port))
         audit.log(conn, f"human:{me(request).name}", "model_context_change",
