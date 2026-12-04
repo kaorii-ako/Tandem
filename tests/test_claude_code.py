@@ -85,9 +85,16 @@ sys.exit(1)
 
 @pytest.fixture
 def fake_podman(tmp_path, monkeypatch):
-    executable = tmp_path / "podman"
-    executable.write_text(FAKE_PODMAN)
-    executable.chmod(0o755)
+    # Create fake podman
+    podman_exe = tmp_path / "podman"
+    podman_exe.write_text(FAKE_PODMAN)
+    podman_exe.chmod(0o755)
+    
+    # Create fake claude CLI (just needs to exist on PATH for executable() check)
+    claude_exe = tmp_path / "claude"
+    claude_exe.write_text("#!/usr/bin/env python3\nprint('{}')\n")
+    claude_exe.chmod(0o755)
+    
     monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ.get("PATH", ""))
     monkeypatch.setenv("FAKE_ENV_REPORT", str(tmp_path / "environment.json"))
     monkeypatch.delenv("FAKE_PODMAN_MODE", raising=False)
@@ -102,7 +109,7 @@ def fake_podman(tmp_path, monkeypatch):
     (claude_dir / ".credentials.json").write_text("{}")
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr("tandem.models.claude_code._claude_credential_dir", lambda: claude_dir)
-    return executable
+    return podman_exe
 
 
 @pytest.fixture
