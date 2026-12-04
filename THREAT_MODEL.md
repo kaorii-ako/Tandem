@@ -78,26 +78,35 @@ does is either confined to a sandbox you review, or waits for your approval.
   `AGENTS.md`/`CLAUDE.md` files are not loaded as instructions, and Claude never runs through a harness.
 
 ### Claude Code subscription CLI (opt-in)
-- **Not sandboxed.** With `claude.backend: claude_code` you explicitly allow the official `claude` process to run
-  as your OS user without filesystem confinement. It may read or change files outside the task workspace;
-  Tandem cannot prevent those changes and they do not appear in its diff. This is a deliberate, admin-only
-  opt-in, unavailable in public/multi-user mode. If that tradeoff is unacceptable, keep `backend: api`.
-- Tandem spawns only `claude` found on `PATH`. `tandem claude status` does a path lookup and nothing else; it
-  never reads, copies or logs `~/.claude` or the CLI's credentials. The child inherits neither
-  `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN` nor the configured `api_key_env`,
-  and the CLI backend never decrypts or loads a Tandem-stored secret. The official CLI owns sign-in.
+- **Filesystem confinement via podman.** With `claude.backend: claude_code` the official `claude` process
+  runs inside a podman container that sees ONLY the task sandbox (read-write) and the user's `~/.claude`
+  directory (read-only, for the CLI's own sign-in). The container runs with `--cap-drop=ALL`,
+  `--security-opt=no-new-privileges`, no network except to Anthropic's API, and as the calling user
+  (non-root on Linux/macOS). This is OS-enforced confinement on every supported platform where podman
+  is available. On Windows, podman machine is required. If podman is unavailable, the backend is refused.
+- Tandem spawns only `claude` found on `PATH`. `tandem claude status` does a path lookup and checks podman
+  availability; it never reads, copies or logs `~/.claude` or the CLI's credentials. The child inherits
+  neither `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN` nor the configured
+  `api_key_env`, and the CLI backend never decrypts or loads a Tandem-stored secret. The official CLI
+  owns sign-in entirely.
 - Flags: `-p` with JSON output, `--no-session-persistence`, `--disable-slash-commands`, `--safe-mode` (no
   user CLAUDE.md, hooks, plugins, skills or auto memory), `--tools ""`, `--strict-mcp-config` and
-  `--disallowedTools "mcp__*"`. Its built-in shell, file and network tools and MCP tools are not offered, so
-  proposed work comes back as JSON that Tandem validates against the offered tool schemas and executes
-  through the normal permission, approval and audit path. Output is untrusted.
-- A global process lock allows one CLI run at a time; timeout, cancellation and the kill switch kill the full
-  process tree. Per-day and per-task caps are reserved atomically in `claude_code_runs` before spawning;
-  they count runs (attempts), not dollars. A failed CLI run is audited as `claude_code_failed`, a policy
-  block as `claude_refused`.
+  `--disallowedTools "mcp__*"`, `--permission-prompts none`. Its built-in shell, file and network tools
+  and MCP tools are not offered, so proposed work comes back as JSON that Tandem validates against the
+  offered tool schemas and executes through the normal permission, approval and audit path. Output is
+  untrusted.
+- A global process lock allows one CLI run at a time; timeout, cancellation and the kill switch kill the
+  full process tree (podman container and descendants). Per-day and per-task caps are reserved atomically
+  in `claude_code_runs` before spawning; they count runs (attempts), not dollars. A failed CLI run is
+  audited as `claude_code_failed`, a policy block as `claude_refused`.
 - **Residual risk:** a prompt-injected task can still propose harmful Tandem tool calls, but those face the
-  same permissions and approvals as any other model. Because the process is unconfined, anything it does
-  outside Tandem's tools is outside Tandem's record and diff.
+  same permissions and approvals as any other model. The container's read-only access to `~/.claude` is
+  necessary for the CLI's own authentication; a compromised CLI binary could theoretically exfiltrate
+  credentials, but this is the official Anthropic binary. The sandbox prevents the CLI from writing
+  outside the task workspace; any file operations go through Tandem's normal tools and approvals.
+- **Tradeoff:** this backend requires podman. Without it, the backend is unavailable and Tandem falls
+  back to local-only work. If podman confinement is not acceptable for your environment, keep
+  `backend: api` and use the Anthropic API directly.
 
 ### Downloads and credentials
 - llama.cpp builds come from the pinned GitHub release over HTTPS and are checked against the release's published

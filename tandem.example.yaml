@@ -36,6 +36,9 @@ claude:                                  # optional; leave models empty to stay 
   timeout_s: 600                         # also the per-run timeout for the Claude Code CLI backend
   max_daily_runs: 10                     # claude_code only: CLI task runs per day (a count, not dollars)
   max_runs_per_task: 1                   # claude_code only: CLI task runs per task, each needing your explicit yes
+  # claude_code backend requires podman (with a working machine on Windows) for OS-enforced
+  # filesystem confinement: the CLI runs in a container that sees ONLY the task sandbox (rw)
+  # and ~/.claude (ro, for the CLI's own sign-in). Tandem never reads or copies ~/.claude.
   prices:                                # USD per million tokens; caps can't be enforced without these
     claude-opus-5-5: {in_per_mtok: 4.0, out_per_mtok: 20.0}
     claude-sonnet-5-5: {in_per_mtok: 2.0, out_per_mtok: 10.0}

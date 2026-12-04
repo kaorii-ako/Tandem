@@ -299,15 +299,26 @@ Spend estimate is checked against per-task and daily caps *before* the call.
 ### Claude Code CLI backend (optional)
 
 `claude.backend: api | claude_code` (default `api`). The CLI backend is admin-only and refused in public mode.
-`models/claude_code.py` spawns only `claude` from `PATH` with `-p`, JSON output, no session persistence,
-slash commands off, `--safe-mode`, `--tools ""`, `--strict-mcp-config` and `--disallowedTools "mcp__*"`.
-It never reads `~/.claude` or CLI credentials, never decrypts or loads a Tandem-stored secret, and strips
-Anthropic/OAuth environment secrets from the child. The model must return one JSON object (`text`, `tool_calls`); Tandem
-validates tool names against the offered tools and executes them through its normal registry, permissions,
-approvals, gateway and audit log, then feeds results back. A global `InstanceLock` serializes runs; timeout,
-cancellation and the kill switch terminate the whole process tree. Run caps count reservations in
-`claude_code_runs` (per task and per day), not dollars. The process is deliberately **not** confined: it runs
-as the OS user and changes outside the task workspace cannot be prevented or included in Tandem's diff.
+`models/claude_code.py` runs the official `claude` CLI inside a **podman container** with OS-enforced
+filesystem confinement:
+
+- **Container mounts**: task sandbox (read-write at `/work`), user's `~/.claude` (read-only for CLI's own sign-in)
+- **Security**: `--cap-drop=ALL`, `--security-opt=no-new-privileges`, `--network=host` (for Anthropic API only),
+  runs as calling user (non-root on Linux/macOS)
+- **Tandem never reads, copies, parses, logs, or stores anything from `~/.claude`**. The CLI handles its own
+  authentication entirely. No API/OAuth tokens are passed to the child; the configured `api_key_env` is not
+  decrypted or loaded for this backend.
+- **Flags**: `-p` with JSON output, `--no-session-persistence`, `--disable-slash-commands`, `--safe-mode`,
+  `--tools ""`, `--strict-mcp-config`, `--disallowedTools "mcp__*"`, `--permission-prompts none`.
+  Built-in shell, file and network tools are disabled. The model returns proposed Tandem tool calls as JSON;
+  Tandem validates them against offered tool schemas and executes through the normal registry, permissions,
+  approvals, gateway and audit log.
+- **Global serialization**: `InstanceLock` allows one CLI run at a time. Timeout, cancellation and the kill
+  switch kill the entire podman process tree.
+- **Run caps**: `claude_code_runs` table tracks per-task and per-day run counts (not dollars). Each attempt
+  counts; failed attempts consume the cap. No automatic CLI retries (`CLAUDE_CODE_MAX_RETRIES=0`).
+- **Requires podman**. If podman is unavailable, the backend is refused and Tandem falls back to local-only
+  work. On Windows, a podman machine is required.
 
 ### Example config
 

@@ -226,6 +226,11 @@ public/multi-user mode. Tandem finds `claude` on `PATH`; it never reads or copie
 stored credentials, and it neither passes API/OAuth tokens to the child nor decrypts the configured
 Anthropic API key. Sign-in stays with the official CLI.
 
+The CLI runs inside a **podman container** that sees ONLY the task sandbox (read-write) and the user's
+`~/.claude` directory (read-only, for the CLI's own sign-in). This is OS-enforced filesystem confinement
+on Linux and macOS (Windows: podman machine required). The container runs with `--cap-drop=ALL`,
+`--security-opt=no-new-privileges`, no network except to Anthropic's API, and as the calling user (non-root).
+
 - **Every task still needs your explicit yes**, even with `ask_first: false`. Scheduled, proactive, webhook
   and agent tasks are never auto-escalated to it.
 - **One CLI process at a time** across all Tandem tasks (a cross-process file lock). Per-day and per-task
@@ -235,14 +240,15 @@ Anthropic API key. Sign-in stays with the official CLI.
   `--tools ""`, and MCP servers blocked. The model returns proposed Tandem tool calls as JSON; Tandem
   validates them and runs them through its normal tools, approvals, gateway, audit log, sandbox, diff and
   verification. This flow exists precisely so proposed tool calls are handled by Tandem, not by Claude Code.
-- **It is not sandboxed.** By choosing this backend you allow the CLI to run as your OS user without
-  filesystem confinement. It may read or change files outside the task workspace; Tandem cannot prevent
-  those changes or include them in its diff. Only enable it if you accept that. File operations Tandem
-  performs on the model's behalf still follow the usual approval and audit rules.
+- **Filesystem confinement.** The podman container can only read/write the task sandbox and read the
+  user's `~/.claude` for authentication. Tandem NEVER reads, copies, parses, logs, or stores anything
+  from `~/.claude`. The CLI handles its own sign-in entirely.
+- **Requires podman.** The claude_code backend requires podman (with a working machine on Windows).
+  If podman is unavailable, the backend is refused and Tandem falls back to local-only work.
 
-`tandem claude status` only checks `PATH`. `tandem claude verify` makes one real request and requires
-`--confirm-real-request`; the app asks you to confirm first. Usage is subject to Anthropic's terms and
-limits: https://code.claude.com/docs/en/legal-and-compliance
+`tandem claude status` only checks `PATH` and podman availability. `tandem claude verify` makes one real
+request and requires `--confirm-real-request`; the app asks you to confirm first. Usage is subject to
+Anthropic's terms and limits: https://code.claude.com/docs/en/legal-and-compliance
 
 ## How routing works
 
