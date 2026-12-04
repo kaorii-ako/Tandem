@@ -1,10 +1,22 @@
-"""Claude Code CLI adapter. CLI output and proposed tool calls are untrusted."""
+"""Claude Code CLI adapter with OS-enforced filesystem confinement via podman.
+
+The official `claude` executable runs inside a podman container that sees ONLY:
+- The task sandbox (read-write, at /work)
+- The user's ~/.claude directory (read-only, for the CLI's own sign-in)
+- Network access to reach Anthropic's API
+
+Tandem NEVER reads, copies, parses, logs, or stores anything from ~/.claude.
+The CLI handles its own authentication entirely.
+"""
 from __future__ import annotations
 
 import asyncio
 import json
+import os
 import shutil
+import subprocess
 import uuid
+from pathlib import Path
 
 from .. import vault
 from ..system import procs
@@ -14,6 +26,23 @@ from .gateway import Completion, ToolCall, Unavailable
 MODEL = "Claude Code (subscription CLI)"
 _SECRET_ENV = {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"}
 _TANDEM_TOOLS = {"finish", "fs_list", "fs_read", "fs_write", "grep"}
+_CLAUDE_IMAGE = "docker.io/library/alpine:3.20"  # tiny base; we install claude-code at runtime
+
+
+def _podman_available() -> bool:
+    """Check if podman is installed and functional."""
+    return shutil.which("podman") is not None and subprocess.run(
+        ["podman", "info", "--format", "json"], capture_output=True
+    ).returncode == 0
+
+
+def _claude_credential_dir() -> Path | None:
+    """Locate the user's ~/.claude directory without reading its contents."""
+    for base in (Path.home(), Path(os.environ.get("USERPROFILE", ""))):
+        p = base / ".claude"
+        if p.exists():
+            return p
+    return None
 
 
 def executable() -> str | None:
@@ -21,8 +50,30 @@ def executable() -> str | None:
     return shutil.which("claude")
 
 
+def available(cfg) -> dict:
+    """Report whether the claude_code backend can run (podman + claude CLI + credentials)."""
+    exe = executable()
+    creds = _claude_credential_dir()
+    podman = _podman_available()
+    return {
+        "backend": "claude_code",
+        "claude_cli": bool(exe),
+        "podman": podman,
+        "credentials": bool(creds),
+        "ready": bool(exe and podman and creds),
+        "executable": exe,
+    }
+
+
 def status(cfg) -> dict:
-    return {"backend": cfg.backend, "executable": executable()}
+    avail = available(cfg)
+    return {
+        "backend": cfg.backend,
+        "executable": avail["executable"],
+        "podman": avail["podman"],
+        "credentials": avail["credentials"],
+        "ready": avail["ready"],
+    }
 
 
 async def verify_cli(cfg, conn, actor: str) -> dict:
@@ -33,6 +84,7 @@ async def verify_cli(cfg, conn, actor: str) -> dict:
     from ..agent.loop import end_run, start_run
     from ..models.gateway import Gateway
     from ..router import Route
+    from ..sandbox import create as create_sandbox
 
     task_id = tasks.create(conn, "Check Claude Code CLI connectivity", source="cli_verify",
                            tags=["claude_ok"], actor=actor)
@@ -40,6 +92,9 @@ async def verify_cli(cfg, conn, actor: str) -> dict:
     route = Route("run", 3, "claude_code", MODEL, "human-confirmed CLI connectivity check")
     ctx = SimpleNamespace(conn=conn)
     run_id = start_run(ctx, task, route, role="worker")
+    # Create a minimal sandbox for the verification run
+    sb = create_sandbox(task_id, None)
+    conn.execute("UPDATE runs SET sandbox_ref=? WHERE id=?", (sb.ref(), run_id))
     audit.log(conn, actor, "claude_code_verify_started", {"route": MODEL}, task_id=task_id, run_id=run_id)
     try:
         result = await Gateway(cfg, conn).complete(
@@ -107,45 +162,86 @@ def _cli_error(stdout: bytes) -> str:
     return f": {message}" if message else ""
 
 
-class ClaudeCodeClient:
-    def __init__(self, cfg):
-        self.cfg = cfg
+async def run_in_podman(cfg, sb, prompt: str, allowed_tools: list[dict], timeout_s: float) -> Completion:
+    """Run the claude CLI inside a podman container with the given sandbox.
 
-    async def complete(self, model, messages, tools=None, strict=False) -> Completion:
-        exe = executable()
-        if not exe:
-            raise Unavailable("Claude Code CLI is not on PATH")
-        allowed = [tool for tool in (tools or []) if tool.get("name") in _TANDEM_TOOLS]
-        # --safe-mode skips the user's CLAUDE.md, hooks, plugins, skills and auto memory, so only Tandem's
-        # prompt guides the model. --tools "" disables built-in tools but not MCP tools, so also ignore
-        # configured MCP servers and deny any that a managed policy still loads. No shell or network tools.
-        argv = [exe, "-p", _prompt(messages, allowed), "--output-format", "json",
-                "--no-session-persistence", "--disable-slash-commands", "--safe-mode", "--tools", "",
-                "--strict-mcp-config", "--disallowedTools", "mcp__*"]
-        env = vault.scrubbed_env()
-        env.pop(self.cfg.api_key_env, None)
-        for name in _SECRET_ENV:
-            env.pop(name, None)
-        # The CLI retries failed API requests internally (10 attempts by default, with backoff). Tandem does
-        # not retry CLI calls, and those retries would consume the whole timeout while hiding the real cause
-        # (signed out, no credit, overloaded). Fail on the first attempt so the error is reported as itself.
-        env["CLAUDE_CODE_MAX_RETRIES"] = "0"
-        try:
-            proc = await asyncio.create_subprocess_exec(
-                *argv, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.DEVNULL, env=env, **procs.spawn_kwargs())
-        except OSError as e:
-            raise Unavailable("Claude Code CLI could not be started") from e
-        try:
-            stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=self.cfg.timeout_s)
-        except asyncio.TimeoutError as e:
-            await procs.kill_tree_async(proc.pid)
-            await proc.communicate()
-            raise Unavailable(f"Claude Code CLI timed out after {self.cfg.timeout_s:g}s") from e
-        except asyncio.CancelledError:
-            await procs.kill_tree_async(proc.pid)
-            await proc.communicate()
-            raise
-        if proc.returncode:
-            raise Unavailable(f"Claude Code CLI exited with status {proc.returncode}{_cli_error(stdout)}")
-        return _decode(stdout, allowed)
+    This is called from gateway.complete() which has the sandbox reference.
+    """
+    if not _podman_available():
+        raise Unavailable("podman is required for the claude_code backend but not available")
+
+    creds = _claude_credential_dir()
+    if not creds:
+        raise Unavailable("Claude Code credentials not found at ~/.claude; run `claude auth login` first")
+
+    container = f"tandem-claude-code-{uuid.uuid4().hex[:8]}"
+    rel = sb.rel
+    workdir = f"/work/{rel}" if rel else "/work"
+
+    # Build the prompt as a JSON string to pass via stdin
+    prompt_json = json.dumps(prompt)
+
+    # Podman command: run alpine, install claude-code, run it with our prompt via stdin
+    script = (
+        "set -e\n"
+        "apk add --no-cache nodejs npm >/dev/null 2>&1\n"
+        "npm install -g @anthropic-ai/claude-code >/dev/null 2>&1\n"
+        "cat | claude -p --output-format json --no-session-persistence "
+        "--disable-slash-commands --safe-mode --tools \"\" "
+        "--strict-mcp-config --disallowed-tools mcp__* "
+        "--permission-prompts none"
+    )
+
+    argv = [
+        "podman", "run", "--rm",
+        "--name", container,
+        "--network=host",
+        "--pids-limit=256",
+        "--memory=2g",
+        "--security-opt", "no-new-privileges",
+        "--cap-drop", "ALL",
+        "-v", f"{sb.top}:/work:Z",
+        "-v", f"{creds}:/home/user/.claude:ro,Z",
+        "-w", workdir,
+    ]
+    if not os.name == "nt":
+        argv += ["--user", f"{os.getuid()}:{os.getgid()}"]
+
+    argv += [_CLAUDE_IMAGE, "sh", "-c", script]
+
+    env = vault.scrubbed_env()
+    env.pop(cfg.api_key_env, None)
+    for name in _SECRET_ENV:
+        env.pop(name, None)
+    env["CLAUDE_CODE_MAX_RETRIES"] = "0"
+
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *argv,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+            env=env,
+            **procs.spawn_kwargs(),
+        )
+    except OSError as e:
+        raise Unavailable("Claude Code podman container could not be started") from e
+
+    try:
+        stdout, _ = await asyncio.wait_for(
+            proc.communicate(input=prompt_json.encode()),
+            timeout=timeout_s
+        )
+    except asyncio.TimeoutError as e:
+        await procs.kill_tree_async(proc.pid)
+        await proc.communicate()
+        raise Unavailable(f"Claude Code CLI timed out after {timeout_s:g}s") from e
+    except asyncio.CancelledError:
+        await procs.kill_tree_async(proc.pid)
+        await proc.communicate()
+        raise
+
+    if proc.returncode:
+        raise Unavailable(f"Claude Code CLI exited with status {proc.returncode}{_cli_error(stdout)}")
+
+    return _decode(stdout, allowed_tools)

@@ -226,7 +226,17 @@ class Gateway:
                 reason = self._reserve_claude_code_run(task, run_id)
                 if reason:
                     raise ClaudeNotAllowed(reason)
-                comp = await self.client(provider).complete(model, messages, tools, strict=strict)
+                # Get the sandbox from the run (stored when the run was started)
+                sb_ref = self.conn.execute("SELECT sandbox_ref FROM runs WHERE id=?", (run_id,)).fetchone()
+                if not sb_ref or not sb_ref[0]:
+                    raise Unavailable("no sandbox reference for this run; cannot confine Claude Code")
+                from ..sandbox import Sandbox
+                sb = Sandbox.from_ref(sb_ref[0])
+                from .claude_code import run_in_podman, _prompt
+                allowed = [tool for tool in (tools or []) if tool.get("name") in
+                           {"finish", "fs_list", "fs_read", "fs_write", "grep"}]
+                prompt = _prompt(messages, allowed)
+                comp = await run_in_podman(self.cfg.claude, sb, prompt, allowed, self.cfg.claude.timeout_s)
             except ClaudeNotAllowed as e:
                 audit.log(self.conn, f"agent:{run_id}", "claude_refused", {"reason": str(e)},
                           task_id=task["id"], run_id=run_id)
