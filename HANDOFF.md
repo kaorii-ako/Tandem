@@ -54,11 +54,16 @@ Commits on `claude/astar`, each with tests passing:
 17. 0f389a8 A refused download (bad checksum) was re-downloaded every minute; now it waits for the next check.
 18. af2e98b Flatpak updates never switched: the finisher lost `TANDEM_HOME`, waited on a pid from another sandbox,
     and the window restarted the old build inside its own sandbox.
+19. d2420d4 The keep-awake inhibitor outlived Tandem: `systemd-inhibit … sleep infinity` stayed after a crash,
+    update or kill, blocking sleep for good (25 orphans found on this desktop, up to 6 h old). It now runs
+    `tail --pid=<tandem>` (`caffeinate -w` on macOS) and ends with Tandem.
+20. 8f3ee8a **Health and backups** in Settings: health checks with fix buttons, backup / restore, "Report a
+    problem" zip without secrets, "Export this chat" as Markdown; `tandem doctor` / `backup` / `restore` / `report`.
 
 Full audit with every finding and its status: [docs/AUDIT.md](docs/AUDIT.md).
 
-Tests: **333 passed, 1 skipped** at the start → **369 passed, 1 skipped** now. `scripts/ui_check.py`: all checks
-passed (all widths and themes; screenshots looked at).
+Tests: **333 passed, 1 skipped** at the start → **376 passed, 1 skipped** now. `scripts/ui_check.py`: all checks
+passed (164 screenshots) (all widths and themes; screenshots looked at).
 
 ## Auto-update
 
@@ -128,8 +133,21 @@ Results (2026-12-05):
 | Real auto-update, AppImage | Fake GitHub release server on 127.0.0.1:7795, releases signed with the real key. 1.0.5 → 1.0.6 in 44 s (download, DB backup, selftest on a copy, swap, restart, health check); chats kept; `Tandem.AppImage.previous` kept. 1.0.6 → 1.0.7 → 1.0.8: the window restarted itself into the new build and showed "Tandem updated to 1.0.8". |
 | Tampered release | One byte changed in the 1.0.9 AppImage: refused, "the download doesn't match the release's checksum; deleted it", 1.0.8 kept running. Found it was re-downloaded every minute (fixed 0f389a8). |
 | Failed health check → rollback | An honest, signed 1.0.9 whose service can't start: installed, didn't come up within 120 s, rolled back to 1.0.8 by itself (206 s in all), data intact, audit chain verified, 1.0.9 marked skipped, the window said "Tandem went back to 1.0.8 because version 1.0.9 didn't start properly." |
-| Real auto-update, Flatpak | First try 1.0.6 → 1.0.7 installed the new commit but kept running 1.0.6 with no error (three causes, fixed af2e98b; it created one empty folder `~/.tandem/updates` in the real data folder, removed). Retest from builds with the fix: see below. |
+| Real auto-update, Flatpak | First try 1.0.6 → 1.0.7 installed the new commit but kept running 1.0.6 with no error (three causes, fixed af2e98b; it created one empty folder `~/.tandem/updates` in the real data folder, removed). Retest with af2e98b builds: 1.0.10 → 1.0.11 in ~20 s, health check passed, "Tandem updated to 1.0.11" card shown, `can_rollback` true. The window didn't reopen by itself in this run only because the test forced `QT_QPA_PLATFORM=xcb` while the Flatpak has just `fallback-x11` (a harness artifact; `flatpak override --user --socket=x11` for the test). |
 | 30-minute soak | Service, window on workspace 2, scheduled task every 3 min on the real model: 11 tasks done, 0 failed, service RSS 107→109 MB, window ~300 MB flat, renderer 255→263 MB, file handles flat (13–16 / 98–100), `/api/status` 5–7 ms throughout, no errors in the log. |
+
+| Health and backups, by hand | On the 7790 test service: checks showed the RX 6800 XT (16 GB), 564 GB free, podman, model answering. Back up now → 168 KB zip, downloaded through the page. Make a report → zip downloaded. Restore → the service exited, the next start put the backup in place before opening the database (`restore_done` logged, audit chain ok, old data in `before-restore-*`). No page errors. |
+
+## Section 4: built and skipped
+
+- Built: tray + notifications (12), health panel, backup / restore, chat export, report a problem (20), long-chat
+  "Show earlier messages" (10).
+- Skipped **global quick-capture hotkey**: GNOME on Wayland gives apps no reliable global-shortcut API (the portal
+  isn't implemented there), so it would work only on KDE or X11. The tray and Ctrl+Shift+O cover most of it.
+- Skipped **model management**: it already exists (Settings › Models shows installed models, VRAM/RAM use and
+  hardware-based recommendations).
+- **M8** stays open: `configured` means "a local model is chosen", so skipping step 2 would loop back to
+  onboarding. A Claude-only setup path is a design change; `tandem init` covers it today.
 
 ## Ask the user
 
@@ -137,11 +155,12 @@ Results (2026-12-05):
   Its value is the one line in `~/.local/share/tandem-release/update-signing.key` on the Bazzite desktop (mode
   0600, never committed). Without it the release job fails on purpose. Keep a copy of that file somewhere safe:
   if it is lost, installed copies can't verify new releases.
+- 25 orphaned keep-awake processes from older builds are still running on this desktop (`systemd-inhibit … --who=Tandem
+  … sleep infinity`). They can't be told apart from your own Tandem's, so they were left alone. Once your Tandem
+  runs this branch: `pkill -f "systemd-inhibit.*Tandem is working"`.
 - Merging `claude/astar`, tagging the release, and anything for the Flatpak repository (GitHub Pages, GPG key).
 
 ## Next
 
-1. Open audit item M8 (onboarding needs a working local model).
-2. Section 5 real-desktop flows.
-3. Section 4 features (tray, notifications, backup/export, report a problem, health panel, model management).
-4. Independent review, fixes, second review; push and open the draft PR.
+1. Cleanup of test installs and processes (section 5 end).
+2. Independent review, fixes, second review; update the draft PR.
