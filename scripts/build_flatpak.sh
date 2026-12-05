@@ -2,7 +2,7 @@
 # Build Tandem-<version>-x86_64.flatpak from the frozen app (build/dist/Tandem, made by scripts/build_appimage.sh),
 # install it like a user would, and smoke-test it. Install on Bazzite/Fedora/any Flatpak system by double-clicking
 # the file (Discover / GNOME Software), or: flatpak install --user Tandem-<version>-x86_64.flatpak
-# Needs: flatpak, flatpak-builder, and the Flathub remote (the runtime comes from there).
+# Needs: flatpak and network access to Flathub (the runtime and org.flatpak.Builder come from there).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$PWD"
@@ -13,14 +13,15 @@ OUT="$ROOT/build/Tandem-$VERSION-x86_64.flatpak"
 
 echo "== runtime"
 flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-flatpak install --user -y --noninteractive flathub org.freedesktop.Platform//24.08 org.freedesktop.Sdk//24.08
+flatpak install --user -y --noninteractive flathub org.freedesktop.Platform//25.08 org.freedesktop.Sdk//25.08 \
+  org.flatpak.Builder
 
 echo "== build"
 sed -i "s|<release version=\"[^\"]*\" date=\"[^\"]*\"/>|<release version=\"$VERSION\" date=\"$(date +%F)\"/>|" \
   packaging/flatpak/$APP.metainfo.xml
 rm -rf build/flatpak-build build/flatpak-repo
-flatpak-builder --user --force-clean --disable-rofiles-fuse --repo=build/flatpak-repo build/flatpak-build \
-  packaging/flatpak/$APP.yml
+flatpak run org.flatpak.Builder --user --force-clean --disable-rofiles-fuse --repo=build/flatpak-repo \
+  build/flatpak-build packaging/flatpak/$APP.yml
 flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo build/flatpak-repo "$OUT" "$APP"
 (cd build && sha256sum "$(basename "$OUT")" > "$(basename "$OUT").sha256")
 echo "built $OUT ($(du -h "$OUT" | cut -f1))"
