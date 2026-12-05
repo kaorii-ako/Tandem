@@ -162,6 +162,7 @@ def check(client: httpx.Client | None = None) -> dict:
         _audit("update_available", {"from": current, "to": available, "kind": kind()})
         s = save_state(announced=available)
     return save_state(checked_at=time.time(), error=None, available=available, notes=m.get("notes", "")[:4000],
+                      download_failed=None,
                       installable=bool(available and asset and direct and kind() != "source"))
 
 
@@ -488,11 +489,12 @@ class Updater:
         s = state()
         if cfg.mode != "off" and time.time() - (s.get("checked_at") or 0) >= cfg.check_hours * 3600:
             s = await asyncio.to_thread(check)
-        if s.get("installable") and s.get("skip") != s.get("available") and not s.get("downloaded"):
+        if (s.get("installable") and s.get("skip") != s.get("available") and not s.get("downloaded")
+                and not s.get("download_failed")):  # a bad download waits for the next check, not the next minute
             try:
                 await asyncio.to_thread(download)
             except UpdateError as e:
-                save_state(last_error=str(e))
+                save_state(last_error=str(e), download_failed=True)
         if self.quit and state().get("downloaded") and due(self.d, cfg.mode):
             save_state(when=None)
             self.d.holding = True

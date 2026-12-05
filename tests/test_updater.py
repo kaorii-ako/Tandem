@@ -103,6 +103,23 @@ def test_a_wrong_checksum_is_deleted(rel):
     assert not list((rel.home / "updates").glob("Tandem-*"))
 
 
+def test_a_bad_download_is_not_retried_every_minute(rel, monkeypatch):
+    import asyncio
+    updater.check()
+    (rel.dist / f"Tandem-{NEW}-x86_64.AppImage").write_bytes(b"#!/bin/sh\nexit 0\n" + b"y" * 5000)
+    tries = []
+    real = updater.download
+    monkeypatch.setattr(updater, "download", lambda: (tries.append(1), real())[1])
+    u = updater.Updater(SimpleNamespace(cfg=SimpleNamespace(updates=SimpleNamespace(mode="ask", check_hours=6)),
+                                        running={}, last_activity=0), quit_service=None)
+    asyncio.run(u.tick())
+    asyncio.run(u.tick())
+    assert len(tries) == 1 and "checksum" in updater.view()["error"]
+    updater.save_state(checked_at=0)  # the next scheduled check clears it and tries again
+    asyncio.run(u.tick())
+    assert len(tries) == 2
+
+
 def test_a_truncated_download_is_deleted(rel):
     updater.check()
     (rel.dist / f"Tandem-{NEW}-x86_64.AppImage").write_bytes(b"#!/bin/sh\n")
