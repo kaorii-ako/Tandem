@@ -41,8 +41,12 @@ Commits on `claude/astar`, each with tests passing:
 8. 4bf150f Audit log names the real person in public mode; URL fetch blocks every non-global address (CGNAT,
    IPv4-mapped loopback, metadata); llama.cpp and model downloads refuse a missing or mismatched checksum.
 9. 250e4ce **Signed auto-update** (section below). Also fixed idea cards rendering in the avatar column.
+10. ebed022 "Show earlier messages" for long chats (history stopped at 80); plain local-model errors with a next
+    step; onboarding says when it can't save or load; popovers `aria-modal`.
 
-Tests: **333 passed, 1 skipped** at the start → **361 passed, 1 skipped** now. `scripts/ui_check.py`: all checks
+Full audit with every finding and its status: [docs/AUDIT.md](docs/AUDIT.md).
+
+Tests: **333 passed, 1 skipped** at the start → **363 passed, 1 skipped** now. `scripts/ui_check.py`: all checks
 passed (all widths and themes; screenshots looked at).
 
 ## Auto-update
@@ -79,12 +83,11 @@ Still to do for auto-update:
       (Linux local: yes; CI: not yet pushed)
 - [ ] No crash, traceback or blank screen a normal user can reach (first run, offline, no GPU, no model, corrupt
       or old database): config/DB done; first-run offline / no GPU still to walk through by hand
-- [ ] Every error says what happened and what to do next (remaining: raw model-server errors in
-      `src/tandem/models/local.py`, onboarding error paths)
+- [x] Every error says what happened and what to do next (model server, config, database, onboarding, updates)
 - [x] Startup to usable window under 3 s on this desktop: 0.9–1.7 s (before and after)
 - [x] Kill switch, approvals, sandbox, "never real money": untouched or stronger (sandbox git dir, token-locked reads)
 - [x] `scripts/ui_check.py` passes at every width and theme, screenshots looked at
-- [ ] README and docs match the app (README updated for updates; docs/AUDIT.md still to write)
+- [ ] README and docs match the app (README › Updates added; docs/AUDIT.md written; final pass after section 4)
 
 ## Real-desktop testing (section 5)
 
@@ -112,8 +115,7 @@ rollback; migration on a copy of `~/.tandem`; 30-minute soak; cleanup.
 
 ## Next
 
-1. docs/AUDIT.md; remaining audit fixes (history capped at 80 messages with no "Show earlier"; raw model-server
-   errors; onboarding error paths; popover `aria-modal`).
+1. Open audit item M8 (onboarding needs a working local model).
 2. Section 5 real-desktop flows.
 3. Section 4 features (tray, notifications, backup/export, report a problem, health panel, model management).
 4. Independent review, fixes, second review; push and open the draft PR.
