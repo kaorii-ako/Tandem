@@ -7,7 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from evals.harness import make_cfg, make_ctx
-from tandem import approvals, auth, config, db, permissions, spaces, tasks
+from tandem import approvals, auth, config, db, killswitch, permissions, spaces, tasks
 from tandem.agent.loop import run_task, start_run
 from tandem.router import Route
 from tandem.tools.builtin import default_registry
@@ -360,3 +360,12 @@ def test_review_fixes_for_shared_installs(setup, tmp_path):
     asyncio.run(Memory(conn).add("episodic", "alice diary entry", "run", "r", untrusted=False, owner_id=alice.id))
     p = Proposer(SimpleNamespace(conn=conn, cfg=cfg))
     assert "alice diary" not in p.context()
+
+
+def test_the_audit_log_names_the_signed_in_person(setup):
+    conn, _ = setup
+    c = client(conn, "alice")
+    assert c.post("/api/kill", json={}, headers={"host": "tandem.example.com"}).status_code == 200
+    ev = conn.execute("SELECT actor FROM audit_log WHERE event='kill_engaged' ORDER BY rowid DESC").fetchone()
+    assert ev["actor"] == "human:alice"
+    killswitch.release()

@@ -114,7 +114,8 @@ def test_permissions_matrix(tmp_path):
 def test_ssrf_blocked():
     from tandem.config import Config
     for url in ["http://127.0.0.1:7777/api/x", "http://localhost:11434/api/pull", "file:///etc/passwd",
-                "http://10.0.0.1/", "http://[::1]/"]:
+                "http://10.0.0.1/", "http://[::1]/", "http://100.100.100.100/", "http://[::ffff:127.0.0.1]/",
+                "http://169.254.169.254/latest/meta-data"]:
         with pytest.raises((PermissionError, ValueError)):
             _check_url(url, Config())
 
