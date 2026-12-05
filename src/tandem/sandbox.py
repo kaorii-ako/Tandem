@@ -18,6 +18,9 @@ from .config import home
 
 GIT = ["git", "-c", "user.name=Tandem", "-c", "user.email=tandem@localhost", "-c", "commit.gpgsign=false"]
 COPY_IGNORE = shutil.ignore_patterns(".git", "node_modules", ".venv", "venv", "__pycache__", ".tox", "target", "dist")
+# what running code or tests leaves behind; never part of a change to review, even in repos without a .gitignore
+BUILD_LEFTOVERS = [f":(exclude,glob){g}" for g in ("**/__pycache__/**", "**/*.pyc", "**/.pytest_cache/**",
+                                                     "**/.mypy_cache/**", "**/.ruff_cache/**")]
 
 
 class SandboxError(Exception):
@@ -70,9 +73,7 @@ class Sandbox:
 
     def diff(self) -> str:
         git(self.top, "add", "-A", git_dir=self.git_dir)
-        args = ["diff", "--cached", "--binary", self.base]
-        if self.rel:
-            args += ["--", self.rel]
+        args = ["diff", "--cached", "--binary", self.base, "--", self.rel or ".", *BUILD_LEFTOVERS]
         return git(self.top, *args, git_dir=self.git_dir)
 
     def remove(self) -> None:

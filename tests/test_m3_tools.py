@@ -35,8 +35,12 @@ def test_worktree_sandbox_snapshot_diff_apply_reset(repo):
     assert sb.kind == "worktree"
     assert (sb.root / "a.txt").read_text() == "one\nuncommitted\n" and (sb.root / "new.txt").exists()
     (sb.root / "b.txt").write_text("agent\n")
+    for junk in ("__pycache__/b.cpython-312.pyc", "pkg/__pycache__/c.pyc", ".pytest_cache/v/cache/nodeids"):
+        (sb.root / junk).parent.mkdir(parents=True, exist_ok=True)
+        (sb.root / junk).write_bytes(b"\0junk")
     d = sb.diff()
     assert "b.txt" in d and "uncommitted" not in d  # diff is only the agent's change
+    assert "pycache" not in d and "pytest_cache" not in d  # nor what running its tests left behind
     assert not (repo / "b.txt").exists()  # real folder untouched until a human applies
     sandbox.apply(sb, d)
     assert (repo / "b.txt").read_text() == "agent\n"
