@@ -2,7 +2,9 @@
 
 Every state-changing request needs the per-install token in X-Tandem-Token. Browsers can't add that
 header cross-origin without a CORS preflight we never answer, so other websites can't drive the API.
-The Host check blocks DNS-rebinding.
+The Host check blocks DNS-rebinding. Reads need the token too (header, or the cookie a one-time /open link sets),
+so other programs that can reach 127.0.0.1 (containers on the host network, other accounts on this computer)
+can't read your chats or take the token out of a page.
 """
 from __future__ import annotations
 
@@ -13,6 +15,7 @@ import re
 import secrets
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import httpx
@@ -35,10 +38,14 @@ MODEL_NAME = re.compile(r"^[\w.\-:/]{1,128}$")
 
 def token() -> str:
     p = home() / "token"
-    if not p.exists():
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(secrets.token_urlsafe(24))
-        p.chmod(0o600)
+    if p.exists() and len(p.read_text().strip()) >= 16:
+        return p.read_text().strip()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(f"token.{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(secrets.token_urlsafe(24))
+    os.replace(tmp, p)  # an empty or half-written token would disable the write check
     return p.read_text().strip()
 
 
@@ -337,6 +344,12 @@ ADMIN_ONLY = ("/onboarding", "/dashboard", "/api/onboarding", "/api/jobs", "/api
               "/api/proposals", "/api/kill/release", "/api/users", "/api/quit")
 OPEN = {("GET", "/login"), ("POST", "/api/auth/login"), ("POST", "/api/auth/signup"), ("GET", "/api/auth/me")}
 COOKIE = "tandem_session"
+LOCAL_COOKIE = "tandem_local"
+LOCKED = ("<!doctype html><meta charset=utf-8><title>Tandem</title><body style=\"font:16px system-ui;max-width:34em;"
+          "margin:15vh auto;padding:0 1em;background:#0e0e0f;color:#e8e8ea\"><h1>Tandem is running</h1>"
+          "<p>Open it from your app menu, or run <code>tandem app</code>. To use a browser instead, run "
+          "<code>tandem app --link</code> and open the link it prints. It works once, so other programs on "
+          "this computer can't read your workspace.</p>")
 CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; "
        "connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 
@@ -353,6 +366,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
     allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}", "127.0.0.1", "localhost", "testserver"}
     if pub.enabled:
         allowed_hosts |= {h for name in pub.hosts for h in (name, f"{name}:{port}", f"{name}:443")}
+    links: dict[str, float] = {}  # one-time /open codes -> expiry
     limiter = auth.Limiter()  # per username + address: 5 failures per 15 minutes
     ip_limiter = auth.Limiter(n=20)  # per address, across usernames: stops sweeps, spares a shared household IP
 
@@ -365,6 +379,13 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         writes = method not in ("GET", "HEAD") and not hook
         if not pub.enabled:
             request.state.user, request.state.csrf = auth.LOCAL, tok
+            if not (hook or path.startswith("/static/") or path == "/open"
+                    or secrets.compare_digest(request.headers.get("x-tandem-token", ""), tok)
+                    or secrets.compare_digest(request.cookies.get(LOCAL_COOKIE, ""), tok)):
+                if path.startswith("/api/"):
+                    return JSONResponse({"error": "open Tandem from its app, or run `tandem app --link`"},
+                                        status_code=401)
+                return HTMLResponse(LOCKED, status_code=401, headers={"Cache-Control": "no-store"})
             if writes and not secrets.compare_digest(request.headers.get("x-tandem-token", ""), tok):
                 return JSONResponse({"error": "missing or bad X-Tandem-Token"}, status_code=403)
         else:
@@ -395,6 +416,29 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
 
     def me(request: Request) -> auth.User:
         return request.state.user
+
+    @app.post("/api/local/link")
+    def local_link():
+        """A one-time link that signs this browser in (the token itself never goes on a command line)."""
+        if pub.enabled:
+            raise HTTPException(404)
+        for c in [c for c, t in links.items() if t < time.monotonic()]:
+            links.pop(c, None)
+        code = secrets.token_urlsafe(24)
+        links[code] = time.monotonic() + 120
+        return {"path": f"/open?code={code}"}
+
+    @app.get("/open")
+    def open_link(code: str = "", next: str = "/"):
+        if pub.enabled:
+            return RedirectResponse("/login")
+        expiry = links.pop(code, None)
+        if expiry is None or expiry < time.monotonic():
+            return HTMLResponse(LOCKED.replace("<h1>Tandem is running</h1>", "<h1>That link has expired</h1>"),
+                                status_code=401, headers={"Cache-Control": "no-store"})
+        resp = RedirectResponse(next if next.startswith("/") and not next.startswith("//") else "/", status_code=303)
+        resp.set_cookie(LOCAL_COOKIE, tok, httponly=True, samesite="strict", path="/", max_age=400 * 86400)
+        return resp
 
     @app.get("/")
     def root(request: Request):

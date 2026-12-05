@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -53,6 +54,8 @@ class Server:
             try:
                 urllib.request.urlopen(f"{self.url}/api/auth/me", timeout=1)
                 break
+            except urllib.error.HTTPError:  # answering (401 until signed in) is enough
+                break
             except Exception:
                 time.sleep(0.2)
         else:
@@ -61,6 +64,10 @@ class Server:
     @property
     def url(self):
         return f"http://127.0.0.1:{self.port}"
+
+    @property
+    def headers(self):
+        return {"X-Tandem-Token": (self.home / "token").read_text().strip()}
 
     def api(self, path, body=None):
         tok = (self.home / "token").read_text().strip()
@@ -72,6 +79,16 @@ class Server:
     def stop(self):
         self.proc.terminate()
         self.proc.wait(10)
+
+
+def sign_in(ctx, *servers: Server):
+    """Local reads need the install token now; send each test server its own, the way the app window's cookie does."""
+    def add(route):
+        port = int(route.request.url.split(":")[2].split("/")[0])
+        srv = next((x for x in servers if x.port == port), None)
+        extra = srv.headers if srv and (srv.home / "token").exists() else {}
+        route.continue_(headers={**route.request.headers, **extra})
+    ctx.route("http://127.0.0.1:*/**", add)
 
 
 def problem(msg: str):
@@ -154,20 +171,21 @@ def screens(p, s: Server, off: Server, onb: Server, pub: Server, axe: str):
             label = [tag]
             ctx = p.chromium.launch(executable_path=CHROMIUM).new_context(
                 viewport={"width": w, "height": hgt}, color_scheme=theme, bypass_csp=True, device_scale_factor=1)
+            sign_in(ctx, s, off, onb)  # not pub: there the header is the session's CSRF token
             page = ctx.new_page()
             watch(page, label)
             # empty state, per space kind
             for n, kind in ((1, "life"), (2, "dev"), (3, "stocks")):
                 label[0] = f"{tag}-today-{kind}"
                 open_app(page, s, "#chat")
-                page.click("#brand")
+                page.keyboard.press("Control+Shift+O")  # the brand button is hidden below 720px
                 set_space(page, n)
                 page.wait_for_selector(".today", timeout=5000)
                 check(page, label[0], axe)
             label[0] = f"{tag}-empty-general"
             page.evaluate("localStorage.removeItem('tandem.space')")
             open_app(page, s, "#chat")
-            page.click("#brand")
+            page.keyboard.press("Control+Shift+O")  # the brand button is hidden below 720px
             check(page, label[0], axe)
             # chats with cards
             for title, name in (("Add a --fast flag to the CLI", "dev-changes"), ("Email Mr. Lee about lab partners", "approval"),
@@ -184,7 +202,7 @@ def screens(p, s: Server, off: Server, onb: Server, pub: Server, axe: str):
             # /analyze in a Stocks chat
             label[0] = f"{tag}-analyze"
             open_app(page, s, "#chat")
-            page.click("#brand")
+            page.keyboard.press("Control+Shift+O")  # the brand button is hidden below 720px
             set_space(page, 3)
             page.fill("#msg", "/analyze NVDA")
             page.keyboard.press("Enter")
@@ -240,7 +258,7 @@ def screens(p, s: Server, off: Server, onb: Server, pub: Server, axe: str):
             # disconnected sources: lines are left out, never faked
             label[0] = f"{tag}-today-life-disconnected"
             open_app(page, off, "#chat")
-            page.click("#brand")
+            page.keyboard.press("Control+Shift+O")  # the brand button is hidden below 720px
             set_space(page, 1)
             page.wait_for_timeout(800)
             if page.locator(".today").count() and "Chemistry lab" in page.inner_text(".today"):
@@ -254,6 +272,7 @@ def flows(p, s: Server, pub: Server, axe: str):
     label = ["flows"]
     ctx = p.chromium.launch(executable_path=CHROMIUM).new_context(viewport={"width": 1440, "height": 900}, color_scheme="dark",
                                                                    device_scale_factor=1)
+    sign_in(ctx, s)
     page = ctx.new_page()
     watch(page, label)
     th, sp = threads(s), spaces(s)
@@ -266,7 +285,7 @@ def flows(p, s: Server, pub: Server, axe: str):
 
     # 1. send a message and see the reply
     open_app(page, s, "#chat")
-    page.click("#brand")
+    page.keyboard.press("Control+Shift+O")  # the brand button is hidden below 720px
     page.evaluate("localStorage.removeItem('tandem.space')")
     page.fill("#msg", "What can you do offline?")
     page.keyboard.press("Enter")
@@ -343,7 +362,7 @@ def flows(p, s: Server, pub: Server, axe: str):
     page.keyboard.press("Escape")
     # 10. quick capture in Life: an approval card, one click
     open_app(page, s, "#chat")
-    page.click("#brand")
+    page.keyboard.press("Control+Shift+O")  # the brand button is hidden below 720px
     set_space(page, 1)
     page.fill("#msg", "remind me to buy chalk")
     page.keyboard.press("Enter")
@@ -351,7 +370,7 @@ def flows(p, s: Server, pub: Server, axe: str):
     expect('"title": "buy chalk"' in page.inner_text(".approval pre"), "quick capture asks first with the exact title")
     # 11. /analyze numbers match the API, /compare, /watchlist, /journal
     open_app(page, s, "#chat")
-    page.click("#brand")
+    page.keyboard.press("Control+Shift+O")  # the brand button is hidden below 720px
     set_space(page, 3)
     api_a = s.api("/api/stocks/analyze/NVDA")
     page.fill("#msg", "/analyze NVDA")

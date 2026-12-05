@@ -38,6 +38,7 @@ Copy-Item packaging\windows\tandem.ico "$App\tandem.ico"
 
 Write-Host "== Smoke test"
 $env:TANDEM_HOME = Join-Path $env:TEMP ("tandem-smoke-" + [guid]::NewGuid())
+function Tok { @{ "X-Tandem-Token" = "$(Get-Content (Join-Path $env:TANDEM_HOME token) -ErrorAction SilentlyContinue)".Trim() } }
 $Port = 7898
 & "$App\tandem.com" selftest
 if ($LASTEXITCODE) { throw "selftest failed (bundled files or sqlite-vec)" }
@@ -47,13 +48,13 @@ $p = Start-Process -FilePath "$App\tandem.com" -ArgumentList "up", "--port", $Po
 $ok = $false
 for ($i = 0; $i -lt 120; $i++) {
   Start-Sleep -Milliseconds 500
-  try { $s = Invoke-RestMethod "http://127.0.0.1:$Port/api/status"; if ($s.daemon) { $ok = $true; break } } catch {}
+  try { $s = Invoke-RestMethod "http://127.0.0.1:$Port/api/status" -Headers (Tok); if ($s.daemon) { $ok = $true; break } } catch {}
   if ($p.HasExited) { break }
 }
 if (-not $ok) { Get-Content "$Build\smoke-up.log", "$Build\smoke-up.err" -ErrorAction SilentlyContinue; throw "/api/status never answered" }
 $r = Invoke-WebRequest "http://127.0.0.1:$Port/static/app.html" -UseBasicParsing
 if ($r.StatusCode -ne 200) { throw "/static/app.html returned $($r.StatusCode)" }
-$r = Invoke-WebRequest "http://127.0.0.1:$Port/onboarding" -UseBasicParsing
+$r = Invoke-WebRequest "http://127.0.0.1:$Port/onboarding" -UseBasicParsing -Headers (Tok)
 if ($r.Content -notmatch "Set up Tandem") { throw "onboarding page content missing" }
 # the app window (built-in engine) loads the app
 $env:QT_QPA_PLATFORM = "offscreen"
@@ -63,7 +64,7 @@ if ($w -notmatch '"ok": true') { Write-Host $w; throw "the app window did not lo
 # the kill switch without SIGUSR1: engage from another process, check the daemon sees it, release
 & "$App\tandem.com" kill
 Start-Sleep -Milliseconds 500
-if (-not (Invoke-RestMethod "http://127.0.0.1:$Port/api/status").killed) { throw "kill switch not seen by the daemon" }
+if (-not (Invoke-RestMethod "http://127.0.0.1:$Port/api/status" -Headers (Tok)).killed) { throw "kill switch not seen by the daemon" }
 & "$App\tandem.com" kill --release
 & "$App\tandem.com" stop --port $Port   # this daemon listens on $Port, not the configured default
 if (-not $p.WaitForExit(15000)) { Stop-Process -Id $p.Id -Force; throw "still running 15 s after tandem stop" }

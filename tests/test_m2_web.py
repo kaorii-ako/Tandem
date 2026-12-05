@@ -13,7 +13,7 @@ def client(conn):
 
 
 def test_mutations_need_token(client):
-    assert client.post("/api/onboarding/detect?part=hardware").status_code == 403
+    assert client.post("/api/onboarding/detect?part=hardware").status_code == 401
     r = client.post("/api/onboarding/detect?part=hardware", headers={"X-Tandem-Token": token()})
     assert r.status_code == 200 and "cpu" in r.json()
 
@@ -23,8 +23,24 @@ def test_bad_host_rejected(client):
 
 
 def test_page_has_token_and_no_placeholder(client):
-    html = client.get("/onboarding").text
+    html = client.get("/onboarding", headers={"X-Tandem-Token": token()}).text
     assert token() in html and "{{TOKEN}}" not in html
+
+
+def test_reads_are_locked_to_a_one_time_link(client):
+    """Anything that can reach 127.0.0.1 (a container on the host network, another account) used to be able to
+    GET /app and read the token out of the page, then approve its own actions."""
+    for path in ("/onboarding", "/app", "/api/status", "/api/chat"):
+        r = client.get(path, follow_redirects=False)
+        assert r.status_code == 401 and token() not in r.text
+    link = client.post("/api/local/link", headers={"X-Tandem-Token": token()}).json()["path"]
+    assert client.get("/open?code=wrong&next=/onboarding").status_code == 401
+    r = client.get(link + "&next=//evil.example", follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/"
+    assert "httponly" in r.headers["set-cookie"].lower() and "samesite=strict" in r.headers["set-cookie"].lower()
+    assert token() in client.get("/onboarding").text  # the cookie now opens pages...
+    assert client.post("/api/onboarding/detect?part=hardware").status_code == 403  # ...but writes still need the header
+    assert client.get(link).status_code == 401  # used once
 
 
 def test_save_writes_config_and_refuses_l2(client, tmp_path):

@@ -881,7 +881,11 @@ def cmd_app(a) -> int:
     if os.environ.get("TANDEM_NO_WINDOW"):  # smoke tests: start the service the way the launcher does, no window
         print(desktop.daemon_url(port))
         return 0
-    print(desktop.open_window(desktop.daemon_url(port) + ("/app" if cfg.configured else "/onboarding")))
+    link = desktop.signed_url(port, "/app" if cfg.configured else "/onboarding")
+    if a.link:
+        print(f"{link}\n(works once, for 2 minutes)")
+        return 0
+    print(desktop.open_window(link))
     return 0
 
 
@@ -892,10 +896,15 @@ def cmd_window(a) -> int:
         print("The built-in window needs PySide6 with QtWebEngine (it ships in the packaged app). "
               "From source: uv pip install -e '.[desktop]'")
         return 1
-    url = a.url or desktop.daemon_url(a.port or config.load().daemon.port)
-    if not a.selftest and not desktop.ensure_daemon(int(url.rsplit(":", 1)[1].split("/")[0])):
+    port = a.port or config.load().daemon.port
+    if a.url:
+        port = int(a.url.rsplit(":", 1)[1].split("/")[0])
+    if not a.selftest and not desktop.ensure_daemon(port):
         print(f"Tandem didn't start; see {config.home() / 'tandem.log'}")
         return 1
+    url = a.url or desktop.signed_url(port, "/app")
+    if a.selftest and url.startswith(desktop.daemon_url(port)) and "/open?" not in url:
+        url = desktop.signed_url(port, url[len(desktop.daemon_url(port)):] or "/")
     return window.run(url, selftest=a.selftest)
 
 
@@ -1095,6 +1104,7 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("app", help="open Tandem in its own window (starts it in the background if needed)")
     s.add_argument("--install", action="store_true", help="add Tandem to your application menu")
     s.add_argument("--open", action="store_true", help="with --install: also open the window")
+    s.add_argument("--link", action="store_true", help="print a one-time link to open Tandem in any browser")
     s.add_argument("--port", type=int)
     s.set_defaults(fn=cmd_app)
 

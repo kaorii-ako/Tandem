@@ -309,10 +309,10 @@ def test_single_user_mode_is_unchanged(tmp_path):
     config.save(cfg)
     conn = db.connect(embed_dim=4)
     c = TestClient(create_app(conn))
-    assert c.get("/api/status").json()["user"] == {"name": "you", "admin": True, "public": False, "own_model": False}
-    assert c.post("/api/chat", json={"text": "x"}).status_code == 403  # no token
+    assert c.post("/api/chat", json={"text": "x"}).status_code == 401  # no token
     from tandem.web.app import token
     c.headers["X-Tandem-Token"] = token()
+    assert c.get("/api/status").json()["user"] == {"name": "you", "admin": True, "public": False, "own_model": False}
     tid = c.post("/api/chat", json={"text": "x"}).json()["task_id"]
     assert tasks.get(conn, tid)["owner_id"] is None
     assert c.post("/api/auth/login", json={"username": "a", "password": "b"}).status_code == 404

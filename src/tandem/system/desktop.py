@@ -62,11 +62,31 @@ def daemon_url(port: int) -> str:
     return f"http://127.0.0.1:{port}"
 
 
+def _token() -> str:
+    try:
+        return (home() / "token").read_text().strip()
+    except OSError:
+        return ""
+
+
 def up(port: int) -> bool:
     try:
-        return httpx.get(daemon_url(port) + "/api/onboarding/state", timeout=1).status_code == 200
+        return httpx.get(daemon_url(port) + "/api/onboarding/state", headers={"X-Tandem-Token": _token()},
+                         timeout=1).status_code in (200, 401)
     except httpx.HTTPError:
         return False
+
+
+def signed_url(port: int, path: str = "/") -> str:
+    """A one-time link to `path` that signs the window or browser in, so the token never sits in a URL."""
+    try:
+        r = httpx.post(daemon_url(port) + "/api/local/link", headers={"X-Tandem-Token": _token()}, json={},
+                       timeout=5)
+        r.raise_for_status()
+        from urllib.parse import quote
+        return daemon_url(port) + r.json()["path"] + "&next=" + quote(path)
+    except (httpx.HTTPError, KeyError, ValueError):
+        return daemon_url(port) + path  # public mode (sign-in page) or an older service
 
 
 def self_argv(*args: str, windowed: bool = False) -> list[str]:

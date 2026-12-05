@@ -37,11 +37,11 @@ flatpak run --env=TANDEM_HOME="$TANDEM_HOME" "$APP" selftest | tee "$TANDEM_HOME
 grep -q '"sqlite_vec": true' "$TANDEM_HOME/selftest.json" || fail "sqlite-vec did not load"
 flatpak run --env=TANDEM_HOME="$TANDEM_HOME" "$APP" up --port "$PORT" > "$TANDEM_HOME/up.log" 2>&1 &
 for i in $(seq 1 120); do
-  curl -fsS "http://127.0.0.1:$PORT/api/status" > "$TANDEM_HOME/status.json" 2>/dev/null && break
+  curl -fsS -H "X-Tandem-Token: $(cat "$TANDEM_HOME/token" 2>/dev/null)" "http://127.0.0.1:$PORT/api/status" > "$TANDEM_HOME/status.json" 2>/dev/null && break
   sleep 0.5
 done
 grep -q '"daemon":true' "$TANDEM_HOME/status.json" || fail "/api/status never answered"
-CODE=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/onboarding")
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -H "X-Tandem-Token: $(cat "$TANDEM_HOME/token" 2>/dev/null)" "http://127.0.0.1:$PORT/onboarding")
 [ "$CODE" = 200 ] || fail "/onboarding returned $CODE"
 echo "== the app window, inside the sandbox"
 flatpak run --env=TANDEM_HOME="$TANDEM_HOME" --env=QT_QPA_PLATFORM=offscreen "$APP" \
