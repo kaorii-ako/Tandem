@@ -34,7 +34,7 @@ export function popover(anchor, build, { label = "", place = "below", cls = "", 
   const same = pop && pop.anchor === anchor;
   closePopover(false);
   if (same) { anchor.focus(); return null; }
-  const el = h("div", { class: `popover ${cls}`, role: "dialog", "aria-label": label });
+  const el = h("div", { class: `popover ${cls}`, role: "dialog", "aria-modal": "true", "aria-label": label });
   const close = () => closePopover(true);
   build(el, close);
   document.body.append(el);

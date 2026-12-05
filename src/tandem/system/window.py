@@ -121,6 +121,7 @@ def run(url: str, selftest: bool = False) -> int:
     view.setPage(page)
     win.setCentralWidget(view)
     page.titleChanged.connect(lambda t: win.setWindowTitle(t or "Tandem"))
+    page.titleChanged.connect(lambda t: t == "Tandem has quit" and not selftest and app.quit())
 
     settings = QSettings(str(data / "window.ini"), QSettings.Format.IniFormat)
     if not selftest and settings.value("geometry"):
@@ -140,14 +141,19 @@ def run(url: str, selftest: bool = False) -> int:
     QShortcut(QKeySequence("Ctrl+-"), win, activated=lambda: view.setZoomFactor(max(view.zoomFactor() - 0.1, 0.5)))
     QShortcut(QKeySequence("Ctrl+0"), win, activated=lambda: view.setZoomFactor(1.0))
 
+    scope = {}
     if not selftest:
         server = QLocalServer(app)
         server.listen(name)
+        scope["server"] = server
 
         def bring_to_front():
             conn = server.nextPendingConnection()
             conn.waitForReadyRead(300)
             asked = bytes(conn.readAll()).decode(errors="replace").strip()
+            if asked.startswith("shot:") and os.environ.get("TANDEM_WINDOW_DEBUG"):
+                view.grab().save(asked[5:])
+                return
             if asked and QUrl(asked).host() in LOCAL_HOSTS and (view.url().path() in ("", "/") or failures["n"]):
                 view.load(QUrl(asked))  # also when the window was showing an error
             win.showNormal() if win.isMinimized() else win.show()
@@ -191,9 +197,29 @@ def run(url: str, selftest: bool = False) -> int:
 
     class Bridge(QObject):
         back = Signal()  # emitted from the checking thread; Qt runs the reload on the window's thread
+        updated = Signal()
 
     bridge = Bridge(win)
     bridge.back.connect(view.reload)
+    seen = {"version": None}
+
+    def reopen():
+        """The service was updated under this window: start the new build's window on the same page, then go."""
+        import subprocess
+
+        from . import desktop
+        port = QUrl(url).port() or 7777
+        where = view.url()
+        target = desktop.signed_url(port, where.path() + (f"#{where.fragment()}" if where.fragment() else ""))
+        argv = desktop.self_argv("window", target, windowed=True)
+        if not selftest and "server" in scope:
+            scope["server"].close()  # free the single-instance name for the new window
+        subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                         **desktop.spawn_kwargs(detached=True))
+        remember()
+        app.quit()
+
+    bridge.updated.connect(reopen)
 
     def check():
         import threading
@@ -205,6 +231,10 @@ def run(url: str, selftest: bool = False) -> int:
                 if health["down"]:
                     health["down"] = False
                     bridge.back.emit()  # back: show the live app again
+                v = desktop.service_version(port)
+                if v and seen["version"] and v != seen["version"] and v != resources.version():
+                    bridge.updated.emit()
+                seen["version"] = v or seen["version"]
                 return
             health["down"] = True
             start_service()
@@ -214,6 +244,25 @@ def run(url: str, selftest: bool = False) -> int:
         beat = QTimer(win)
         beat.timeout.connect(check)
         beat.start(5000)
+
+    debug = os.environ.get("TANDEM_WINDOW_DEBUG")  # hidden: a folder for the window's own screenshots and load times
+    if debug and not selftest:
+        import time
+        started = time.monotonic()
+        shots = {"n": 0}
+
+        def record(ok: bool):
+            def save():
+                shots["n"] += 1
+                folder = Path(debug)
+                folder.mkdir(parents=True, exist_ok=True)
+                view.grab().save(str(folder / f"window-{shots['n']}.png"))
+                line = {"ok": ok, "at": time.time() - 0.8, "loaded_s": round(time.monotonic() - started - 0.8, 3), "url": view.url().toString(),
+                        "dpr": win.devicePixelRatioF(), "platform": app.platformName()}
+                with open(folder / "window.jsonl", "a") as f:
+                    f.write(json.dumps(line) + "\n")
+            QTimer.singleShot(800, save)
+        page.loadFinished.connect(record)
 
     result = {"ok": False}
     if selftest:
@@ -236,6 +285,24 @@ def run(url: str, selftest: bool = False) -> int:
                 app.exit(1)
         QTimer.singleShot(60000, timeout)
 
+    workspace = os.environ.get("TANDEM_WINDOW_WORKSPACE")  # hidden, for testing: open on this 0-based X11 workspace
+    if workspace:
+        import subprocess
+        if app.platformName() != "xcb":
+            raise SystemExit("TANDEM_WINDOW_WORKSPACE needs QT_QPA_PLATFORM=xcb")
+        host = ["flatpak-spawn", "--host"] if os.environ.get("FLATPAK_ID") else []
+        subprocess.run([*host, "xprop", "-id", str(int(win.winId())), "-f", "_NET_WM_DESKTOP", "32c",
+                        "-set", "_NET_WM_DESKTOP", str(int(workspace))], check=True)
+    if not selftest and not os.environ.get("TANDEM_NO_TRAY"):
+        from . import desktop, tray
+
+        def open_path(where: str):
+            if where:
+                view.page().runJavaScript(f"location.hash = {json.dumps(where)}")
+            win.showNormal() if win.isMinimized() else win.show()
+            win.raise_()
+            win.activateWindow()
+        tray.setup(app, win, QUrl(url).port() or 7777, desktop._token, open_path)
     view.load(QUrl(url))
     win.show()
     return app.exec()

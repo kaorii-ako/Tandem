@@ -15,7 +15,7 @@ export async function api(path, body) {
   if (r.status === 401) { location.href = "/login"; throw new Error("signed out"); }
   if (!r.ok) {
     const d = data.detail;
-    const err = new Error(typeof d === "string" ? d : Array.isArray(d) ? d.map((x) => x.msg).join("; ") : data.error || r.statusText);
+    const err = new Error(typeof d === "string" ? d : Array.isArray(d) ? d.map((x) => x.msg).join("; ") : data.error || r.statusText || `error ${r.status}`);
     err.status = r.status;
     throw err;
   }

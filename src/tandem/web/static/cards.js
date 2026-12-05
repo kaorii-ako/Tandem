@@ -237,6 +237,33 @@ export function proposalCard(p) {
     form), h("p", { class: "routeline" }, "Proactive idea · runs at most at L1 if you accept"));
 }
 
+// ---------- updates ----------
+
+const STORE = { flatpak: "Your software store (or `flatpak update`) installs it.", source: "This copy runs from source: update it with `git pull`." };
+
+export function updateCard(u) {
+  const send = (when, said) => act(async () => { await api("/api/update/install", { when }); say(said); hooks.refresh(true); });
+  if (u.news) {
+    const n = u.news;
+    const text = n.ok ? `Tandem updated to ${n.to}.` : n.rolled_back ? u.error || `Tandem went back to ${n.from}.` : u.error || `The update to ${n.to} didn't finish.`;
+    return h("div", { class: "reply" }, h("div", { class: `card update${n.ok ? "" : " warn"}`, role: "group", "aria-label": "Update" },
+      h("p", { class: "card-title" }, icon(n.ok ? "check" : "warn"), text),
+      h("div", { class: "actions" }, btn("OK", "quiet", send("seen", "Noted")))));
+  }
+  const when = typeof u.when === "number" ? `Installs tonight at ${new Date(u.when * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.`
+    : u.when === "now" ? "Installing as soon as the running agents stop…" : "";
+  const how = u.installable ? null : h("p", { class: "muted small" }, STORE[u.kind] || "Download the new version to replace this one: ",
+    STORE[u.kind] ? null : h("a", { href: "https://github.com/kaorii-ako/Tandem/releases/latest", target: "_blank", rel: "noopener noreferrer" }, "Tandem releases"));
+  return h("div", { class: "reply" }, h("div", { class: "card update", role: "group", "aria-label": `Tandem ${u.available} is available` },
+    h("p", { class: "card-title" }, icon("retry"), `Tandem ${u.available} is available (you have ${u.version})`),
+    u.notes ? md(u.notes) : null, when ? h("p", { class: "muted small" }, when) : null, how,
+    h("div", { class: "actions" },
+      u.installable && u.when !== "now" ? btn("Update now", "primary", send("now", "Updating once agents stop")) : null,
+      u.installable && typeof u.when !== "number" ? btn("Tonight", "quiet", send("tonight", "Will update tonight")) : null,
+      btn("Skip this version", "quiet", send("skip", "Skipped")))),
+    h("p", { class: "routeline" }, "Signed release from GitHub · your data is backed up first and restored if it fails"));
+}
+
 // ---------- agent reports ----------
 
 function reportCard(t) {

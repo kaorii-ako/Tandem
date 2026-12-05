@@ -145,6 +145,7 @@ $("#menu-btn").addEventListener("click", (e) => popover(e.currentTarget, (el, cl
     { label: "Settings", icon: "gear", hint: "Ctrl ,", run: () => go("#settings") },
     { label: "Keyboard shortcuts", icon: "keyboard", run: () => go("#settings/shortcuts") },
   ];
+  if (S.thread) items.splice(2, 0, { label: "Export this chat", icon: "copy", run: () => { location.href = `/api/threads/${S.thread}/export`; } });
   if (S.user.public) items.push("sep", { heading: `Signed in as ${S.user.name}` },
     { label: "Sign out", icon: "out", run: async () => { await api("/api/auth/logout", {}).catch(() => {}); location.href = "/login"; } });
   if (S.user.admin && !S.user.public) items.push("sep", { label: "Quit Tandem", icon: "power", run: quit });
@@ -154,6 +155,7 @@ $("#menu-btn").addEventListener("click", (e) => popover(e.currentTarget, (el, cl
 async function quit() {
   if (!confirm("Quit Tandem? Every agent stops and the background service exits. Open Tandem again to start it.")) return;
   const r = await api("/api/quit", {}).catch((x) => ({ error: x.message }));
+  if (r.quitting) document.title = "Tandem has quit"; // the app window closes itself on this title
   document.body.replaceChildren(h("main", { class: "quit" }, mark("mark big"), h("h1", {}, r.quitting ? "Tandem has quit" : "Tandem is still running"),
     h("p", { class: "muted" }, r.quitting ? "You can close this window." : "This copy wasn't started by the app; stop it where you started it (tandem up).")));
 }
@@ -287,7 +289,7 @@ function newChat({ keepSpace = false } = {}) {
 }
 
 async function openThread(id) {
-  S.thread = id; S.sig = "";
+  S.thread = id; S.sig = ""; S.limit = 80;
   store.set("thread", id);
   await refresh(true);
   const th = S.threads.find((t) => t.id === id) || (await loadThreads()).find((t) => t.id === id);
@@ -297,6 +299,14 @@ async function openThread(id) {
 }
 
 // ---------- the conversation ----------
+
+// Any action whose failure isn't handled where it happens still tells you, instead of failing silently.
+addEventListener("unhandledrejection", (e) => {
+  const m = e.reason?.message;
+  if (!m || m === "signed out") return;
+  e.preventDefault();
+  say(`That didn't work: ${m}`);
+});
 
 let observer = null;
 const visibleTasks = new Set();
@@ -316,11 +326,11 @@ async function refresh(force = false) {
       if (force) renderChat(true);
       return;
     }
-    const d = await api(`/api/chat?thread=${S.thread}`);
+    const d = await api(`/api/chat?thread=${S.thread}&limit=${S.limit || 80}`);
     S.status = d.status; S.user = d.status.user || S.user;
     renderTop();
     const sig = JSON.stringify([d.messages.map((m) => m.id), Object.values(d.tasks).map((t) => [t.status, t.updated_at, t.run?.steps, t.applied, t.discarded, JSON.stringify(t.criteria)]),
-      d.proposals.map((p) => p.id), (S.local.get(KEY(S.thread)) || []).length]);
+      d.proposals.map((p) => p.id), (S.local.get(KEY(S.thread)) || []).length, updateSig(d.status.update)]);
     if (sig === S.sig && !force) return;
     S.sig = sig; S.data = d;
     renderChat(false);
@@ -338,6 +348,16 @@ async function refresh(force = false) {
   $("#conn-note").hidden = true;
 }
 
+const updateSig = (u) => (u ? JSON.stringify([u.available, u.skipped, u.when, u.installable, u.news?.at]) : "");
+
+async function showEarlier() {
+  const first = $("#convo").children[1];  // keep the oldest visible message where it is on screen
+  const top = first?.getBoundingClientRect().top;
+  S.limit = (S.limit || 80) + 200;
+  await refresh(true);
+  if (first?.isConnected) scrollBy(0, first.getBoundingClientRect().top - top);
+}
+
 function renderChat(resetScroll) {
   const box = $("#convo");
   const d = S.data;
@@ -347,25 +367,55 @@ function renderChat(resetScroll) {
   document.body.classList.toggle("empty", empty);
   if (empty) { renderEmpty(); renderTray(); return; }
   const atBottom = innerHeight + scrollY >= document.documentElement.scrollHeight - 140;
-  const out = [];
-  const items = [...d.messages.map((m) => ({ at: m.created_at, m })), ...local.map((c) => ({ at: c.at, c }))]
+  const out = [];  // [key, signature, build]: only entries whose signature changed are rebuilt
+  if (d.more) out.push(["more", String(d.messages[0]?.id), () => h("div", { class: "earlier" }, btn("Show earlier messages", "quiet", showEarlier))]);
+  const items = [...d.messages.map((m) => ({ at: m.created_at, m })), ...local.map((c, i) => ({ at: c.at, c, i }))]
     .sort((a, b) => a.at.localeCompare(b.at));
   for (const it of items) {
-    if (it.c) { out.push(agentMessage(it.c.build())); continue; }
+    if (it.c) { out.push([`l-${it.i}`, "", () => agentMessage(it.c.build())]); continue; }
     const m = it.m;
-    if (m.role === "user") out.push(userMsg(m));
-    if (m.role === "note") out.push(agentMessage(noteCard(m)));
+    if (m.role === "user") out.push([`u-${m.id}`, "", () => userMsg(m)]);
+    if (m.role === "note") out.push([`n-${m.id}`, "", () => agentMessage(noteCard(m))]);
     const t = m.task_id && d.tasks[m.task_id];
-    if (t && (m.role === "user" || m.role === "agent")) out.push(agentMessage(cards.taskReply(t, m), `t-${t.id}`));
+    if (t && (m.role === "user" || m.role === "agent")) {
+      out.push([`t-${t.id}-${m.id}`, JSON.stringify(t), () => agentMessage(cards.taskReply(t, m), `t-${t.id}`)]);
+    }
   }
   // ideas are not about any one chat: show them in your newest chat only (they always wait in Activity too)
-  if (!S.threads.length || S.threads[0].id === S.thread) for (const p of d.proposals) out.push(h("div", { class: "msg agent" }, cards.proposalCard(p)));
-  fill(box, ...out);
+  if (!S.threads.length || S.threads[0].id === S.thread) {
+    for (const p of d.proposals) out.push([`p-${p.id}`, JSON.stringify(p), () => agentMessage(cards.proposalCard(p))]);
+    const u = d.status.update;
+    if (u && (u.news || (u.available && !u.skipped))) out.push(["update", updateSig(u), () => agentMessage(cards.updateCard(u))]);
+  }
+  reconcile(box, out);
   watchReplies();
   renderTray();
   renderSend();
   if (resetScroll || atBottom) scrollTo({ top: document.documentElement.scrollHeight, behavior: "auto" });
   for (const a of d.messages.length ? Object.values(d.tasks).flatMap((t) => t.approvals || []) : []) announceApproval(a);
+  for (const t of Object.values(d.tasks)) {  // the log itself is silent, so a finished reply is announced once
+    const was = taskSeen.get(t.id);
+    taskSeen.set(t.id, t.status);
+    if (was && was !== t.status && ["done", "failed", "held_for_claude"].includes(t.status)) shout(`${{ done: "Reply ready", failed: "Task failed", held_for_claude: "Waiting for your OK to ask Claude" }[t.status]}: ${t.title || ""}`);
+  }
+}
+const taskSeen = new Map();
+
+// Keep unchanged messages as they are: focus, open details, typed notes and screen readers stay put.
+let shown = { thread: null, nodes: new Map() };
+function reconcile(box, out) {
+  if (shown.thread !== S.thread || box.children.length !== shown.nodes.size) shown = { thread: S.thread, nodes: new Map() };
+  const next = new Map();
+  const kids = out.map(([key, sig, build]) => {
+    const old = shown.nodes.get(key);
+    const el = old && old.sig === sig ? old.el : build();
+    if (old && old.el !== el && old.el.contains(document.activeElement)) requestAnimationFrame(() => el.querySelector("button")?.focus());
+    next.set(key, { sig, el });
+    return el;
+  });
+  kids.forEach((el, i) => { if (box.children[i] !== el) box.insertBefore(el, box.children[i] || null); });
+  while (box.children.length > kids.length) box.lastElementChild.remove();
+  shown.nodes = next;
 }
 
 // Cards a command saved into the conversation. Their numbers came from code, so a reload shows the same card.
@@ -430,7 +480,7 @@ function renderTray() {
     h("span", { class: "pulse", "aria-hidden": "true" }),
     h("button", { type: "button", class: "linkish", onclick: () => $(`#t-${t.id}`)?.scrollIntoView({ behavior: reduceMotion.matches ? "auto" : "smooth", block: "center" }) }, t.title),
     h("span", { class: "muted small tick", "data-since": t.updated_at }, elapsed(t.updated_at)),
-    btn("Cancel", "plain", async (e) => { e.currentTarget.disabled = true; await api(`/api/tasks/${t.id}/cancel`, {}).catch((x) => say(x.message)); say("Task stopped"); refresh(true); }))));
+    btn("Cancel", "plain", async (e) => { e.currentTarget.disabled = true; say(await api(`/api/tasks/${t.id}/cancel`, {}).then(() => "Task stopped", (x) => `Couldn't stop it: ${x.message}`)); refresh(true); }))));
 }
 $("#tray-toggle").addEventListener("click", () => { const t = $("#tray"); t.dataset.open = t.dataset.open === "1" ? "0" : "1"; renderTray(); });
 
@@ -454,7 +504,9 @@ async function renderEmpty() {
   const [today, chips] = await Promise.all([api(`/api/today${S.space ? `?space=${S.space}` : ""}`).catch(() => null), suggestionChips(sp)]);
   if (my !== todayToken || !document.body.classList.contains("empty")) return;
   const card = today ? cards.todayCard(today, todayAction) : null;
-  $("#today-slot")?.replaceChildren(...(card ? [card] : []));
+  const u = S.status?.update; // a new chat has no messages to carry the update card, so it sits above Today
+  const upd = u && (u.news || (u.available && !u.skipped)) ? cards.updateCard(u) : null;
+  $("#today-slot")?.replaceChildren(...[upd, card].filter(Boolean));
   fill($("#chips"), ...chips.slice(0, 4).map((c) => h("button", { type: "button", class: "schip", onclick: c.run }, c.label)));
 }
 
@@ -530,8 +582,8 @@ $("#composer").addEventListener("submit", async (e) => {
   const b = $("#send");
   if (b.dataset.task) {
     const id = b.dataset.task; b.disabled = true;
-    await api(`/api/tasks/${id}/cancel`, {}).catch((x) => say(x.message));
-    say("Task stopped"); b.disabled = false; refresh(true); return;
+    say(await api(`/api/tasks/${id}/cancel`, {}).then(() => "Task stopped", (x) => `Couldn't stop it: ${x.message}`));
+    b.disabled = false; refresh(true); return;
   }
   const text = msg.value.trim();
   if (!text) return;
@@ -802,9 +854,12 @@ async function startInterview() {
           fill(card, h("p", { class: "card-title" }, icon("user"), `Save this to ${prof.labels[section]}?`), h("p", { class: "quote" }, a),
             h("div", { class: "actions" },
               btn("Save", "primary", async (e) => {
-                e.currentTarget.disabled = true;
-                const cur = (await api("/api/profile")).sections[section];
-                await api("/api/profile", { section, text: cur ? `${cur}\n${a}` : a }).catch((x) => say(x.message));
+                const b = e.currentTarget;
+                b.disabled = true;
+                try {
+                  const cur = (await api("/api/profile")).sections[section];
+                  await api("/api/profile", { section, text: cur ? `${cur}\n${a}` : a });
+                } catch (x) { say(`Not saved: ${x.message}`); b.disabled = false; return; }
                 say(`Saved to ${prof.labels[section]}`); i++; step();
               }),
               btn("Edit", "quiet", () => { step(); card.querySelector("textarea").value = a; }),
@@ -856,7 +911,7 @@ async function openPalette(prefix = "") {
       return out;
     }));
     if (!hits.length) fill(list, h("li", { class: "pempty", role: "presentation" }, "Nothing matches."));
-    input.setAttribute("aria-activedescendant", hits.length ? "po-0" : "");
+    if (hits.length) input.setAttribute("aria-activedescendant", "po-0"); else input.removeAttribute("aria-activedescendant");
   };
   input.oninput = render;
   render();

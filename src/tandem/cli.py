@@ -159,7 +159,44 @@ def _print_detect(info: dict) -> None:
 def cmd_doctor(a) -> int:
     import asyncio
     from .system import detect
-    _print_detect(asyncio.run(detect.detect(config.load().claude.api_key_env)))
+    cfg = config.load()
+    _print_detect(asyncio.run(detect.detect(cfg.claude.api_key_env)))
+    from . import care
+    checks, _ = care.check(cfg)
+    print()
+    for c in checks:
+        print(f"  {'ok ' if c['ok'] else 'FIX'}  {c['title']}: {c['detail']}")
+    return 0 if all(c["ok"] for c in checks) else 1
+
+
+def cmd_backup(a) -> int:
+    from . import care
+    p = care.backup()
+    print(f"Backed up chats, spaces, memory and settings to {p}\nIt holds your saved keys: keep it private.")
+    return 0
+
+
+def cmd_restore(a) -> int:
+    from . import care
+    try:
+        care.stage_restore(Path(a.file).expanduser())
+    except ValueError as e:
+        print(e)
+        return 1
+    if killswitch.daemon_pid():
+        print("Restore is ready. It takes effect when Tandem next starts: tandem stop, then tandem app.")
+        return 0
+    old = care.finish_restore()
+    print(f"Restored. What it replaced is in {old}.")
+    return 0
+
+
+def cmd_report(a) -> int:
+    from . import care
+    checks, hw = care.check(config.load())
+    p = care.report(checks, hw)
+    print(f"Report saved to {p}\nIt has no chats, memory, keys or tokens. Attach it to an issue at "
+          "https://github.com/kaorii-ako/Tandem/issues")
     return 0
 
 
@@ -203,7 +240,7 @@ def cmd_init(a) -> int:
                                     daily_usd=cfg.budget.daily_usd, per_task_usd=cfg.budget.per_task_usd))
     path = config.save(new)
     audit.log(conn, "human:cli", "config_written", {"path": str(path), "local_model": model, "claude": claude})
-    print(f"\nWrote {path}\nNext: tandem up   (dashboard at http://127.0.0.1:{new.daemon.port})")
+    print(f"\nWrote {path}\nNext: tandem app")
     return 0
 
 
@@ -253,7 +290,7 @@ def _init_managed(a, cfg, info) -> int:
     final.local.ctx = new.local.ctx
     path = config.save(final)
     audit.log(_conn(cfg), "human:cli", "config_written", {"path": str(path), "local_model": name, "managed": True})
-    print(f"\nWrote {path}\nNext: tandem up   (dashboard at http://127.0.0.1:{final.daemon.port})"
+    print(f"\nWrote {path}\nNext: tandem app"
           + ("" if a.claude is False else "\nClaude (optional): tandem claude login"))
     return 0
 
@@ -271,7 +308,14 @@ def cmd_up(a) -> int:
         print(f"a Tandem daemon is already running (pid {killswitch.daemon_pid() or '?'})")
         return 1
     killswitch.pid_file().unlink(missing_ok=True)
+    (config.home() / "daemon.port").write_text(str(port))  # so `tandem stop` finds an `up --port` service
+    from . import care
+    if old := care.finish_restore():
+        print(f"restored a backup; what it replaced is in {old}")
+        cfg = config.load()
     conn = _conn(cfg)
+    if old:
+        audit.log(conn, "human", "restore_done", {"replaced": str(old)})
     from .notify import Notifier
     from .proposals import Proposer
     from .scheduler import Scheduler
@@ -296,29 +340,41 @@ def cmd_up(a) -> int:
     server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning",
                                            proxy_headers=cfg.public.enabled, forwarded_allow_ips="127.0.0.1"))
     app.state.quit = lambda: setattr(server, "should_exit", True)  # "Quit Tandem" in the app's menu
-    where = "" if cfg.configured else "/onboarding"
-    print(f"Tandem at http://127.0.0.1:{port}{where}   (Ctrl+C stops; `tandem kill` halts agents)")
+    from .system.updater import Updater
+    daemon.extras.append(Updater(daemon, app.state.quit, port).run())
+    opener = f"`tandem app{'' if port == cfg.daemon.port else f' --port {port}'}`"
+    print(f"Tandem is running on 127.0.0.1:{port}. Open it with {opener}, or add --link for a browser link."
+          "   (Ctrl+C stops; `tandem kill` halts agents)")
 
     async def main():
         from .system import llamacpp
         from .tools.mcp import McpHub
-        if cfg.local.managed:
-            print(f"starting managed llama.cpp with {cfg.local.model}...")
-            try:
-                await asyncio.to_thread(llamacpp.ensure_running, cfg)
-            except Exception as e:  # keep the dashboard up so the user can fix it
-                print(f"  could not start llama.cpp: {e}")
-                audit.log(conn, "daemon", "llamacpp_failed", {"error": str(e)[:500]})
         hub = McpHub(cfg.mcp_servers, conn)
-        daemon.mcp_tools = await hub.start()
-        daemon.build()
         stop = asyncio.Event()
-        d = asyncio.create_task(daemon.run(stop))
+
+        async def boot():  # the window can open while a big model loads (that can take minutes)
+            if cfg.local.managed:
+                print(f"starting managed llama.cpp with {cfg.local.model}...")
+                try:
+                    await asyncio.to_thread(llamacpp.ensure_running, cfg)
+                except Exception as e:  # keep the app up so the user can fix it
+                    print(f"  could not start llama.cpp: {e}")
+                    audit.log(conn, "daemon", "llamacpp_failed", {"error": str(e)[:500]})
+            if stop.is_set():
+                return
+            daemon.mcp_tools = await hub.start()
+            daemon.build()
+            await daemon.run(stop)
+
+        d = asyncio.create_task(boot())
         try:
             await server.serve()
         finally:
             stop.set()
-            await d
+            try:
+                await asyncio.wait_for(d, 30)
+            except (asyncio.TimeoutError, asyncio.CancelledError):
+                pass
             await hub.close()
             if cfg.local.managed:
                 llamacpp.stop_all(daemon.cfg)
@@ -326,7 +382,7 @@ def cmd_up(a) -> int:
         asyncio.run(main())
     finally:
         lock.release()
-    return 0
+    return 75 if (config.home() / "restore" / "tandem.db").is_file() else 0  # non-zero: the service manager restarts us
 
 
 def cmd_approvals(a) -> int:
@@ -881,7 +937,11 @@ def cmd_app(a) -> int:
     if os.environ.get("TANDEM_NO_WINDOW"):  # smoke tests: start the service the way the launcher does, no window
         print(desktop.daemon_url(port))
         return 0
-    print(desktop.open_window(desktop.daemon_url(port) + ("/app" if cfg.configured else "/onboarding")))
+    link = desktop.signed_url(port, "/app" if cfg.configured else "/onboarding")
+    if a.link:
+        print(f"{link}\n(works once, for 2 minutes)")
+        return 0
+    print(desktop.open_window(link))
     return 0
 
 
@@ -892,10 +952,15 @@ def cmd_window(a) -> int:
         print("The built-in window needs PySide6 with QtWebEngine (it ships in the packaged app). "
               "From source: uv pip install -e '.[desktop]'")
         return 1
-    url = a.url or desktop.daemon_url(a.port or config.load().daemon.port)
-    if not a.selftest and not desktop.ensure_daemon(int(url.rsplit(":", 1)[1].split("/")[0])):
+    port = a.port or config.load().daemon.port
+    if a.url:
+        port = int(a.url.rsplit(":", 1)[1].split("/")[0])
+    if not a.selftest and not desktop.ensure_daemon(port):
         print(f"Tandem didn't start; see {config.home() / 'tandem.log'}")
         return 1
+    url = a.url or desktop.signed_url(port, "/app")
+    if a.selftest and url.startswith(desktop.daemon_url(port)) and "/open?" not in url:
+        url = desktop.signed_url(port, url[len(desktop.daemon_url(port)):] or "/")
     return window.run(url, selftest=a.selftest)
 
 
@@ -910,20 +975,106 @@ def cmd_selftest(a) -> int:
         vec = bool(conn.has_vec)
         vec_version = conn.execute("SELECT vec_version()").fetchone()[0] if vec else None
         conn.close()
+    migrated = None
+    if a.db:  # the updater's check: this version opens (and migrates) a copy of the real database
+        try:
+            c = connect(a.db)
+            migrated = c.execute("PRAGMA user_version").fetchone()[0]
+            c.execute("SELECT COUNT(*) FROM tasks").fetchone()
+            c.close()
+        except Exception as e:
+            print(json.dumps({"version": resources.version(), "db_error": str(e)[:500]}))
+            return 1
     files = {f: resources.path(*f.split("/")).exists() for f in
              ("web/static/app.html", "web/static/app.js", "web/static/fonts/atkinson-next-latin.woff2", "schema.sql",
               "system/catalog.yaml", "agent/pi.Containerfile")}
     out = {"version": resources.version(), "frozen": resources.frozen(), "sqlite_vec": vec, "vec_version": vec_version,
-           "files": files, "home": str(config.home())}
+           "files": files, "home": str(config.home()), "db_format": migrated}
     print(json.dumps(out, indent=2))
     return 0 if vec and all(files.values()) else 1
+
+
+def cmd_update(a) -> int:
+    """Check GitHub for a newer Tandem; install it (or hand it to the running service, which waits for idle)."""
+    from .system import desktop, updater as up
+    port = a.port or _running_port() or config.load().daemon.port
+    try:
+        if a.finish:
+            return 0 if up.finish(a.pid, port) else 1
+        if a.rollback:
+            if up.state().get("pending") or not up.view()["can_rollback"]:
+                print("there is no earlier version to go back to (Tandem keeps one, after an update)")
+                return 1
+            running = desktop.up(port)
+            if running:
+                up._stop_service(port)
+            ok = up.rollback(why="you asked")
+            print(up.state().get("last_error"))
+            if running and ok and up.kind() == "appimage":
+                import subprocess
+                subprocess.Popen([os.environ["APPIMAGE"], "up", "--port", str(port)], **up._detached())
+            elif running:
+                print("start it again with `tandem app`")
+            return 0 if ok else 1
+        s = up.check()
+    except up.UpdateError as e:
+        print(e)
+        return 1
+    if s.get("error"):
+        print(s["error"])
+        return 1
+    if not s.get("available"):
+        print(f"Tandem {resources_version()} is the newest version")
+        return 0
+    print(f"Tandem {s['available']} is available (you have {resources_version()})")
+    if a.check:
+        return 0
+    if not s.get("installable"):
+        print("this copy can't update itself: " + {"source": "it runs from source; use git pull",
+                                                   "flatpak": "use your software store or `flatpak update`"}.get(
+            up.kind(), f"download it from https://github.com/{up.REPOSITORY}/releases/latest"))
+        return 0
+    if desktop.up(port):
+        import httpx
+        r = httpx.post(desktop.daemon_url(port) + "/api/update/install", json={"when": "now"},
+                       headers={"X-Tandem-Token": desktop._token()}, timeout=10)
+        print("Tandem will install it as soon as no agent is running" if r.status_code == 200 else r.text[:300])
+        return 0 if r.status_code == 200 else 1
+    try:
+        up.download()
+        pending = up.prepare(port)
+        finisher = up.swap(pending)
+    except up.UpdateError as e:
+        print(e)
+        return 1
+    if finisher:
+        import subprocess
+        subprocess.Popen(finisher, **up._detached())
+    print(f"installing Tandem {s['available']}; it will start again by itself")
+    return 0
+
+
+def resources_version() -> str:
+    from . import resources
+    return resources.version()
+
+
+def _running_port() -> int | None:
+    try:
+        return int((config.home() / "daemon.port").read_text())
+    except (OSError, ValueError):
+        return None
 
 
 def cmd_stop(a) -> int:
     """Quit the background service cleanly (what "Quit Tandem" in the app's menu does)."""
     import httpx
     cfg = config.load()
-    port = a.port or cfg.daemon.port
+    try:
+        running = int((config.home() / "daemon.port").read_text())
+    except (OSError, ValueError):
+        running = None
+    port = a.port or running or cfg.daemon.port
     tok = config.home() / "token"
     if not tok.exists():
         print("Tandem is not running")
@@ -950,7 +1101,15 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(fn=cmd_window)
 
     s = sub.add_parser("selftest", help="check a packaged build: bundled files and the sqlite-vec extension")
+    s.add_argument("--db", type=Path, help=argparse.SUPPRESS)
     s.set_defaults(fn=cmd_selftest)
+    s = sub.add_parser("update", help="check for a new version of Tandem and install it")
+    s.add_argument("--check", action="store_true", help="only check, don't install")
+    s.add_argument("--rollback", action="store_true", help="go back to the version before the last update")
+    s.add_argument("--finish", action="store_true", help=argparse.SUPPRESS)
+    s.add_argument("--pid", type=int, help=argparse.SUPPRESS)
+    s.add_argument("--port", type=int)
+    s.set_defaults(fn=cmd_update)
     s = sub.add_parser("stop", help="quit the background service cleanly (agents stop; sandboxes are kept)")
     s.add_argument("--port", type=int)
     s.set_defaults(fn=cmd_stop)
@@ -999,8 +1158,18 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--local-only", dest="claude", action="store_false")
     s.set_defaults(fn=cmd_init)
 
-    s = sub.add_parser("doctor", help="show what Tandem detects on this machine")
+    s = sub.add_parser("doctor", help="show what Tandem detects on this machine and what needs fixing")
     s.set_defaults(fn=cmd_doctor)
+
+    s = sub.add_parser("backup", help="save chats, spaces, memory and settings to a zip (not models)")
+    s.set_defaults(fn=cmd_backup)
+
+    s = sub.add_parser("restore", help="put a backup zip back (takes effect at the next start)")
+    s.add_argument("file")
+    s.set_defaults(fn=cmd_restore)
+
+    s = sub.add_parser("report", help="make a zip for a bug report: version, system, checks, logs; no secrets")
+    s.set_defaults(fn=cmd_report)
 
     s = sub.add_parser("up", help="start the daemon and dashboard")
     s.add_argument("--port", type=int)
@@ -1095,6 +1264,7 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("app", help="open Tandem in its own window (starts it in the background if needed)")
     s.add_argument("--install", action="store_true", help="add Tandem to your application menu")
     s.add_argument("--open", action="store_true", help="with --install: also open the window")
+    s.add_argument("--link", action="store_true", help="print a one-time link to open Tandem in any browser")
     s.add_argument("--port", type=int)
     s.set_defaults(fn=cmd_app)
 
@@ -1134,6 +1304,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     a = build_parser().parse_args(argv)
+    try:
+        return _main(a)
+    except config.Problem as e:
+        print(f"tandem: {e}", file=sys.stderr)
+        return 2
+
+
+def _main(a) -> int:
     from .vault import load_into_env
     cfg = config.load()
     excluded = set()

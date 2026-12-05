@@ -10,7 +10,8 @@ $Home0 = $env:TANDEM_HOME
 
 function Wait-Url($url, $seconds) {
   for ($i = 0; $i -lt $seconds * 2; $i++) {
-    try { return Invoke-RestMethod $url -TimeoutSec 2 } catch { Start-Sleep -Milliseconds 500 }
+    $tok = (Get-Content (Join-Path $(if ($env:TANDEM_HOME) { $env:TANDEM_HOME } else { Join-Path $env:APPDATA "Tandem" }) "token") -ErrorAction SilentlyContinue)
+    try { return Invoke-RestMethod $url -TimeoutSec 2 -Headers @{ "X-Tandem-Token" = "$tok".Trim() } } catch { Start-Sleep -Milliseconds 500 }
   }
   return $null
 }

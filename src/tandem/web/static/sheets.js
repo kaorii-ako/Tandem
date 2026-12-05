@@ -107,7 +107,7 @@ export const SECTIONS = [
   ["general", "General"], ["models", "Models", "admin"], ["memory", "Memory"], ["spaces", "Spaces and agents"],
   ["stocks", "Stocks", "admin"], ["alerts", "Alerts", "admin"], ["accounts", "Connected accounts", "admin"],
   ["folders", "Folders", "admin"], ["account", "Account", "public"], ["people", "People", "publicadmin"],
-  ["advanced", "Advanced", "admin"], ["shortcuts", "Keyboard shortcuts"]];
+  ["care", "Health and backups", "admin"], ["advanced", "Advanced", "admin"], ["shortcuts", "Keyboard shortcuts"]];
 
 export function visibleSections(u) {
   return SECTIONS.filter(([, , who]) => !who || (who === "admin" && u.admin) || (who === "public" && u.public)
@@ -124,7 +124,7 @@ export async function openSettings(jump) {
   fill(body, index, ...Object.values(boxes));
   const fillers = { general: fillGeneral, models: fillModels, memory: fillMemory, spaces: fillSpaces, stocks: fillStocks,
     alerts: fillAlerts, accounts: fillAccounts, folders: fillFolders, account: fillAccount, people: fillPeople,
-    advanced: fillAdvanced, shortcuts: fillShortcuts };
+    care: fillCare, advanced: fillAdvanced, shortcuts: fillShortcuts };
   const settings = u.admin ? await api("/api/settings").catch(() => null) : null;
   hooks.setSettings?.(settings);
   await Promise.all(secs.map(async ([id, t]) => {
@@ -241,9 +241,72 @@ async function fillGeneral(box, s, reload) {
       srow("Desktop control", s.desktop ? "On: agents may ask to use the screen, mouse and keyboard; you approve each action" : "Off: agents can't see or touch your screen",
         btn(s.desktop ? "Turn off" : "Turn on", "quiet", () =>
           (s.desktop || confirm("Let agents ask to see your screen and use the mouse and keyboard? Each action still waits for your yes.")) && save({ desktop: !s.desktop }))),
+      updatesRow(s, save, ok, err),
       srow("Config file", h("code", { class: "path" }, s.config_path), null));
   }
   fill(box, head(box, "General"), ...parts.filter(Boolean), ok, err);
+}
+
+function updatesRow(s, save, ok, err) {
+  const u = hooks.status()?.update;
+  const mode = h("select", { "aria-label": "Updates" }, [["auto", "Install when idle"], ["ask", "Ask me first"], ["off", "Don't check"]]
+    .map(([v, t]) => h("option", { value: v, selected: s.updates === v }, t)));
+  mode.addEventListener("change", () => save({ updates: mode.value }));
+  const check = async () => {
+    ok.textContent = "Checking…"; err.textContent = "";
+    try {
+      const v = await api("/api/update/check", {});
+      ok.textContent = v.error ? "" : v.available ? `Tandem ${v.available} is available; see the card in your newest chat.` : `Tandem ${v.version} is the newest version.`;
+      err.textContent = v.error || "";
+      hooks.refresh(true);
+    } catch (x) { err.textContent = x.message; ok.textContent = ""; }
+  };
+  const desc = !u ? "" : [`Version ${u.version}`, u.available ? `${u.available} available` : null,
+    u.checked_at ? `checked ${ago(new Date(u.checked_at * 1000).toISOString())}` : "not checked yet"].filter(Boolean).join(" · ");
+  return srow("Updates", desc || "Signed releases from GitHub; your data is backed up before each update.",
+    h("div", { class: "inline" }, mode, btn("Check now", "quiet", check)));
+}
+
+// ---------- Health and backups ----------
+
+const FIX = { models: ["Open Models", () => jumpTo("models", true)], release: ["Let agents run", () => api("/api/kill/release", {}).then(() => hooks.refresh(true))] };
+const kb = (n) => n > 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.ceil(n / 1e3)} KB`;
+
+async function fillCare(box, s, reload) {
+  fill(box, head(box, titleOf("care")), note("Checking…"));
+  const d = await api("/api/care");
+  const err = errEl(), ok = okEl();
+  const act = (label, fn) => btn(label, "quiet", async (e) => {
+    const b = e.currentTarget;
+    b.disabled = true; err.textContent = ""; ok.textContent = "Working…";
+    try { await fn(); } catch (x) { err.textContent = x.message; ok.textContent = ""; }
+    finally { b.disabled = false; }
+  });
+  const link = (href, text) => h("a", { href, download: "" }, text);
+  const checks = d.checks.map((c) => srow(c.title, c.detail, h("div", { class: "inline" },
+    chip(c.ok ? "OK" : "Needs a look", c.ok ? "go" : "warn"),
+    c.fix && FIX[c.fix] ? btn(FIX[c.fix][0], "quiet", async () => { await FIX[c.fix][1](); reload(); }) : null)));
+  const backup = act("Back up now", async () => {
+    const b = await api("/api/care/backup", {});
+    reload();
+    say(`Backed up (${kb(b.size)})`);
+  });
+  const restore = (b) => act("Restore", async () => {
+    if (!confirm(`Restore ${b.name}? Chats, spaces, memory and settings go back to ${new Date(b.at * 1000).toLocaleString()}. What you have now is kept aside in your Tandem folder. Tandem restarts.`)) { ok.textContent = ""; return; }
+    const r = await api("/api/care/restore", { name: b.name });
+    ok.textContent = r.restarting ? "Restoring; Tandem restarts in a moment." : "Restore is ready; it takes effect when Tandem next starts.";
+  });
+  const report = act("Make a report", async () => {
+    const r = await api("/api/care/report", {});
+    fill(ok, "Report ready: ", link(`/api/care/report/${r.name}`, `download ${r.name}`), " (no chats, keys or tokens), then attach it to a ",
+      h("a", { href: "https://github.com/kaorii-ako/Tandem/issues/new", target: "_blank", rel: "noopener noreferrer" }, "new GitHub issue"), ".");
+  });
+  fill(box, head(box, titleOf("care")), ...checks,
+    srow("Backups", "Chats, spaces, memory, settings and saved keys; not models. Keep backup files private.", backup),
+    ...d.backups.slice(0, 5).map((b) => srow(new Date(b.at * 1000).toLocaleString(), kb(b.size),
+      h("div", { class: "inline" }, link(`/api/care/backup/${b.name}`, "Download"), restore(b)))),
+    srow("Report a problem", "A zip with the version, system details, these checks and recent logs, for a GitHub issue.", report),
+    ok, err);
 }
 
 // ---------- Models ----------

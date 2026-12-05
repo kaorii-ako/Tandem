@@ -1,384 +1,173 @@
-# Handoff: Tandem → chat-first app, Windows and Linux downloads
-updated: 2026-11-29
-status: docs/REDESIGN_SPEC.md built on branch `claude/minimal-ui` (pushed, not merged); next is testing on the laptop
-and on a Windows PC
+# Handoff: Tandem A* pass (branch `claude/astar`)
 
-Read this first. It holds every decision the user made, so a fresh session (local or cloud) can continue without
-asking again.
+Older handoff notes (v0.2 to v1.0.5, decisions from the user, gotchas, file map) are in
+[docs/HANDOFF_HISTORY.md](docs/HANDOFF_HISTORY.md). They still hold.
+
+## Branches (checked 2026-12-05 against `main` at 9d7abab, v1.0.5)
+
+Nothing was deleted.
+
+| Branch | State | Notes |
+| --- | --- | --- |
+| `autonomy` | merged | in main |
+| `claude-code-hardened` | superseded | same content landed as dfc5447 (#13) |
+| `claude/minimal-ui` | landed | Flatpak 25.08 commit cherry-picked as dcb6bb1 on `claude/astar` |
+| `claude/vibrant-bohr-6g3vc0` | superseded | older UI direction, replaced by the Grok-style chat UI; don't land |
+| `feat/onboarding-context-updates` | partly useful | its AppImage self-updater draft (`system/updater.py`) informed the new updater (URL allow-list, size cap, staging, smoke run); its onboarding/context changes were not landed |
+| `feature/claude-code-backend` | merged | |
+| `fix/claude-code-retry` | merged | |
+| `fix/flatpak-hardware-detection` | merged | |
+| `fix/stale-daemon-pid-v1.0.0` | merged | |
+| `copilot/fix-build-windows-job` | merged | |
+| `copilot/grok-style-agent-chat` | merged | |
 
 ## Where things stand
 
-- **Current UI:** a dark, Grok-inspired agent chat with searchable history on the left, live agent/model status in
-  the header, and real task progress, approvals and reviewable changes inline in the conversation. Activity,
-  Spaces, Memory and Settings remain available from the history sidebar; the conversation takes the full screen on
-  phones.
-- **New backend (additive, migration 9)**: chats (`threads`, `chat.thread_id`; old messages went into one chat
-  titled "Earlier"), space `kind` and `tint`, task `criteria` ("done when"), `playbooks`. New endpoints:
-  `GET/POST /api/threads`, `POST /api/threads/{id}`, `GET /api/chat?thread=`, `POST /api/tasks/{id}/cancel`,
-  `GET /api/today?space=`, `GET/POST /api/playbooks`, `POST /api/playbooks/{id}[/delete]`, `GET/POST /api/profile`,
-  `POST /api/profile/share`, `GET /api/stocks/analyze/{symbol}`, `GET /api/stocks/watchlist`,
-  `GET /api/stocks/journal`, `GET /api/proposals/declined`, `GET /api/events` (Server-Sent Events, polling is the
-  fallback), `POST /api/quit`. No existing route was removed or changed shape. `POST /api/chat` without a
-  `thread_id` uses your latest chat, as before.
-- **Daily use**: Today card per space kind from real data only (lines are left out when a source isn't connected);
-  quick capture in Life ("remind me …" / "todo …": a Linear issue after one approval, or a local reminder);
-  "done when" lines (commands must pass in the sandbox; plain lines are ticked by the local model and never
-  escalate); About you (procedural memory from the person only, private by default, safety eval covers rewrite
-  attempts from a file); `/analyze`, `/compare`, `/watchlist`, `/journal` (numbers from code, chart as inline SVG);
-  playbooks (three examples ship switched off); weekly goal check-in agent template (created paused); quiet hours
-  for reports and ideas (`proactive.quiet_hours`, default 22:00-08:00); declined-idea feedback in Settings ›
-  Advanced; agent reports and the desk summary now arrive as chat messages in their space.
-- **Visual system**: rewritten (DESIGN.md, PRODUCT.md, `.impeccable/design.json`). Dark default, light theme,
-  one accent, contrast table in DESIGN.md. The concourse band, gate numeral and split-flap are gone.
-- **Windows**: kill switch works without SIGUSR1 (flag file + 0.1 s daemon poll; a test measures the halt under
-  one second), child processes run in their own group and stop with `taskkill /T` then `/F`, managed llama.cpp
-  picks Windows CUDA/Vulkan/CPU zips and verifies the SHA-256 GitHub publishes (it now refuses unverified builds
-  on every OS), start at login uses Task Scheduler (falls back to the per-user Run key), `tandem app --install`
-  makes a Start menu shortcut with Windows' own scripting host, Edge is the app window, data in `%APPDATA%\Tandem`,
-  one daemon per data folder (file lock), **Quit Tandem** in the menu / `tandem stop`. The Anthropic-account
-  sign-in is hidden on Windows (no `ant` build); API key and Google Cloud work. Without Git, a sandbox now fails
-  with "install Git for Windows" instead of crashing.
-- **Downloads**: `packaging/tandem.spec` (PyInstaller one-folder), `packaging/linux/` (AppRun, desktop entry, icon),
-  `packaging/windows/tandem.iss` (Inno Setup, per-user), `scripts/build_appimage.sh`, `scripts/smoke_test.sh`,
-  `scripts/build_windows.ps1`, `.github/workflows/release.yml` (tags `v*` and Run workflow). Version comes from
-  `pyproject.toml` (now 0.2.0). On Windows the console command is `tandem.com` next to the windowed `Tandem.exe`
-  (Windows file names ignore case, so `tandem.exe` can't sit next to `Tandem.exe`; `.com` is found first in a
-  terminal, like Visual Studio's devenv.com).
-- **AppImage built and smoke-tested in the cloud session** (Ubuntu 24.04 container, so glibc 2.39; CI builds the
-  release one on Ubuntu 22.04): `Tandem-0.2.0-x86_64.AppImage`, 31,631,864 bytes,
-  SHA-256 `5babe1771dcdf79d5414716d0e0a2c18d272e0c6a46bb45019ba886d787bd131`. Smoke test: `selftest` (bundled files,
-  sqlite-vec v0.1.9 loads), `up` answers `/api/status`, serves `/onboarding` and every static file, **Quit**
-  stops it with exit 0 and `daemon_stopped` last in the audit log; `--appimage-extract-and-run` works without FUSE.
-- **Tests** (at the time): 272 passed, 1 skipped (podman) on Linux (baseline was 227 passed, 1 skipped). GitHub Actions does run
-  on this repository now (runs 29-33+), on ubuntu-latest and windows-latest; the first Windows run found 15
-  failures, fixed in commit 22f6a9f (see "Windows" below for the current state).
-- **UI check**: `scripts/ui_check.py` passes at 1440, 1024 and 390 px in dark and light: no console errors, no
-  failed `/api` requests, no horizontal overflow, no serious or critical axe-core issues on 26 screens per
-  combination (156 screenshots), plus 26 scripted flows. Every screenshot was looked at.
+Commits on `claude/astar`, each with tests passing:
 
-## Coverage checklist: the old app → where it lives now
+1. dcb6bb1 Flatpak runtime 25.08 (24.08 is end of life).
+2. bf6c654 **Critical:** a podman sandbox could write the sandbox's `.git/hooks` or `core.fsmonitor`, then Tandem's
+   own `git` on the host would run it. The sandbox's git dir now lives outside the mounted folder.
+3. 9089987 Hidden window debug flags for real-desktop tests (`TANDEM_WINDOW_DEBUG`, `TANDEM_WINDOW_WORKSPACE`).
+4. 0753056 **High:** local reads needed no token, so a container on `--network=host` (or any local process) could
+   read the page, get the token and approve its own requests. Reads now need the token header or an HttpOnly
+   SameSite=Strict cookie set by a one-time 2-minute `/open?code=` link.
+5. 22e6423 The service answers before a managed model finishes loading; `tandem stop` finds an `up --port` service;
+   a stale pid that now belongs to something else is never killed.
+6. 2e677ae A broken `tandem.yaml`, a corrupt database or a database from a newer version now gives a plain message
+   (CLI exit 2, a 503 page in the app) instead of a traceback; the daemon loop survives one failing pass.
+7. cb310fd Chat updates only the cards that changed (was a full rebuild every 2 s); screen readers aren't flooded;
+   failed actions say they failed.
+8. 4bf150f Audit log names the real person in public mode; URL fetch blocks every non-global address (CGNAT,
+   IPv4-mapped loopback, metadata); llama.cpp and model downloads refuse a missing or mismatched checksum.
+9. 250e4ce **Signed auto-update** (section below). Also fixed idea cards rendering in the avatar column.
+10. ebed022 "Show earlier messages" for long chats (history stopped at 80); plain local-model errors with a next
+    step; onboarding says when it can't save or load; popovers `aria-modal`.
+11. 2c227f6 docs/AUDIT.md.
+12. ecba25c **Tray icon** (status, approvals waiting, Stop all agents, Quit) and **desktop notifications** for new
+    approvals and finished / failed / held tasks, silent in quiet hours. Closing the window keeps Tandem in the
+    tray. Fixed: Quit inside the window stopped the service and the window's health check restarted it.
+13. b82bc54 Onboarding wordmark wrapped at the window's 380 px minimum (found at 2× scale).
+14. 7c4d4ee Agent diffs carried `__pycache__/*.pyc` after the agent ran tests (found on a real Dev task).
+15. e348d1d An available update showed only inside the newest chat, not on the new-chat screen the app opens on.
+16. b6c1dc0 After an update the open window restarts into the new build (it kept the old code and page).
+17. 0f389a8 A refused download (bad checksum) was re-downloaded every minute; now it waits for the next check.
+18. af2e98b Flatpak updates never switched: the finisher lost `TANDEM_HOME`, waited on a pid from another sandbox,
+    and the window restarted the old build inside its own sandbox.
+19. d2420d4 The keep-awake inhibitor outlived Tandem: `systemd-inhibit … sleep infinity` stayed after a crash,
+    update or kill, blocking sleep for good (25 orphans found on this desktop, up to 6 h old). It now runs
+    `tail --pid=<tandem>` (`caffeinate -w` on macOS) and ends with Tandem.
+20. 8f3ee8a **Health and backups** in Settings: health checks with fix buttons, backup / restore, "Report a
+    problem" zip without secrets, "Export this chat" as Markdown; `tandem doctor` / `backup` / `restore` / `report`.
 
-| Feature (README "The app", before) | Where it is now |
-|---|---|
-| Chat: ask in plain words, local model first | The main screen (composer at the bottom; centered when the chat is empty) |
-| Pick a folder | Composer "+" › Folder (pill), `/repo`; sharing folders: Settings › Folders |
-| Private / Plan first / Claude reviews | Composer "+" menu (removable pills) |
-| Choose a space | Top-bar space name, the space pill, "+" › Space, Ctrl/Cmd+1-9, palette |
-| Who is working and why Claude stepped in | Route line under each reply; Details expands the attempts |
-| Inline OK before outside effects | Approval card in the reply; also Activity › Needs you |
-| Changed files, Review / Apply to folder / Discard | Changes card in the reply (per-file diff, criteria); Activity row detail |
-| Ideas from the proactive loop | Idea card in the chat; Activity › Needs you; feedback history in Settings › Advanced |
-| Use Claude for this (held tasks) | Claude card in the reply; Activity › Needs you; `/claude <id>`; Telegram `/claude` |
-| Tasks: every task with attempts and diffs | Activity sheet (needs-you count, menu › Activity, `/tasks`, palette, `#tasks`) |
-| Approval queue | Activity › Needs you (`/approvals`) |
-| Audit log + Verify chain | Settings › Advanced |
-| Spaces with agents, memory, accounts, alerts | Pick: space switcher; manage: Settings › Spaces and agents (`/spaces`, `#spaces`) |
-| Stocks: watchlist, price alerts, paper desk | `/stocks`, `/analyze`, `/compare`, `/watchlist`, `/journal` cards; desk summary card in the Stocks chat; watchlist, alerts, rules, run now, reset: Settings › Stocks (`#stocks`) |
-| Models: what's running, last test, Get and use | Settings › Models (`/models`, `#models`); model name in the composer and the running popover |
-| Memory: search, teach standing instructions | Settings › Memory (`/memory`, `#memory`), with About you (`/about` asks in chat) |
-| Settings: harness, Claude on/off, sign-in, ask-first, caps | Settings › General |
-| Alerts, connected accounts | Settings › Alerts, Settings › Connected accounts |
-| Proactive ideas on/off | Settings › Advanced (with quiet hours) |
-| Keep awake, desktop control | Settings › General |
-| Account (public mode), People | Settings › Account (`/account`, `#account`), Settings › People (admins) |
-| Stop all agents (sidebar) | Top bar, always visible, one click; Ctrl/Cmd+Shift+.; `/stop`; red strip with Resume |
-| Engine dot and spend (sidebar foot) | Running indicator popover in the top bar; top of Settings › General |
-| Onboarding | `/onboarding`, restyled, same flow; ends with "Open Tandem" |
-| Sign in (public mode) | `/login`, restyled |
-| `dashboard.html` | Removed (unused); `/dashboard` redirects to `/app#tasks`, which opens Activity |
+Full audit with every finding and its status: [docs/AUDIT.md](docs/AUDIT.md).
 
-## How to run the UI check
+Tests: **333 passed, 1 skipped** at the start → **376 passed, 1 skipped** now. `scripts/ui_check.py`: all checks
+passed (164 screenshots) (all widths and themes; screenshots looked at).
 
-```sh
-uv pip install playwright            # uses the system Chromium at /opt/pw-browsers/chromium (CHROMIUM=... to change)
-.venv/bin/python scripts/ui_check.py # all widths and themes, then the flows; ~10 minutes
-ONLY=screens VIEWS=1440-dark .venv/bin/python scripts/ui_check.py   # one combination, quicker
-ONLY=flows .venv/bin/python scripts/ui_check.py
-.venv/bin/python scripts/demo_server.py --home /tmp/tandem-demo --port 7799   # click around by hand
-```
+## Auto-update
 
-It starts `scripts/demo_server.py` (fake model, seeded spaces, chats, a real sandbox diff, an approval, a held
-task, an idea, stock bars, paper trades; connectors answer canned text unless `--no-connectors`). axe-core is
-fetched once with `npm pack` into `scripts/.cache/` (or set `AXE_JS`). Screenshots go to `ui-shots/` (gitignored).
+How it works: README › Updates. Code: `src/tandem/system/updater.py`, `scripts/sign_release.py`,
+`scripts/fake_release_server.py`, `tests/test_updater.py`, the `publish` job in `.github/workflows/release.yml`.
 
-## Test on the laptop (in this order)
+Decisions:
+- **One signed manifest** (`latest.json` + `latest.json.sig`, Ed25519 via `cryptography`) rather than minisign:
+  no new dependency, and the manifest carries each file's size and SHA-256, so one signature covers everything.
+  Each file also gets a `.sig` for people who verify by hand.
+- **No zsync / AppImageUpdate delta info.** The AppImage is ~150 MB and updates are rare; zsync needs
+  `appimageupdatetool` or its library in the AppImage and a second signing path. Not worth it now.
+- **Health check:** the finisher (`tandem update --finish`, run by the new build) waits up to 120 s for
+  `/api/status` to report the new version; otherwise it stops the service, restores the previous build and the
+  database backup, restarts, and leaves a "went back to" card in the chat. The failed version is skipped
+  until you choose it again.
+- **Migrations are tried first:** before anything is replaced the new build runs `selftest --db <copy of your db>`,
+  so a migration error leaves the running version untouched.
+- **Idle:** auto mode installs after 10 minutes with no running task and no pending approval. "Update now" cancels
+  running agents (they're requeued after the restart) and holds new ones.
+- **Audit log** gets `update_available`, `update_rejected`, `update_downloaded`, `update_started`,
+  `update_applied`, `update_failed`, `update_rolled_back`, `update_scheduled`. It is written with a plain
+  sqlite connection so a rolled-back database is never migrated forward again by the audit write.
 
-1. `git checkout claude/minimal-ui && uv venv -p 3.12 && uv pip install -e '.[dev]' && .venv/bin/pytest -q`.
-2. `tandem app`: the existing database migrates (your old chat appears as one chat titled "Earlier"). Check the
-   Life, Dev and Stocks spaces' Today cards with your real accounts connected; a disconnected one must show nothing.
-3. A real local model: send a task with a `done when` command (for example `` `pytest -q` ``) in a Dev chat; a
-   failing command must fail the attempt and keep Apply off.
-4. Quick capture in Life with Linear connected: "remind me to …" shows one approval card; approving creates the issue.
-5. `/analyze NVDA` against live Yahoo prices (needs network to query1.finance.yahoo.com).
-6. Real Claude sign-in and the ask-first card ("Use Claude for this") on a task the local model can't finish.
-7. Real alerts: a report during quiet hours must not buzz the phone but must appear in the chat.
-8. The AppImage on Bazzite: download it from a release (or `scripts/build_appimage.sh` on an Ubuntu 22.04 box or
-   toolbox), `chmod +x`, double-click: the window opens, closing it leaves agents running, menu › Quit Tandem stops
-   it. Then `./Tandem-*.AppImage app --install` and open it from the app menu.
+Still to do for auto-update:
+- Flatpak repository (OSTree on GitHub Pages + `.flatpakref`, GPG signed) so `flatpak update` and Discover /
+  GNOME Software update it. Today the Flatpak installs the verified bundle itself via `flatpak-spawn --host`.
+- Real-desktop run of the AppImage and Flatpak update paths against the fake release server (section 5 below).
 
-## This pass (after the independent review)
+## A* checklist
 
-- **Command cards are messages.** `POST /api/chat/card` runs `/today`, `/stocks`, `/analyze`, `/compare`, `/watchlist`
-  and `/journal` through the same code as the GET routes (the numbers never come from a model) and saves the card in the
-  chat (`chat.kind` / `chat.data`); a reload shows it again. A card typed into a new chat starts its own chat.
-- **Today is never stale.** The 60 s cache now carries a revision built from the writes that can change the card
-  (relevant audit events, task state, approval state), so a decided approval, an applied diff or a finished agent
-  report shows on the next read — including writes made by the daemon or another process, not just the web API.
-- **Renaming a chat is not an event.** It still renames and is still in the audit log, but it no longer appears on the
-  `/api/events` stream.
-- **Spaces keep one order.** They are listed by creation time with `rowid` as the tie-break, so spaces created in the
-  same millisecond no longer swap places and Ctrl/Cmd+1..9 always picks the same one.
-- **Windows smoke test:** `tandem stop --port <port>` in `scripts/build_windows.ps1`; the daemon the test starts
-  listens on the test port, not the configured default, so the old call left it running and failed the build.
-- Tests: 279 passed, 1 skipped on Linux (`ci` run 46249273879: ubuntu-latest and windows-latest both green). UI
-  check: 156 screenshots, 0 axe issues, 0 errors. Release build (manual `workflow_dispatch` on 18beaba): Windows
-  installer + portable zip and the AppImage all green.
+- [ ] Every test and eval passes on Linux and Windows CI, with tests for everything added or fixed
+      (Linux local: yes; CI: not yet pushed)
+- [ ] No crash, traceback or blank screen a normal user can reach (first run, offline, no GPU, no model, corrupt
+      or old database): config/DB done; first-run offline / no GPU still to walk through by hand
+- [x] Every error says what happened and what to do next (model server, config, database, onboarding, updates)
+- [x] Startup to usable window under 3 s on this desktop: 0.9–1.7 s (before and after)
+- [x] Kill switch, approvals, sandbox, "never real money": untouched or stronger (sandbox git dir, token-locked reads)
+- [x] `scripts/ui_check.py` passes at every width and theme, screenshots looked at
+- [ ] README and docs match the app (README › Updates added; docs/AUDIT.md written; final pass after section 4)
 
-### The independent review: every finding and what was done
+## Real-desktop testing (section 5)
 
-A separate agent that had not seen the work checked items 1-11 of the goal. Verdicts: 1-5, 7, 9, 11 pass;
-6 and 8 partial; 10 failed only on the Windows release build. Its findings, most important first:
+Rules: only on workspace 2 (the user works on workspace 1). Test data in `~/tandem-test-home`, port 7790. The
+user's own Tandem (port 7777) and llama-server (port 8080) are left alone.
 
-1. Windows release build broken (`uv venv` has no pip). **Fixed** (install with uv); the release workflow then built and
-   smoke-tested the installer, portable zip and AppImage.
-2. Stop all agents announced success even when `/api/kill` failed. **Fixed**: it says "Stop failed" and shows why.
-3. Phone tap targets under 44px (needs-you count, brand, chips, pills, reply actions, inputs). **Fixed**, and
-   `scripts/ui_check.py` now fails on any visible control under 44x44 at 390px.
-4. Suggestion chips were not per space. **Fixed**: approvals and held tasks are filtered to the current space; the
-   Dev watcher chip shows only in Dev spaces, the brief only in Life, the watchlist only in Stocks. `/api/board` rows
-   gained a `space_id` field (additive).
-5. Command cards vanished on reload. **Fixed** (`POST /api/chat/card`, see above). The interview and "save as
-   playbook" cards stay in the page only: they are forms, and what they save is kept.
-6. Today's cache was never cleared. **Fixed** (revisioned cache, see above).
-7. Ideas appeared at the bottom of every chat. **Fixed**: shown in your newest chat only, and always in Activity.
-8. A playbook's done-when lines stuck to the next message. **Fixed**: folder and lines are restored after it runs.
-9. No `/compare` test or screens. **Fixed**: `test_command_cards_are_saved_in_the_chat_and_compare_two`, and the flows
-   in `ui_check.py` run `/compare`, `/watchlist` and `/journal` and check them against the API.
-10. Temporary branch trigger in `release.yml`. **Removed.**
-11. Chat renames reached admins on the event stream. **Fixed** (renames are no longer stream events).
+Session: GNOME on Wayland. Getting a window onto workspace 2: `QT_QPA_PLATFORM=xcb TANDEM_WINDOW_WORKSPACE=1`
+(the window sets `_NET_WM_DESKTOP` before it maps; moving it after it opens doesn't work on Wayland).
 
-### The second review: checking the fixes above
+Results (2026-12-05):
 
-A second agent that had not seen the work re-checked the fixes. Verdicts: Today freshness, the event stream, Stop all
-agents, phone tap targets, per-space chips, ideas in the newest chat, space order and the release trigger pass;
-command cards and playbooks partial. Its findings and what was done:
+| Flow | Result |
+| --- | --- |
+| AppImage build | Built in a podman `ubuntu:22.04` container (glibc 2.35, as CI): `Tandem-1.0.5-x86_64.AppImage`, 174 MB. The script's last smoke step needs host `python3`, which the bare container lacks; CI has it. |
+| AppImage first run from nothing | Launcher returned in 1.46 s, onboarding loaded 2.27 s after launch, on workspace 2. Hardware read correctly (Ryzen 5 9600X, RX 6800 XT 16 GB, podman sandbox). It adds itself to the app menu: that overwrote the real `~/.local/share/applications/tandem.desktop`; restored to the user's `~/Downloads/Tandem-1.0.2-x86_64.AppImage` entry with that AppImage's own `app --install`. |
+| Window: opens, reopen, close, Quit | Opens as a real window (not only a dock icon), 0.5–1.5 s. Closing it leaves the service and the tray running; `tandem app` brings the same window back on workspace 2; tray Quit stops window and service. |
+| Service killed under the window | Window recovers in ~9 s and stays signed in. |
+| X11 vs Wayland | Tested under XWayland (`QT_QPA_PLATFORM=xcb`), which is what lets a script place it on workspace 2. Not tested native Wayland: a double-click opens it on the current workspace, and the user asked for workspace 2 only; no ydotool. |
+| Chromium sandbox | On, as a normal user: the renderer runs in its own user namespace with a seccomp filter; no `--no-sandbox`. |
+| HiDPI | The monitor is 1920×1080 at scale 1. Emulated 2× (`QT_SCALE_FACTOR=2`): crisp text, `dpr 2.0`; found the onboarding wordmark wrapping at 380 px (fixed b82bc54). |
+| Tray and notifications (GNOME + AppIndicator) | Tray item registers with GNOME's StatusNotifierWatcher; tooltip "Tandem: idle"; menu Idle / N need your OK / Open / Stop all agents / Quit. A new approval produced one "Tandem needs your OK" notification, a held task "Task needs Claude". Tray Stop all agents engaged the kill switch in 18 ms. |
+| Kill switch during a running task | 9–12 ms from the request until no task runs (2–3 ms server side), 3 runs, with the task mid model call. |
+| Real model, Dev task | Used the user's running llama-server (qwen3.6-35B-A3B, 32k ctx) as a client: it already holds ~13 GB of 16 GB VRAM, so a second Tandem-managed llama.cpp would not fit and stopping the user's server was out of bounds. Passing "done when": done in 12 s, clean diff. Impossible "done when" (`test 1 = 2`): fails plainly after the local attempts. GPU busy up to 99% (sysfs `gpu_busy_percent`; no radeontop/amdgpu_top on the host). VRAM peaked at 16,360 of 16,368 MiB: at 32k context this model sits at the edge of the card. Found and fixed: diffs included `__pycache__/*.pyc` (7c4d4ee). The model twice satisfied a contradictory check by gaming it (counter, special case): a "done when" proves only what it checks. |
+| Migration on a copy of `~/.tandem` | Copy without models (56 MB), DB via SQLite backup API, kill switch engaged and managed model off in the copy. New version opened it: 3 chats / 13 messages, 4 spaces, 17 tasks, 19 memories all there; schema v10 (no migration on this branch); audit chain verified intact. Copy left at `~/tandem-test-copy`. |
 
-1. A playbook with no done-when lines sent your pending lines with it, then put them back on your next message.
-   **Fixed**: the playbook's own lines (or none) go with it, and yours stay for your next message.
-2. `/today` was still a page-only card that vanished on reload, against the spec. **Fixed**: `/today` goes through
-   `POST /api/chat/card` too (open to everyone, built for that person and space only) and is saved in the chat.
-   Tests: `test_today_card_is_saved_in_the_chat_for_anyone`, and a reload flow in `ui_check.py`.
-3. The "Stop all agents failed" note was hidden by the refresh straight after. **Fixed**: it is a note in the chat
-   that stays.
-4. "Newest chat" (where ideas show) did not update after you posted in an older chat. **Fixed**: the chat list reloads
-   after every send.
-5. The stocks lines on Today could be up to 60 s old after a watchlist, alert, position or trade change. **Fixed**:
-   those tables are part of the cache revision. Test: `test_today_stocks_lines_follow_the_watchlist`.
-6. The phone tap-target check only looked at controls on screen and skipped whole containers. **Fixed**: it checks
-   every rendered control, scrolled or not, and only exempts links inside running text (WCAG 2.5.8's inline
-   exception), code and the audit table. Nothing failed under the stricter check.
+| Flatpak build and install | Built with `scripts/build_flatpak.sh` (org.flatpak.Builder, runtime 25.08), installed `--user`, its smoke test passed (selftest, service, window inside the sandbox, host git). Its tray item registers after adding `--talk-name=org.kde.StatusNotifierWatcher`. |
+| Real auto-update, AppImage | Fake GitHub release server on 127.0.0.1:7795, releases signed with the real key. 1.0.5 → 1.0.6 in 44 s (download, DB backup, selftest on a copy, swap, restart, health check); chats kept; `Tandem.AppImage.previous` kept. 1.0.6 → 1.0.7 → 1.0.8: the window restarted itself into the new build and showed "Tandem updated to 1.0.8". |
+| Tampered release | One byte changed in the 1.0.9 AppImage: refused, "the download doesn't match the release's checksum; deleted it", 1.0.8 kept running. Found it was re-downloaded every minute (fixed 0f389a8). |
+| Failed health check → rollback | An honest, signed 1.0.9 whose service can't start: installed, didn't come up within 120 s, rolled back to 1.0.8 by itself (206 s in all), data intact, audit chain verified, 1.0.9 marked skipped, the window said "Tandem went back to 1.0.8 because version 1.0.9 didn't start properly." |
+| Real auto-update, Flatpak | First try 1.0.6 → 1.0.7 installed the new commit but kept running 1.0.6 with no error (three causes, fixed af2e98b; it created one empty folder `~/.tandem/updates` in the real data folder, removed). Retest with af2e98b builds: 1.0.10 → 1.0.11 in ~20 s, health check passed, "Tandem updated to 1.0.11" card shown, `can_rollback` true. The window didn't reopen by itself in this run only because the test forced `QT_QPA_PLATFORM=xcb` while the Flatpak has just `fallback-x11` (a harness artifact; `flatpak override --user --socket=x11` for the test). |
+| 30-minute soak | Service, window on workspace 2, scheduled task every 3 min on the real model: 11 tasks done, 0 failed, service RSS 107→109 MB, window ~300 MB flat, renderer 255→263 MB, file handles flat (13–16 / 98–100), `/api/status` 5–7 ms throughout, no errors in the log. |
 
-After these fixes: 281 passed, 1 skipped; routing and safety evals 42 passed; `ui_check.py` all checks passed
-(156 screenshots, all viewed uncropped, including the full-height onboarding pages).
+| Health and backups, by hand | On the 7790 test service: checks showed the RX 6800 XT (16 GB), 564 GB free, podman, model answering. Back up now → 168 KB zip, downloaded through the page. Make a report → zip downloaded. Restore → the service exited, the next start put the backup in place before opening the database (`restore_done` logged, audit chain ok, old data in `before-restore-*`). No page errors. |
 
-### The final review: items 1-10 against the spec, at 4802b00
+**Cleanup done:** test Flatpak uninstalled (and its `tandem-origin` remote and override), test AppImages and
+bundles deleted, every test service, window and the fake release server stopped (by PID; your Tandem on 7777 and
+llama-server on 8080 untouched), and the app-menu entry put back to your `~/Downloads/Tandem-1.0.2-x86_64.AppImage`.
+Left for you to look at: `~/tandem-test-home` (test data folders: `fp` Flatpak, `upd` AppImage update, backups,
+reports, `before-restore-*`, window screenshots in `fpshots`), `~/tandem-test-copy` (the migration copy) and
+`~/tandem-test-build` (6.3 GB of build trees; safe to delete).
 
-A third agent that had not seen the work checked every item against the spec and the code. Verdicts: 1, 2, 3, 5, 7,
-8, 9 and 10 pass; 4 and 6 partial. It measured every color token in both themes (all AA). Findings and what was done:
+## Section 4: built and skipped
 
-1. Changes could not be applied or discarded from Activity. **Fixed**: `GET /api/tasks/{id}` adds a `view` field
-   (the chat card's data) and the task detail in Activity shows the same Review / Apply / Discard card. Flow in
-   `ui_check.py`; test `test_task_detail_carries_the_card_view_for_activity`.
-2. The example playbooks could never be turned on in the app. **Fixed**: Settings › Memory lists your playbooks with
-   Turn on/off, Rename and Delete. Flow in `ui_check.py` turns an example on.
-3. Playbooks were not reloaded when you switched space. **Fixed** (`setSpace` reloads them).
-4. A playbook name could resolve to someone else's copy, so `/api/playbooks/standup` 404ed for most people in public
-   mode. **Fixed**: the lookup filters by visibility and prefers your own; covered in
-   `test_playbooks_crud_examples_and_isolation`.
-5. On Windows, stopping child processes ran `taskkill` synchronously from the event loop, so several stops queued up.
-   **Fixed**: `kill_tree` starts `taskkill` and moves on (`stop_tree`, used outside the loop, still waits). Tests:
-   `test_kill_tree_on_windows_never_blocks_the_event_loop`, and
-   `test_kill_switch_halts_running_commands_in_under_a_second`, which cancels four running shell commands and measures
-   the halt (it runs on windows-latest in CI too).
-   That measured test caught a real problem on windows-latest: starting `taskkill` without waiting and then killing
-   the shell orphaned the grandchild, which kept the output pipe open, so the halt took 59 s. Now
-   `procs.kill_tree_async` runs `taskkill /T /F` in a worker thread before the parent is killed: the event loop stays
-   free, stops run side by side (`test_kill_tree_async_on_windows_runs_stops_side_by_side`), and the measured halt
-   passes on windows-latest.
-6. The server applied changes even when a done-when command had failed. **Fixed**: `POST /api/tasks/{id}/apply`
-   answers 409 unless `{"force": true}` ("Apply anyway" sends it), and logs `applied_despite_failed_criteria`.
-   `tandem apply` on the command line is unchanged: you are looking at the diff there yourself.
-   Tests and the demo server now never fetch live market data (CI has network access, so the stale-bar refresh in
-   item 8 pulled real prices into a test).
-7. A `#chat/<id>` link you can't see retried forever. **Fixed**: a 404 starts a new chat with a note.
-8. `/analyze` used stored bars however old. **Fixed**: it refreshes when the last bar is older than the latest
-   finished session (`desk.stale`, `desk.last_session_day`; test `test_analysis_refreshes_bars_that_are_behind_the_last_close`).
-9. Uninstall left `{app}` on the per-user PATH and ignored `TANDEM_HOME`. **Fixed** in `tandem.iss`: PATH is cleaned
-   up; the data folder is `TANDEM_HOME` if set, and is only offered for deletion when it holds `tandem.db`.
-   (Inno Setup compiles this on windows-latest in the release workflow; not compiled in the cloud session.)
-10. Stale numbers in this file. **Fixed** below.
+- Built: tray + notifications (12), health panel, backup / restore, chat export, report a problem (20), long-chat
+  "Show earlier messages" (10).
+- Skipped **global quick-capture hotkey**: GNOME on Wayland gives apps no reliable global-shortcut API (the portal
+  isn't implemented there), so it would work only on KDE or X11. The tray and Ctrl+Shift+O cover most of it.
+- Skipped **model management**: it already exists (Settings › Models shows installed models, VRAM/RAM use and
+  hardware-based recommendations).
+- **M8** stays open: `configured` means "a local model is chosen", so skipping step 2 would loop back to
+  onboarding. A Claude-only setup path is a design change; `tandem init` covers it today.
 
-### Later review rounds (after 4802b00)
+## Ask the user
 
-- Re-review of the fixes: CLI `tandem apply` now needs `--force` after a failed done-when command; playbook renames
-  can't duplicate a name; reloads can't race; the harness kills its direct child if taskkill fails; the changes card
-  updates itself after Apply/Discard (also in Activity); stale bars are refetched at most hourly.
-- Real-Windows checks in the release build (`scripts/windows_integration.ps1`, run 46268805143 and later): managed
-  llama.cpp installs (SHA-256 checked), serves a model, answers a completion and stops; start at login registers a
-  Task Scheduler logon task for `Tandem.exe up`, running it starts Tandem, and it unregisters cleanly.
-- Thread safety (found by the UI check and a review): the one SQLite connection is shared by the web thread pool and
-  the daemon. Every statement and transaction now holds the connection's re-entrant lock (`db.Conn`, `db.tx`), so the
-  audit hash chain stays intact under load and `lastrowid` is always right; name checks plus inserts for playbooks,
-  spaces and a space's chat are one transaction. Test: `test_the_shared_connection_is_safe_across_threads`.
-- At 658c9b1: 291 passed, 1 skipped; evals 42 passed; `ui_check.py` all checks passed (three clean runs in a row).
-  AppImage rebuilt and smoke-tested on 658c9b1: 31,648,252 bytes, SHA-256
-  `a929a51b634e9843311ddb4ccb26bd0bf32faaac47b0ff8dde9c24334c92be48` (SMOKE OK). Check the latest `release` run in Actions.
-- The final review of the lock found two items, fixed in b4eedbd: another process (a `tandem` CLI command) holding the
-  write lock no longer blocks other threads (SQLite's own busy wait is 50 ms; `Conn.execute` and `db.tx()` retry for up
-  to 10 s with the connection lock released; test `test_another_process_holding_the_write_lock_never_stalls_other_threads`),
-  and the app no longer waits after the last failed `/api/auth/me`.
+- Add the GitHub Actions secret **`TANDEM_UPDATE_SIGNING_KEY`** (repo Settings › Secrets and variables › Actions).
+  Its value is the one line in `~/.local/share/tandem-release/update-signing.key` on the Bazzite desktop (mode
+  0600, never committed). Without it the release job fails on purpose. Keep a copy of that file somewhere safe:
+  if it is lost, installed copies can't verify new releases.
+- 25 orphaned keep-awake processes from older builds are still running on this desktop (`systemd-inhibit … --who=Tandem
+  … sleep infinity`). They can't be told apart from your own Tandem's, so they were left alone. Once your Tandem
+  runs this branch: `pkill -f "systemd-inhibit.*Tandem is working"`.
+- Merging `claude/astar`, tagging the release, and anything for the Flatpak repository (GitHub Pages, GPG key).
 
-### Final review against items 1-10 (at b4eedbd)
+## Next
 
-A last independent reviewer checked every goal item against the spec: all ten PASS (item 10 from the code and the
-release runs; it could not run Windows itself). Its findings, fixed in c758fd4:
-
-1. A COMMIT that failed (a deferred foreign key, a full disk) left the shared connection inside the transaction, so
-   later writes silently joined it. **Fixed**: a failed COMMIT rolls back (`db._commit`); test
-   `test_a_failed_commit_never_leaves_the_connection_inside_a_transaction`.
-2. ROLLBACK after SQLite had already ended the transaction hid the real error. **Fixed**: ROLLBACK only when one is open.
-3. Resume and Activity › Stop said they worked even when the call failed. **Fixed**: they say "Resume failed" /
-   "Stop failed" instead.
-4. Known limit, not fixed: a write on the daemon's event-loop thread still waits (up to 10 s) while *another process*
-   holds the write lock, and the kill-file poll waits with it. CLI writes are short, so this is rare; moving the
-   daemon's writes off the loop (`asyncio.to_thread`) would remove it.
-
-## v0.3.1: the window on Bazzite
-
-First run of the v0.3.0 window on a real Bazzite laptop: a dock icon but no window on Wayland, and X11 aborted with
-"Could not initialize GLX". The OpenGL the bundled Qt finds doesn't match every system's drivers. **Fixed**: on Linux
-the window draws in software by default (`QT_QUICK_BACKEND=software`, `QT_XCB_GL_INTEGRATION=none`, Chromium
-`--disable-gpu`); confirmed working on that laptop. This only concerns the window: llama.cpp is a separate program
-and still uses the GPU. `TANDEM_WINDOW_GPU=1` turns GPU drawing back on; Windows keeps GPU drawing.
-
-Also from that test: an old v0.2.0 service was still holding port 7777, so the new window showed its errors, and
-after it was stopped the window sat on an error page. **Fixed**: a page that fails to load retries every 2 s; a check
-every 5 s restarts the service if it is gone and reloads once it answers (tested by killing the service under an
-open window: it was back within 10 s); opening Tandem again also reloads a window that shows an error.
-
-## v0.3.0: Tandem's own app window
-
-Tandem now opens in a native window with a built-in Chromium engine (PySide6 / QtWebEngine), like Discord or Slack,
-instead of a browser tab or a borrowed browser's app window. `src/tandem/system/window.py`; `tandem window [url]`.
-- One window per data folder (a local socket): opening Tandem again brings it to the front.
-- Links to other sites (and `target=_blank`) open in the default browser; Tandem's own pages stay in the window.
-- Window size and position are kept (`app-window/window.ini`); storage (theme etc.) in `app-window/storage`.
-- Ctrl+R / F5 reload, Ctrl+= / Ctrl+- / Ctrl+0 zoom, Ctrl+Q closes the window (the service keeps running).
-- `desktop.open_window` uses it whenever the engine is present (always in the packaged app); from source it needs
-  `uv pip install -e '.[desktop]'`, else the old browser app window. `TANDEM_BROWSER_WINDOW=1` forces the old way.
-- On Windows the window runs from the windowed `Tandem.exe` (no console flash); from an AppImage through the
-  AppImage file (same mount rule as the service).
-- Size: the engine is about 200 MB uncompressed. The PyInstaller spec keeps only the 22 Qt libraries it needs (from
-  ldd), English-only engine locale, no dev tools and no bundled GTK: AppImage 167 MB (was 31 MB).
-- Checks: `tandem window URL --selftest` loads the page offscreen, checks the title, saves a screenshot; it runs in
-  `scripts/smoke_test.sh` and `scripts/build_windows.ps1`. The Linux runner installs the usual desktop libraries
-  (libegl1, libnss3, ...) for it. Tests in `tests/test_windows.py`.
-- Not checked on a real desktop yet: Wayland vs X11 on Bazzite, the Chromium sandbox as a normal user (it is only
-  turned off when running as root), HiDPI scaling.
-
-## v0.2.1: the AppImage service lost its files
-
-Found on a real Bazzite laptop with v0.2.0: double-clicking the AppImage opened "Internal Server Error". The launcher
-started the background service from inside its own temporary mount (`/tmp/.mount_*`), and that mount is removed when
-the launcher exits, so the service lost its files (`FileNotFoundError: .../static/onboarding.html`). The smoke test
-missed it because it ran `up` in the foreground. **Fixed**: `desktop.daemon_argv` starts the service through the
-AppImage file itself (`$APPIMAGE up`), which gets its own mount. `scripts/smoke_test.sh` now also opens Tandem the way a
-double-click does (`TANDEM_NO_WINDOW=1 ... app`), waits for the launcher to exit, and then loads pages. Test:
-`test_an_appimage_starts_its_service_through_the_appimage_file`. Windows is unaffected (no mount).
-
-## Final verification (commit c758fd4, the code as shipped)
-
-- A last independent reviewer checked goal items 1-10 against the spec on the final code (c758fd4): all ten PASS, no
-  bugs against the spec; 293 passed, 1 skipped; evals 42 passed; every color token meets AA in both themes.
-
-- c758fd4 itself was re-reviewed by an independent agent: no bugs (COMMIT/ROLLBACK handling correct in both branches,
-  lock always released, busy retry unaffected). One small note left as is: after a failed Stop in Activity the
-  button stays disabled until the row refreshes (sheets.js: capture `e.currentTarget` before the await).
-- The Windows kill switch test (`test_kill_switch_halts_a_running_agent_in_under_a_second_without_sigusr1`, and
-  `test_kill_switch_halts_running_commands_in_under_a_second`) runs on windows-latest in every release run's
-  "Test suite first" step (pyproject `testpaths = ["tests", "evals"]`), so it passed on c758fd4 in run 46288485063.
-
-- Tests: 293 passed, 1 skipped (baseline 227 passed, 1 skipped); routing and safety evals 42 passed.
-- `scripts/ui_check.py` on c758fd4: all checks passed, 156 screenshots at 1440, 1024 and 390 px in dark and light, all
-  viewed uncropped; no serious or critical axe issues, console errors, failed `/api` calls or overflow.
-- `release` runs on the branch (Run workflow, so publish is skipped): 46272418760 (658c9b1) and 46287541194 (b4eedbd)
-  green, each running the tests on both OSes, building and smoke-testing the Windows installer, the portable zip and
-  the AppImage, and the real-Windows checks (managed llama.cpp, start at login); and 46288485063 on c758fd4, green.
-- AppImage built and smoke-tested in the cloud session on c758fd4: `Tandem-0.2.0-x86_64.AppImage`, 31,648,248 bytes,
-  SHA-256 `250c9f3196c9c0be86b0144522bd0a40befcb2e2fd49869bd7a77e7c4450102c` (selftest with sqlite-vec, `/api/status`,
-  serves the app, stops cleanly).
-
-## Windows: what CI checks, and what to check on a real Windows PC
-
-CI (`.github/workflows/ci.yml`) runs the whole suite on windows-latest on every push, including the measured kill
-switch test and the process-group test. `release.yml` builds the installer and portable zip on windows-latest and
-smoke-tests the frozen `tandem.com` (selftest with sqlite-vec, `/api/status`, the app page, kill switch seen by the
-daemon, `tandem stop`). Still to check by hand on a Windows 10/11 PC:
-
-1. Run `Tandem-<version>-windows-x64-setup.exe` as a normal user (no admin prompt). Tick "Start Tandem when I sign
-   in". Tandem appears in the Start menu with its icon; it opens in an Edge app window.
-2. Onboarding detects the GPU (NVIDIA via nvidia-smi) and RAM; Models › Get and use downloads the Windows llama.cpp
-   zip (CUDA for NVIDIA, Vulkan for AMD/Intel) and a model, starts it, and the probe passes. Note: the asset names
-   for the pinned tag are in `catalog.yaml` (`llamacpp.windows` can override them) and were not checked against a
-   real release from the cloud.
-3. Send a task, then press Stop all agents while it runs: the reply says halted within a second. `tandem kill` in a
-   terminal (it resolves to `tandem.com`) does the same.
-4. Task Manager: stopping a model (Settings › Models › Stop) leaves no `llama-server.exe` behind.
-5. Sign out and in: Tandem starts by itself (Task Scheduler task "Tandem", or the Run key if scheduling was denied).
-   `tandem service status` says which.
-6. A Dev task on a git folder with a `` `python -m pytest -q` `` done-when line: the command runs (quotes intact).
-7. Uninstall from Settings › Apps: it asks whether to delete `%APPDATA%\Tandem` and keeps it when you say No.
-8. The portable zip: unzip, run `Tandem.exe`; `tandem.com doctor` in that folder.
-
-## Decisions (from the user)
-- **Reference:** Linger (github.com/simplexai-labs/linger) and LifeOS (github.com/danielmiessler/LifeOS): ideas
-  only. No code, branding, look, wording or colors from Linger; none of LifeOS's invented terms in the UI. Both are
-  credited in DESIGN.md as inspirations.
-- **UI:** the user's latest request for a Grok-style dark agent bot supersedes the earlier collaboration workspace.
-  Keep Tandem's own branding and capabilities, center the conversation, and show real agent execution rather than
-  simulated activity.
-- **Downloads:** Windows installer + portable Tandem.exe; Linux x86_64 AppImage (Bazzite and Ubuntu 22.04+).
-- **Alerts:** Discord DM (bot), Telegram bot, phone push via ntfy. DM when the system or a task has a problem, an
-  approval is waiting, or Claude is needed.
-- **Autonomy:** runs on its own for reads, fixes, tests, drafts and branches. Asks for a yes before sending
-  email/messages, pushing to main, deleting, spending money or trading.
-- **Claude usage:** as low as possible, only after the user says yes for that task.
-- **Local model:** Qwen3.6-35B-A3B on an RTX 5060 laptop (8 GB VRAM) + 30 GB RAM, Tandem-managed llama.cpp.
-- **Accounts:** GitHub, Google (Gmail/Drive/Calendar/Classroom), Linear team KAO, Notion, Composio.
-- **Stocks:** watchlist, price/news alerts, built-in paper trading only, Martin Luk / Ariel Hernandez styles as a
-  fixed rule reading of third-party summaries, labeled as such. Not investment advice.
-- **Spaces + agents**, **public multi-user mode**, **ship in working, tested slices**: unchanged.
-
-## Gotchas
-- Cloud sessions can't reach the user's local model, llama.cpp or files; write code + tests there, test on the laptop.
-- Never store secrets in tandem.yaml: only env var names.
-- `owner_id` NULL means the local user or the system.
-- In the app's JS, capture `e.currentTarget` before any `await`. Use `fill(el, ...)` (core.js), not
-  `replaceChildren`, when a child can be null: replaceChildren prints "null".
-- CSS class names are global: `.route` is onboarding's step strip, `.routeline` is the chat's route line; `.plain`
-  vs `.plainlist`; `.plus` (diff counts) vs `.plusbtn`; `.space` is gone (use `.spaceblock`).
-- A held task that gets "Use Claude" restarts at rung 1 (local) before Claude; that is the existing ladder.
-- Windows: `os.kill(pid, 0)` terminates a process; use `system/procs.pid_alive`. Patch `procs.WINDOWS` or
-  `config._on_windows` in tests, never `os.name` (pathlib breaks).
-- appimagetool needs `desktop-file-validate` (desktop-file-utils).
-
-## Files that matter
-- `src/tandem/web/static/`: `app.html`, `app.css`, `core.js` (helpers, Markdown, diffs), `overlay.js` (sheet,
-  popover), `cards.js` (inline cards, chart, Today), `sheets.js` (Activity, Settings), `app.js` (top bar, chat,
-  composer, slash commands, palette, routing, SSE)
-- `src/tandem/threads.py`, `today.py`, `criteria.py`, `capture.py`, `playbooks.py`, `profile.py`,
-  `stocks/analysis.py`: the new backend; `web/app.py` routes
-- `src/tandem/system/procs.py` (processes, locks, Windows memory), `resources.py` (bundled files), `service.py`,
-  `desktop.py`, `llamacpp.py`, `killswitch.py`, `daemon.py`
-- `packaging/`, `scripts/build_appimage.sh`, `scripts/smoke_test.sh`, `scripts/build_windows.ps1`,
-  `scripts/ui_check.py`, `scripts/demo_server.py`, `.github/workflows/`
+1. Cleanup of test installs and processes (section 5 end).
+2. Independent review, fixes, second review; update the draft PR.

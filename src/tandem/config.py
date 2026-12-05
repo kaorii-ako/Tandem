@@ -300,6 +300,12 @@ class DaemonCfg(Strict):
     keep_awake: bool = True  # block sleep while a task runs
 
 
+class UpdatesCfg(Strict):
+    """Updates from GitHub Releases. auto: install when Tandem is idle; ask: show a card; off: never check."""
+    mode: Literal["auto", "ask", "off"] = "auto"
+    check_hours: float = 6
+
+
 class Config(Strict):
     local: LocalCfg = LocalCfg()
     claude: ClaudeCfg = ClaudeCfg()
@@ -324,10 +330,15 @@ class Config(Strict):
     public: PublicCfg = PublicCfg()
     daemon: DaemonCfg = DaemonCfg()
     desktop: DesktopCfg = DesktopCfg()
+    updates: UpdatesCfg = UpdatesCfg()
 
     @property
     def configured(self) -> bool:
         return bool(self.local.model)
+
+
+class Problem(Exception):
+    """Something the user can fix (a broken settings file, a database from a newer Tandem); the text says how."""
 
 
 def config_path() -> Path:
@@ -338,7 +349,18 @@ def load(path: Path | None = None) -> Config:
     path = path or config_path()
     if not path.exists():
         return Config()
-    return Config.model_validate(yaml.safe_load(path.read_text()) or {})
+    try:
+        return Config.model_validate(yaml.safe_load(path.read_text()) or {})
+    except (yaml.YAMLError, ValueError) as e:  # pydantic's ValidationError is a ValueError
+        first = str(e).strip().splitlines()
+        if len(first) > 2 and "validation error" in first[0]:  # pydantic: "<field>" then "<what> [type=...]"
+            detail = f"{first[1].strip()}: {first[2].split('[')[0].strip()}".replace("Extra inputs are not permitted", "not a setting Tandem knows")
+        else:
+            detail = " ".join(x.strip() for x in first[:2])
+        backup = path.with_suffix(".yaml.bak")
+        fix = (f"Fix that line, or put back the previous settings: copy {backup} over it."
+               if backup.exists() else "Fix that line, or delete the file to start setup again.")
+        raise Problem(f"Tandem's settings file {path} has a problem ({detail[:200]}). {fix}") from None
 
 
 def save(cfg: Config, path: Path | None = None) -> Path:
@@ -347,7 +369,9 @@ def save(cfg: Config, path: Path | None = None) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():
         path.with_suffix(".yaml.bak").write_text(path.read_text())
-    path.write_text(dump(cfg))
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp.write_text(dump(cfg))
+    os.replace(tmp, path)  # a crash or a full disk mid-write leaves the old file, not half a file
     return path
 
 

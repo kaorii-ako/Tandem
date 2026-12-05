@@ -62,17 +62,51 @@ def daemon_url(port: int) -> str:
     return f"http://127.0.0.1:{port}"
 
 
+def _token() -> str:
+    try:
+        return (home() / "token").read_text().strip()
+    except OSError:
+        return ""
+
+
 def up(port: int) -> bool:
     try:
-        return httpx.get(daemon_url(port) + "/api/onboarding/state", timeout=1).status_code == 200
+        return httpx.get(daemon_url(port) + "/api/onboarding/state", headers={"X-Tandem-Token": _token()},
+                         timeout=1).status_code in (200, 401)
     except httpx.HTTPError:
         return False
 
 
+def service_version(port: int) -> str | None:
+    try:
+        r = httpx.get(daemon_url(port) + "/api/status", headers={"X-Tandem-Token": _token()}, timeout=2)
+        return r.json().get("version") if r.status_code == 200 else None
+    except (httpx.HTTPError, ValueError):
+        return None
+
+
+def signed_url(port: int, path: str = "/") -> str:
+    """A one-time link to `path` that signs the window or browser in, so the token never sits in a URL."""
+    try:
+        r = httpx.post(daemon_url(port) + "/api/local/link", headers={"X-Tandem-Token": _token()}, json={},
+                       timeout=5)
+        r.raise_for_status()
+        from urllib.parse import quote
+        return daemon_url(port) + r.json()["path"] + "&next=" + quote(path)
+    except (httpx.HTTPError, KeyError, ValueError):
+        return daemon_url(port) + path  # public mode (sign-in page) or an older service
+
+
 def self_argv(*args: str, windowed: bool = False) -> list[str]:
     """How to run this install of Tandem with `args`: the AppImage file, the frozen app's binary, or this
-    Python. `windowed` picks Tandem.exe over the console tandem.com on Windows, so no console flashes up."""
+    Python. `windowed` picks Tandem.exe over the console tandem.com on Windows, so no console flashes up.
+    In the Flatpak it is the installed build in a sandbox of its own: after an update this sandbox still holds
+    the old files, and `flatpak run` started from the host doesn't inherit Tandem's settings, so they are passed."""
     import os
+    if os.environ.get("FLATPAK_ID"):
+        env = {k: v for k, v in os.environ.items() if k.startswith(("TANDEM_", "QT_"))} | {"TANDEM_HOME": str(home())}
+        return ["flatpak-spawn", "--host", "flatpak", "run", *(f"--env={k}={v}" for k, v in env.items()),
+                os.environ["FLATPAK_ID"], *args]
     appimage = os.environ.get("APPIMAGE")
     if resources.frozen() and appimage and os.path.isfile(appimage):
         return [appimage, *args]

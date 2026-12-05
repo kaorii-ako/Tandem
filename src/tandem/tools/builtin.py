@@ -117,7 +117,9 @@ def _check_url(url: str, cfg) -> None:
         raise PermissionError(f"{u.hostname} is not in web.allow_domains")
     for info in socket.getaddrinfo(u.hostname, u.port or (443 if u.scheme == "https" else 80)):
         ip = ipaddress.ip_address(info[4][0])
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+        ip = getattr(ip, "ipv4_mapped", None) or ip
+        # shortcut: httpx resolves the name again, so DNS rebinding can still swap the address; pin the IP if it matters
+        if not ip.is_global or ip.is_multicast:  # also CGNAT/Tailscale (100.64/10), which is_private misses
             raise PermissionError(f"{u.hostname} resolves to a private address; refusing")
 
 

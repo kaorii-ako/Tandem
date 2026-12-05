@@ -3,7 +3,7 @@
     .venv/bin/pip install playwright        # browsers: uses the system Chromium at /opt/pw-browsers if present
     .venv/bin/python scripts/ui_check.py    # screenshots go to ui-shots/ (gitignored)
 
-For each width (1440, 1024, 390) and theme (dark, light) it opens the app on demo data (scripts/demo_server.py,
+For each width (1440, 1024, 380: the app window's minimum) and theme (dark, light) it opens the app on demo data (scripts/demo_server.py,
 fake model, no network), visits every screen, and fails on: a console error, an uncaught exception, a failed
 request to /api, horizontal overflow, or a serious/critical axe-core issue. It then walks the critical flows
 once and checks the results in the page and against the API.
@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -26,7 +27,7 @@ SHOTS = ROOT / "ui-shots"
 CACHE = ROOT / "scripts" / ".cache"
 SCRATCH = Path(os.environ.get("UI_CHECK_HOME", "/tmp/tandem-ui-check"))
 CHROMIUM = os.environ.get("CHROMIUM", "/opt/pw-browsers/chromium")
-VIEWPORTS = [(1440, 900), (1024, 768), (390, 844)]
+VIEWPORTS = [(1440, 900), (1024, 768), (380, 844)]
 THEMES = ["dark", "light"]
 PROBLEMS: list[str] = []
 SHOTS_TAKEN: list[str] = []
@@ -53,6 +54,8 @@ class Server:
             try:
                 urllib.request.urlopen(f"{self.url}/api/auth/me", timeout=1)
                 break
+            except urllib.error.HTTPError:  # answering (401 until signed in) is enough
+                break
             except Exception:
                 time.sleep(0.2)
         else:
@@ -61,6 +64,10 @@ class Server:
     @property
     def url(self):
         return f"http://127.0.0.1:{self.port}"
+
+    @property
+    def headers(self):
+        return {"X-Tandem-Token": (self.home / "token").read_text().strip()}
 
     def api(self, path, body=None):
         tok = (self.home / "token").read_text().strip()
@@ -72,6 +79,16 @@ class Server:
     def stop(self):
         self.proc.terminate()
         self.proc.wait(10)
+
+
+def sign_in(ctx, *servers: Server):
+    """Local reads need the install token now; send each test server its own, the way the app window's cookie does."""
+    def add(route):
+        port = int(route.request.url.split(":")[2].split("/")[0])
+        srv = next((x for x in servers if x.port == port), None)
+        extra = srv.headers if srv and (srv.home / "token").exists() else {}
+        route.continue_(headers={**route.request.headers, **extra})
+    ctx.route("http://127.0.0.1:*/**", add)
 
 
 def problem(msg: str):
@@ -154,20 +171,21 @@ def screens(p, s: Server, off: Server, onb: Server, pub: Server, axe: str):
             label = [tag]
             ctx = p.chromium.launch(executable_path=CHROMIUM).new_context(
                 viewport={"width": w, "height": hgt}, color_scheme=theme, bypass_csp=True, device_scale_factor=1)
+            sign_in(ctx, s, off, onb)  # not pub: there the header is the session's CSRF token
             page = ctx.new_page()
             watch(page, label)
             # empty state, per space kind
             for n, kind in ((1, "life"), (2, "dev"), (3, "stocks")):
                 label[0] = f"{tag}-today-{kind}"
                 open_app(page, s, "#chat")
-                page.click("#brand")
+                page.keyboard.press("Control+Shift+O")  # the brand button is hidden below 720px
                 set_space(page, n)
                 page.wait_for_selector(".today", timeout=5000)
                 check(page, label[0], axe)
             label[0] = f"{tag}-empty-general"
             page.evaluate("localStorage.removeItem('tandem.space')")
             open_app(page, s, "#chat")
-            page.click("#brand")
+            page.keyboard.press("Control+Shift+O")  # the brand button is hidden below 720px
             check(page, label[0], axe)
             # chats with cards
             for title, name in (("Add a --fast flag to the CLI", "dev-changes"), ("Email Mr. Lee about lab partners", "approval"),
@@ -184,7 +202,7 @@ def screens(p, s: Server, off: Server, onb: Server, pub: Server, axe: str):
             # /analyze in a Stocks chat
             label[0] = f"{tag}-analyze"
             open_app(page, s, "#chat")
-            page.click("#brand")
+            page.keyboard.press("Control+Shift+O")  # the brand button is hidden below 720px
             set_space(page, 3)
             page.fill("#msg", "/analyze NVDA")
             page.keyboard.press("Enter")
@@ -233,6 +251,10 @@ def screens(p, s: Server, off: Server, onb: Server, pub: Server, axe: str):
             page.goto(f"{onb.url}/onboarding")
             page.wait_for_timeout(2500)
             check(page, label[0], axe, full=True)
+            lines = page.evaluate("() => { const r = document.createRange(); r.selectNodeContents(document.querySelector('.wordmark'));"
+                                  " return new Set([...r.getClientRects()].map((x) => Math.round(x.top))).size; }")
+            if lines != 1:
+                problem(f"[{label[0]}] the Tandem wordmark wraps onto {lines} lines")
             label[0] = f"{tag}-login"
             page.goto(f"{pub.url}/login")
             page.wait_for_selector("#form")
@@ -240,7 +262,7 @@ def screens(p, s: Server, off: Server, onb: Server, pub: Server, axe: str):
             # disconnected sources: lines are left out, never faked
             label[0] = f"{tag}-today-life-disconnected"
             open_app(page, off, "#chat")
-            page.click("#brand")
+            page.keyboard.press("Control+Shift+O")  # the brand button is hidden below 720px
             set_space(page, 1)
             page.wait_for_timeout(800)
             if page.locator(".today").count() and "Chemistry lab" in page.inner_text(".today"):
@@ -254,6 +276,7 @@ def flows(p, s: Server, pub: Server, axe: str):
     label = ["flows"]
     ctx = p.chromium.launch(executable_path=CHROMIUM).new_context(viewport={"width": 1440, "height": 900}, color_scheme="dark",
                                                                    device_scale_factor=1)
+    sign_in(ctx, s)
     page = ctx.new_page()
     watch(page, label)
     th, sp = threads(s), spaces(s)
@@ -266,7 +289,7 @@ def flows(p, s: Server, pub: Server, axe: str):
 
     # 1. send a message and see the reply
     open_app(page, s, "#chat")
-    page.click("#brand")
+    page.keyboard.press("Control+Shift+O")  # the brand button is hidden below 720px
     page.evaluate("localStorage.removeItem('tandem.space')")
     page.fill("#msg", "What can you do offline?")
     page.keyboard.press("Enter")
@@ -298,8 +321,11 @@ def flows(p, s: Server, pub: Server, axe: str):
     expect(failed.locator(".criteria li.failed").count() == 1, "the failed criterion is shown as failed")
     # 5. approve an L2 action
     open_app(page, s, f"#chat/{th['Email Mr. Lee about lab partners']}")
+    page.evaluate("document.querySelector('#convo .msg.user').dataset.kept = '1'")
     page.click(".approval button:has-text('Approve')")
     page.wait_for_selector(".decided:has-text('Approved')")
+    expect(page.locator("#convo .msg.user[data-kept]").count() == 1,
+           "an update rebuilds only the card that changed (the rest of the chat is left alone)")
     expect(not s.api("/api/approvals"), "the approval is decided")
     # 6. allow Claude on a held task
     open_app(page, s, f"#chat/{th['Plan the robotics fundraiser budget']}")
@@ -343,7 +369,7 @@ def flows(p, s: Server, pub: Server, axe: str):
     page.keyboard.press("Escape")
     # 10. quick capture in Life: an approval card, one click
     open_app(page, s, "#chat")
-    page.click("#brand")
+    page.keyboard.press("Control+Shift+O")  # the brand button is hidden below 720px
     set_space(page, 1)
     page.fill("#msg", "remind me to buy chalk")
     page.keyboard.press("Enter")
@@ -351,7 +377,7 @@ def flows(p, s: Server, pub: Server, axe: str):
     expect('"title": "buy chalk"' in page.inner_text(".approval pre"), "quick capture asks first with the exact title")
     # 11. /analyze numbers match the API, /compare, /watchlist, /journal
     open_app(page, s, "#chat")
-    page.click("#brand")
+    page.keyboard.press("Control+Shift+O")  # the brand button is hidden below 720px
     set_space(page, 3)
     api_a = s.api("/api/stocks/analyze/NVDA")
     page.fill("#msg", "/analyze NVDA")
@@ -427,6 +453,34 @@ def flows(p, s: Server, pub: Server, axe: str):
     d.locator("button:has-text('Discard')").click()
     page.wait_for_selector("#sheet[open] .detail .card.changes .decided:has-text('Discarded')", timeout=5000)
     expect(True, "Discard from Activity updates the card there")
+    page.keyboard.press("Escape")
+    # 13b. an update offered: a card in the newest chat; Tonight schedules it; Settings shows the version
+    (s.home / "updates").mkdir(exist_ok=True)
+    (s.home / "updates" / "state.json").write_text(json.dumps({
+        "available": "9.9.0", "installable": True, "checked_at": time.time(),
+        "notes": "## What's new\n- Updates install themselves while Tandem is idle.\n- Calmer errors."}))
+    newest = s.api("/api/threads?limit=1")["threads"][0]["id"]
+    page.evaluate("localStorage.removeItem('tandem.space')")
+    open_app(page, s, "#chat")
+    page.keyboard.press("Control+Shift+O")
+    page.locator("#today-slot .card.update").wait_for(timeout=8000)
+    check(page, "flow-update-card-new-chat", axe)
+    open_app(page, s, f"#chat/{newest}")
+    card = page.locator(".card.update")
+    card.wait_for(timeout=8000)
+    card.scroll_into_view_if_needed()
+    check(page, "flow-update-card", axe)
+    expect("9.9.0 is available" in card.inner_text() and card.locator("button:has-text('Update now')").count() == 1,
+           "an update shows as a card with Update now")
+    widths = page.eval_on_selector_all(".card.update, .card.idea", "els => els.filter((e) => e.offsetParent).map((e) => e.getBoundingClientRect().width)")
+    expect(widths and min(widths) > 400,
+           "idea and update cards use the full message width (not the avatar column)")
+    card.locator("button:has-text('Tonight')").click()
+    page.wait_for_selector(".card.update:has-text('Installs tonight')", timeout=5000)
+    expect(True, "Tonight schedules the update and the card says when")
+    page.goto(f"{s.url}/app#settings")
+    page.wait_for_selector("#sheet[open] select[aria-label='Updates']")
+    expect("Version" in page.locator("#sheet[open]").inner_text(), "Settings shows the version and update mode")
     page.keyboard.press("Escape")
     # 14. a non-admin in public mode: no admin-only sections or controls
     label[0] = "flows-public"
