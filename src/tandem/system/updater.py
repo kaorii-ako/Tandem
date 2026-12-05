@@ -291,7 +291,9 @@ def prepare(port: int) -> dict:
 
 def swap(pending: dict) -> list[str]:
     """Put the new build in place and return the argv that finishes the update once the service has quit."""
-    finish = ["update", "--finish", "--pid", str(os.getpid()), "--port", str(pending["port"])]
+    # in the Flatpak the finisher runs in a new sandbox, where this process's pid means nothing: it waits for the port
+    finish = ["update", "--finish", *(() if pending["kind"] == "flatpak" else ("--pid", str(os.getpid()))),
+              "--port", str(pending["port"])]
     if pending["kind"] == "appimage":
         os.replace(pending["artifact"], pending["path"])
         return [pending["path"], *finish]
@@ -300,7 +302,8 @@ def swap(pending: dict) -> list[str]:
                         pending["artifact"]]), timeout=900)
         if r.returncode:
             raise UpdateError(f"flatpak couldn't install the update: {(r.stdout + r.stderr)[-400:]}")
-        return _host(["flatpak", "run", FLATPAK_APP, *finish])
+        from .desktop import self_argv
+        return self_argv(*finish)
     # Windows: the installer closes Tandem, replaces it, then runs `tandem.com update --finish` (see the .iss)
     subprocess.Popen([pending["artifact"], "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS",
                       f"/LOG={folder() / 'installer.log'}"], **_detached())
@@ -346,10 +349,11 @@ def _healthy(port: int, version: str, timeout: float) -> bool:
     return False
 
 
-def _wait_gone(pid: int | None, timeout: float = 60) -> None:
+def _wait_gone(pid: int | None, port: int, timeout: float = 60) -> None:
+    from .desktop import up
     from .procs import pid_alive
     t0 = time.monotonic()
-    while pid and pid_alive(pid) and time.monotonic() - t0 < timeout:
+    while (pid_alive(pid) if pid else up(port)) and time.monotonic() - t0 < timeout:
         time.sleep(0.25)
 
 
@@ -361,7 +365,7 @@ def _stop_service(port: int) -> None:
     except httpx.HTTPError:
         pass
     from .. import killswitch
-    _wait_gone(killswitch.daemon_pid(), 30)
+    _wait_gone(None if os.environ.get("FLATPAK_ID") else killswitch.daemon_pid(), port, 30)
 
 
 def finish(pid: int | None, port: int, health_s: float = HEALTH_S) -> bool:
@@ -371,7 +375,7 @@ def finish(pid: int | None, port: int, health_s: float = HEALTH_S) -> bool:
     pending = s.get("pending")
     if not pending:
         return True
-    _wait_gone(pid)
+    _wait_gone(pid, port)
     desktop.ensure_daemon(port)
     if _healthy(port, pending["to"], health_s):
         save_state(pending=None, last_pending=pending, available=None, downloaded=None, when=None,
@@ -384,7 +388,8 @@ def finish(pid: int | None, port: int, health_s: float = HEALTH_S) -> bool:
     if pending["kind"] == "appimage":
         subprocess.Popen([pending["path"], "up", "--port", str(port)], **_detached())
     elif pending["kind"] == "flatpak":
-        subprocess.Popen(_host(["flatpak", "run", FLATPAK_APP, "up", "--port", str(port)]), **_detached())
+        from .desktop import daemon_argv
+        subprocess.Popen(daemon_argv(port), **_detached())
     return False
 
 

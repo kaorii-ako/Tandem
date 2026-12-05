@@ -309,3 +309,17 @@ def test_the_app_shows_and_schedules_updates(rel, tmp_path):
     assert cl.post("/api/settings", json={"updates": "ask"}).status_code == 200
     assert config.load().updates.mode == "ask"
     assert cl.post("/api/settings", json={"updates": "sometimes"}).status_code == 400
+
+
+def test_in_the_flatpak_tandem_starts_the_installed_build_with_its_settings(monkeypatch, tmp_path):
+    from tandem.system import desktop
+    monkeypatch.setenv("FLATPAK_ID", "io.github.kaorii_ako.Tandem")
+    monkeypatch.setenv("TANDEM_UPDATE_URL", "http://127.0.0.1:1/x")
+    argv = desktop.self_argv("up", "--port", "7796")
+    assert argv[:4] == ["flatpak-spawn", "--host", "flatpak", "run"] and argv[-3:] == ["up", "--port", "7796"]
+    assert any(a.startswith("--env=TANDEM_HOME=") for a in argv)
+    assert "--env=TANDEM_UPDATE_URL=http://127.0.0.1:1/x" in argv
+    p = {"kind": "flatpak", "port": 7796, "artifact": str(tmp_path / "a.flatpak")}
+    monkeypatch.setattr(updater, "_run", lambda *a, **k: SimpleNamespace(returncode=0, stdout="", stderr=""))
+    fin = updater.swap(p)
+    assert "--pid" not in fin and fin[-4:] == ["update", "--finish", "--port", "7796"]

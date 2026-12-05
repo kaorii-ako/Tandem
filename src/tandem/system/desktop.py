@@ -99,8 +99,14 @@ def signed_url(port: int, path: str = "/") -> str:
 
 def self_argv(*args: str, windowed: bool = False) -> list[str]:
     """How to run this install of Tandem with `args`: the AppImage file, the frozen app's binary, or this
-    Python. `windowed` picks Tandem.exe over the console tandem.com on Windows, so no console flashes up."""
+    Python. `windowed` picks Tandem.exe over the console tandem.com on Windows, so no console flashes up.
+    In the Flatpak it is the installed build in a sandbox of its own: after an update this sandbox still holds
+    the old files, and `flatpak run` started from the host doesn't inherit Tandem's settings, so they are passed."""
     import os
+    if os.environ.get("FLATPAK_ID"):
+        env = {k: v for k, v in os.environ.items() if k.startswith(("TANDEM_", "QT_"))} | {"TANDEM_HOME": str(home())}
+        return ["flatpak-spawn", "--host", "flatpak", "run", *(f"--env={k}={v}" for k, v in env.items()),
+                os.environ["FLATPAK_ID"], *args]
     appimage = os.environ.get("APPIMAGE")
     if resources.frozen() and appimage and os.path.isfile(appimage):
         return [appimage, *args]

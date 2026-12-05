@@ -211,8 +211,7 @@ def run(url: str, selftest: bool = False) -> int:
         port = QUrl(url).port() or 7777
         where = view.url()
         target = desktop.signed_url(port, where.path() + (f"#{where.fragment()}" if where.fragment() else ""))
-        argv = (["flatpak-spawn", "--host", "flatpak", "run", os.environ["FLATPAK_ID"], "window", target]
-                if os.environ.get("FLATPAK_ID") else desktop.self_argv("window", target, windowed=True))
+        argv = desktop.self_argv("window", target, windowed=True)
         if not selftest and "server" in scope:
             scope["server"].close()  # free the single-instance name for the new window
         subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
@@ -291,7 +290,8 @@ def run(url: str, selftest: bool = False) -> int:
         import subprocess
         if app.platformName() != "xcb":
             raise SystemExit("TANDEM_WINDOW_WORKSPACE needs QT_QPA_PLATFORM=xcb")
-        subprocess.run(["xprop", "-id", str(int(win.winId())), "-f", "_NET_WM_DESKTOP", "32c",
+        host = ["flatpak-spawn", "--host"] if os.environ.get("FLATPAK_ID") else []
+        subprocess.run([*host, "xprop", "-id", str(int(win.winId())), "-f", "_NET_WM_DESKTOP", "32c",
                         "-set", "_NET_WM_DESKTOP", str(int(workspace))], check=True)
     if not selftest and not os.environ.get("TANDEM_NO_TRAY"):
         from . import desktop, tray
