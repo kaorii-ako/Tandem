@@ -45,6 +45,9 @@ the test suite and `scripts/ui_check.py`, and used the app on the Bazzite deskto
 | L3 | `core.js` showed `undefined` when a failed request had no detail. | `src/tandem/web/static/core.js` | Fixed cb310fd |
 | L4 | Command palette kept `aria-activedescendant` pointing at a removed option. | `app.js` palette | Fixed cb310fd |
 | L5 | `tandem.yaml` was written in place: a crash mid-write left a truncated file. | `src/tandem/config.py` `save` | Fixed 2e677ae (atomic replace) |
+| L6 | Onboarding header broke the wordmark into "Tande / m" at the window's minimum width (380 px), found at 2× scale on the desktop. `ui_check.py` tested 390 px, not the real minimum. | `src/tandem/web/static/app.css:838` | Fixed: no wrap; `ui_check.py` now tests 380 px and checks the wordmark is one line |
+| L7 | Two installs with different data folders (say the AppImage and the Flatpak) on the same port: the second one's window treats the first one's service as its own (`desktop.up` accepts 401) and opens it. | `src/tandem/system/desktop.py:71` | Open: rare; the fix is a per-install identity in `/api/onboarding/state` |
+| L8 | Choosing Quit in the app window stopped the service, then the window's 5 s health check started it again. | `src/tandem/system/window.py` health check | Fixed ecba25c: the window quits with the service |
 
 ## Measured
 

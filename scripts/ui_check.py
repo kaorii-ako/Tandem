@@ -3,7 +3,7 @@
     .venv/bin/pip install playwright        # browsers: uses the system Chromium at /opt/pw-browsers if present
     .venv/bin/python scripts/ui_check.py    # screenshots go to ui-shots/ (gitignored)
 
-For each width (1440, 1024, 390) and theme (dark, light) it opens the app on demo data (scripts/demo_server.py,
+For each width (1440, 1024, 380: the app window's minimum) and theme (dark, light) it opens the app on demo data (scripts/demo_server.py,
 fake model, no network), visits every screen, and fails on: a console error, an uncaught exception, a failed
 request to /api, horizontal overflow, or a serious/critical axe-core issue. It then walks the critical flows
 once and checks the results in the page and against the API.
@@ -27,7 +27,7 @@ SHOTS = ROOT / "ui-shots"
 CACHE = ROOT / "scripts" / ".cache"
 SCRATCH = Path(os.environ.get("UI_CHECK_HOME", "/tmp/tandem-ui-check"))
 CHROMIUM = os.environ.get("CHROMIUM", "/opt/pw-browsers/chromium")
-VIEWPORTS = [(1440, 900), (1024, 768), (390, 844)]
+VIEWPORTS = [(1440, 900), (1024, 768), (380, 844)]
 THEMES = ["dark", "light"]
 PROBLEMS: list[str] = []
 SHOTS_TAKEN: list[str] = []
@@ -251,6 +251,10 @@ def screens(p, s: Server, off: Server, onb: Server, pub: Server, axe: str):
             page.goto(f"{onb.url}/onboarding")
             page.wait_for_timeout(2500)
             check(page, label[0], axe, full=True)
+            lines = page.evaluate("() => { const r = document.createRange(); r.selectNodeContents(document.querySelector('.wordmark'));"
+                                  " return new Set([...r.getClientRects()].map((x) => Math.round(x.top))).size; }")
+            if lines != 1:
+                problem(f"[{label[0]}] the Tandem wordmark wraps onto {lines} lines")
             label[0] = f"{tag}-login"
             page.goto(f"{pub.url}/login")
             page.wait_for_selector("#form")
