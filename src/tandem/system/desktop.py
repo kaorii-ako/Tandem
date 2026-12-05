@@ -77,6 +77,14 @@ def up(port: int) -> bool:
         return False
 
 
+def service_version(port: int) -> str | None:
+    try:
+        r = httpx.get(daemon_url(port) + "/api/status", headers={"X-Tandem-Token": _token()}, timeout=2)
+        return r.json().get("version") if r.status_code == 200 else None
+    except (httpx.HTTPError, ValueError):
+        return None
+
+
 def signed_url(port: int, path: str = "/") -> str:
     """A one-time link to `path` that signs the window or browser in, so the token never sits in a URL."""
     try:

@@ -141,9 +141,11 @@ def run(url: str, selftest: bool = False) -> int:
     QShortcut(QKeySequence("Ctrl+-"), win, activated=lambda: view.setZoomFactor(max(view.zoomFactor() - 0.1, 0.5)))
     QShortcut(QKeySequence("Ctrl+0"), win, activated=lambda: view.setZoomFactor(1.0))
 
+    scope = {}
     if not selftest:
         server = QLocalServer(app)
         server.listen(name)
+        scope["server"] = server
 
         def bring_to_front():
             conn = server.nextPendingConnection()
@@ -195,9 +197,30 @@ def run(url: str, selftest: bool = False) -> int:
 
     class Bridge(QObject):
         back = Signal()  # emitted from the checking thread; Qt runs the reload on the window's thread
+        updated = Signal()
 
     bridge = Bridge(win)
     bridge.back.connect(view.reload)
+    seen = {"version": None}
+
+    def reopen():
+        """The service was updated under this window: start the new build's window on the same page, then go."""
+        import subprocess
+
+        from . import desktop
+        port = QUrl(url).port() or 7777
+        where = view.url()
+        target = desktop.signed_url(port, where.path() + (f"#{where.fragment()}" if where.fragment() else ""))
+        argv = (["flatpak-spawn", "--host", "flatpak", "run", os.environ["FLATPAK_ID"], "window", target]
+                if os.environ.get("FLATPAK_ID") else desktop.self_argv("window", target, windowed=True))
+        if not selftest and "server" in scope:
+            scope["server"].close()  # free the single-instance name for the new window
+        subprocess.Popen(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                         **desktop.spawn_kwargs(detached=True))
+        remember()
+        app.quit()
+
+    bridge.updated.connect(reopen)
 
     def check():
         import threading
@@ -209,6 +232,10 @@ def run(url: str, selftest: bool = False) -> int:
                 if health["down"]:
                     health["down"] = False
                     bridge.back.emit()  # back: show the live app again
+                v = desktop.service_version(port)
+                if v and seen["version"] and v != seen["version"] and v != resources.version():
+                    bridge.updated.emit()
+                seen["version"] = v or seen["version"]
                 return
             health["down"] = True
             start_service()
