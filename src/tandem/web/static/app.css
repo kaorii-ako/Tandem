@@ -758,6 +758,7 @@ body.app { height: 100dvh; overflow: hidden; }
 body.empty .col { justify-content: flex-start; }
 body.empty .convo { flex: 1; padding-top: 20px; }
 .hero { max-width: 680px; margin: auto; align-items: center; text-align: center; gap: 14px; }
+#today-slot { display: grid; gap: 12px; width: 100%; max-width: 448px; text-align: start; }
 .hero-mark {
   display: grid;
   place-items: center;

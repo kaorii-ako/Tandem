@@ -461,6 +461,10 @@ def flows(p, s: Server, pub: Server, axe: str):
         "notes": "## What's new\n- Updates install themselves while Tandem is idle.\n- Calmer errors."}))
     newest = s.api("/api/threads?limit=1")["threads"][0]["id"]
     page.evaluate("localStorage.removeItem('tandem.space')")
+    open_app(page, s, "#chat")
+    page.keyboard.press("Control+Shift+O")
+    page.locator("#today-slot .card.update").wait_for(timeout=8000)
+    check(page, "flow-update-card-new-chat", axe)
     open_app(page, s, f"#chat/{newest}")
     card = page.locator(".card.update")
     card.wait_for(timeout=8000)

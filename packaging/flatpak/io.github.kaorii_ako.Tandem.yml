@@ -16,6 +16,7 @@ finish-args:
   - --filesystem=home                      # ~/.tandem and the project folders you share with agents
   - --talk-name=org.freedesktop.Flatpak    # git, podman and systemctl run on your system (flatpak-spawn --host)
   - --talk-name=org.freedesktop.Notifications
+  - --talk-name=org.kde.StatusNotifierWatcher  # the tray icon
 modules:
   - name: tandem
     buildsystem: simple

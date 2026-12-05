@@ -503,7 +503,9 @@ async function renderEmpty() {
   const [today, chips] = await Promise.all([api(`/api/today${S.space ? `?space=${S.space}` : ""}`).catch(() => null), suggestionChips(sp)]);
   if (my !== todayToken || !document.body.classList.contains("empty")) return;
   const card = today ? cards.todayCard(today, todayAction) : null;
-  $("#today-slot")?.replaceChildren(...(card ? [card] : []));
+  const u = S.status?.update; // a new chat has no messages to carry the update card, so it sits above Today
+  const upd = u && (u.news || (u.available && !u.skipped)) ? cards.updateCard(u) : null;
+  $("#today-slot")?.replaceChildren(...[upd, card].filter(Boolean));
   fill($("#chips"), ...chips.slice(0, 4).map((c) => h("button", { type: "button", class: "schip", onclick: c.run }, c.label)));
 }
 
