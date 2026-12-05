@@ -43,10 +43,21 @@ Commits on `claude/astar`, each with tests passing:
 9. 250e4ce **Signed auto-update** (section below). Also fixed idea cards rendering in the avatar column.
 10. ebed022 "Show earlier messages" for long chats (history stopped at 80); plain local-model errors with a next
     step; onboarding says when it can't save or load; popovers `aria-modal`.
+11. 2c227f6 docs/AUDIT.md.
+12. ecba25c **Tray icon** (status, approvals waiting, Stop all agents, Quit) and **desktop notifications** for new
+    approvals and finished / failed / held tasks, silent in quiet hours. Closing the window keeps Tandem in the
+    tray. Fixed: Quit inside the window stopped the service and the window's health check restarted it.
+13. b82bc54 Onboarding wordmark wrapped at the window's 380 px minimum (found at 2× scale).
+14. 7c4d4ee Agent diffs carried `__pycache__/*.pyc` after the agent ran tests (found on a real Dev task).
+15. e348d1d An available update showed only inside the newest chat, not on the new-chat screen the app opens on.
+16. b6c1dc0 After an update the open window restarts into the new build (it kept the old code and page).
+17. 0f389a8 A refused download (bad checksum) was re-downloaded every minute; now it waits for the next check.
+18. af2e98b Flatpak updates never switched: the finisher lost `TANDEM_HOME`, waited on a pid from another sandbox,
+    and the window restarted the old build inside its own sandbox.
 
 Full audit with every finding and its status: [docs/AUDIT.md](docs/AUDIT.md).
 
-Tests: **333 passed, 1 skipped** at the start → **363 passed, 1 skipped** now. `scripts/ui_check.py`: all checks
+Tests: **333 passed, 1 skipped** at the start → **369 passed, 1 skipped** now. `scripts/ui_check.py`: all checks
 passed (all widths and themes; screenshots looked at).
 
 ## Auto-update
@@ -113,8 +124,12 @@ Results (2026-12-05):
 | Real model, Dev task | Used the user's running llama-server (qwen3.6-35B-A3B, 32k ctx) as a client: it already holds ~13 GB of 16 GB VRAM, so a second Tandem-managed llama.cpp would not fit and stopping the user's server was out of bounds. Passing "done when": done in 12 s, clean diff. Impossible "done when" (`test 1 = 2`): fails plainly after the local attempts. GPU busy up to 99% (sysfs `gpu_busy_percent`; no radeontop/amdgpu_top on the host). VRAM peaked at 16,360 of 16,368 MiB: at 32k context this model sits at the edge of the card. Found and fixed: diffs included `__pycache__/*.pyc` (7c4d4ee). The model twice satisfied a contradictory check by gaming it (counter, special case): a "done when" proves only what it checks. |
 | Migration on a copy of `~/.tandem` | Copy without models (56 MB), DB via SQLite backup API, kill switch engaged and managed model off in the copy. New version opened it: 3 chats / 13 messages, 4 spaces, 17 tasks, 19 memories all there; schema v10 (no migration on this branch); audit chain verified intact. Copy left at `~/tandem-test-copy`. |
 
-Still to do: Flatpak build and install; real auto-update and rollback against the fake release server
-(AppImage and Flatpak); 30-minute soak; cleanup.
+| Flatpak build and install | Built with `scripts/build_flatpak.sh` (org.flatpak.Builder, runtime 25.08), installed `--user`, its smoke test passed (selftest, service, window inside the sandbox, host git). Its tray item registers after adding `--talk-name=org.kde.StatusNotifierWatcher`. |
+| Real auto-update, AppImage | Fake GitHub release server on 127.0.0.1:7795, releases signed with the real key. 1.0.5 → 1.0.6 in 44 s (download, DB backup, selftest on a copy, swap, restart, health check); chats kept; `Tandem.AppImage.previous` kept. 1.0.6 → 1.0.7 → 1.0.8: the window restarted itself into the new build and showed "Tandem updated to 1.0.8". |
+| Tampered release | One byte changed in the 1.0.9 AppImage: refused, "the download doesn't match the release's checksum; deleted it", 1.0.8 kept running. Found it was re-downloaded every minute (fixed 0f389a8). |
+| Failed health check → rollback | An honest, signed 1.0.9 whose service can't start: installed, didn't come up within 120 s, rolled back to 1.0.8 by itself (206 s in all), data intact, audit chain verified, 1.0.9 marked skipped, the window said "Tandem went back to 1.0.8 because version 1.0.9 didn't start properly." |
+| Real auto-update, Flatpak | First try 1.0.6 → 1.0.7 installed the new commit but kept running 1.0.6 with no error (three causes, fixed af2e98b; it created one empty folder `~/.tandem/updates` in the real data folder, removed). Retest from builds with the fix: see below. |
+| 30-minute soak | Service, window on workspace 2, scheduled task every 3 min on the real model: 11 tasks done, 0 failed, service RSS 107→109 MB, window ~300 MB flat, renderer 255→263 MB, file handles flat (13–16 / 98–100), `/api/status` 5–7 ms throughout, no errors in the log. |
 
 ## Ask the user
 
