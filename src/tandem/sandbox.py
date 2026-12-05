@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import shutil
 import subprocess
 from dataclasses import asdict, dataclass
@@ -23,8 +24,11 @@ class SandboxError(Exception):
     pass
 
 
-def git(cwd, *args, input: str | None = None, check: bool = True) -> str:
-    r = subprocess.run([*GIT, *args], cwd=cwd, capture_output=True, text=True, input=input)
+def git(cwd, *args, input: str | None = None, check: bool = True, git_dir: str | None = None) -> str:
+    # git_dir: the sandbox's repo, kept outside the folder containers mount, so nothing an agent writes there
+    # (hooks, core.fsmonitor, a rewritten .git file) can make the host's git run code
+    env = {**os.environ, "GIT_DIR": git_dir, "GIT_WORK_TREE": str(cwd)} if git_dir else None
+    r = subprocess.run([*GIT, *args], cwd=cwd, capture_output=True, text=True, input=input, env=env)
     if check and r.returncode != 0:
         raise SandboxError(f"git {' '.join(args[:2])} failed: {r.stderr.strip()[:500]}")
     return r.stdout
@@ -37,6 +41,7 @@ class Sandbox:
     rel: str            # scope path relative to top ("" = whole repo)
     source_top: str | None  # where `apply` writes: the user's repo top level or plain folder
     base: str           # commit the diff is taken against
+    git_dir: str | None = None  # outside `top`; None only for sandboxes made before 1.1
 
     @property
     def root(self) -> Path:
@@ -60,27 +65,40 @@ class Sandbox:
         return p
 
     def reset(self) -> None:
-        git(self.top, "reset", "-q", "--hard", self.base)
-        git(self.top, "clean", "-q", "-fd")
+        git(self.top, "reset", "-q", "--hard", self.base, git_dir=self.git_dir)
+        git(self.top, "clean", "-q", "-fd", git_dir=self.git_dir)
 
     def diff(self) -> str:
-        git(self.top, "add", "-A")
+        git(self.top, "add", "-A", git_dir=self.git_dir)
         args = ["diff", "--cached", "--binary", self.base]
         if self.rel:
             args += ["--", self.rel]
-        return git(self.top, *args)
+        return git(self.top, *args, git_dir=self.git_dir)
 
     def remove(self) -> None:
         if self.kind == "worktree" and self.source_top:
             git(self.source_top, "worktree", "remove", "--force", self.top, check=False)
+            git(self.source_top, "worktree", "prune", check=False)
         if Path(self.top).exists():
             _rmtree(self.top, ignore_errors=True)
+        if self.git_dir and self.kind != "worktree" and Path(self.git_dir).exists():
+            _rmtree(self.git_dir, ignore_errors=True)
 
 
-def _snapshot(top: Path, msg: str) -> str:
-    git(top, "add", "-A")
-    git(top, "commit", "-q", "--allow-empty", "--no-verify", "-m", msg)
-    return git(top, "rev-parse", "HEAD").strip()
+def _snapshot(top, msg: str, git_dir: str | None = None) -> str:
+    git(top, "add", "-A", git_dir=git_dir)
+    git(top, "commit", "-q", "--allow-empty", "--no-verify", "-m", msg, git_dir=git_dir)
+    return git(top, "rev-parse", "HEAD", git_dir=git_dir).strip()
+
+
+def _own_repo(dest: Path) -> str:
+    """A fresh repo for dest whose .git lives next to it, not inside it."""
+    gd = dest.with_name(dest.name + ".git")
+    if gd.exists():
+        _rmtree(gd)
+    git(dest, "init", "-q", "--separate-git-dir", str(gd))
+    (dest / ".git").unlink()
+    return str(gd)
 
 
 def create(task_id: str, scope_dir: str | None) -> Sandbox:
@@ -93,8 +111,8 @@ def create(task_id: str, scope_dir: str | None) -> Sandbox:
     dest.parent.mkdir(parents=True, exist_ok=True)
     if not scope_dir:
         dest.mkdir()
-        git(dest, "init", "-q")
-        return Sandbox("empty", str(dest), "", None, _snapshot(dest, "tandem: empty"))
+        gd = _own_repo(dest)
+        return Sandbox("empty", str(dest), "", None, _snapshot(dest, "tandem: empty", gd), gd)
     src = Path(scope_dir)
     if not src.is_dir():
         raise SandboxError(f"scope is not a folder: {scope_dir}")
@@ -103,19 +121,20 @@ def create(task_id: str, scope_dir: str | None) -> Sandbox:
         rel = str(src.resolve().relative_to(Path(top).resolve()))
         rel = "" if rel == "." else rel
         git(top, "worktree", "add", "-q", "--detach", str(dest), "HEAD")
+        gd = git(dest, "rev-parse", "--absolute-git-dir").strip()  # in the user's repo, outside dest
         # carry over uncommitted work so the agent sees what the user sees
         patch = git(top, "diff", "--binary", "HEAD")
         if patch.strip():
-            git(dest, "apply", "--whitespace=nowarn", input=patch)
+            git(dest, "apply", "--whitespace=nowarn", input=patch, git_dir=gd)
         for f in git(top, "ls-files", "--others", "--exclude-standard", "-z").split("\0"):
             if f:
                 (dest / f).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(Path(top) / f, dest / f, follow_symlinks=False)
-        return Sandbox("worktree", str(dest), rel, top, _snapshot(dest, "tandem: snapshot"))
+        return Sandbox("worktree", str(dest), rel, top, _snapshot(dest, "tandem: snapshot", gd), gd)
     # ponytail: plain-folder copy has no size limit; add one if people scope huge non-git folders
     shutil.copytree(src, dest, symlinks=True, ignore=COPY_IGNORE)
-    git(dest, "init", "-q")
-    return Sandbox("copy", str(dest), "", str(src.resolve()), _snapshot(dest, "tandem: snapshot"))
+    gd = _own_repo(dest)
+    return Sandbox("copy", str(dest), "", str(src.resolve()), _snapshot(dest, "tandem: snapshot", gd), gd)
 
 
 def apply(sb: Sandbox, diff: str) -> None:

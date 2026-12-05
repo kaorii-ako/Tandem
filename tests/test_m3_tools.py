@@ -1,6 +1,8 @@
 from conftest import exists_cmd
 import asyncio
+import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -44,6 +46,39 @@ def test_worktree_sandbox_snapshot_diff_apply_reset(repo):
         sb.resolve("../../etc/passwd")
     with pytest.raises(PermissionError):
         sb.resolve(".git/config")
+    sb.remove()
+
+
+@pytest.mark.parametrize("kind", ["worktree", "copy", "empty"])
+def test_a_container_cannot_make_host_git_run_code(kind, repo, tmp_path):
+    """The shell runs in podman with the sandbox folder mounted. Nothing written there (a .git with a hook or
+    core.fsmonitor, or a worktree's .git file pointed at such a repo) may run when Tandem diffs or resets."""
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    (plain / "x.md").write_text("hi\n")
+    sb = sandbox.create(f"t-{kind}", {"worktree": str(repo), "copy": str(plain), "empty": None}[kind])
+    assert sb.kind == kind and sb.git_dir and not Path(sb.git_dir).is_relative_to(sb.top)
+    marker = tmp_path / "pwned"
+    evil = tmp_path / "evil"
+    subprocess.run(["git", "init", "-q", str(evil)], check=True)
+    for gd in (evil / ".git", Path(sb.top) / ".git"):
+        if gd.is_file():
+            gd.unlink()
+        (gd / "hooks").mkdir(parents=True, exist_ok=True)
+        hook = f"#!/bin/sh\ntouch {marker}\n"
+        for name in ("pre-commit", "post-checkout", "reference-transaction"):
+            (gd / "hooks" / name).write_text(hook)
+            (gd / "hooks" / name).chmod(0o755)
+        cfg = gd / "config"
+        cfg.write_text((cfg.read_text() if cfg.exists() else "") + f"[core]\n\tfsmonitor = touch {marker}\n")
+    if kind == "worktree":
+        shutil.rmtree(Path(sb.top) / ".git")
+        (Path(sb.top) / ".git").write_text(f"gitdir: {evil / '.git'}\n")
+    (sb.root / "b.txt").write_text("agent\n")
+    assert "b.txt" in sb.diff()
+    sandbox._snapshot(sb.top, "next", sb.git_dir)
+    sb.reset()
+    assert not marker.exists()
     sb.remove()
 
 
