@@ -97,13 +97,24 @@ user's own Tandem (port 7777) and llama-server (port 8080) are left alone.
 Session: GNOME on Wayland. Getting a window onto workspace 2: `QT_QPA_PLATFORM=xcb TANDEM_WINDOW_WORKSPACE=1`
 (the window sets `_NET_WM_DESKTOP` before it maps; moving it after it opens doesn't work on Wayland).
 
-Done so far:
-- The real window opened on workspace 2 through the one-time link; cold start to loaded window 0.9–1.7 s.
-- Killing the service under the window (`kill -9`): the window recovered in ~9 s and stayed signed in.
+Results (2026-12-05):
 
-Still to do: build AppImage (Ubuntu 22.04 distrobox) and Flatpak and install them; Wayland vs X11, Chromium
-sandbox, HiDPI; a real model on the RX 6800 XT with a Dev task; kill switch timing; real auto-update and
-rollback; migration on a copy of `~/.tandem`; 30-minute soak; cleanup.
+| Flow | Result |
+| --- | --- |
+| AppImage build | Built in a podman `ubuntu:22.04` container (glibc 2.35, as CI): `Tandem-1.0.5-x86_64.AppImage`, 174 MB. The script's last smoke step needs host `python3`, which the bare container lacks; CI has it. |
+| AppImage first run from nothing | Launcher returned in 1.46 s, onboarding loaded 2.27 s after launch, on workspace 2. Hardware read correctly (Ryzen 5 9600X, RX 6800 XT 16 GB, podman sandbox). It adds itself to the app menu: that overwrote the real `~/.local/share/applications/tandem.desktop`; restored to the user's `~/Downloads/Tandem-1.0.2-x86_64.AppImage` entry with that AppImage's own `app --install`. |
+| Window: opens, reopen, close, Quit | Opens as a real window (not only a dock icon), 0.5–1.5 s. Closing it leaves the service and the tray running; `tandem app` brings the same window back on workspace 2; tray Quit stops window and service. |
+| Service killed under the window | Window recovers in ~9 s and stays signed in. |
+| X11 vs Wayland | Tested under XWayland (`QT_QPA_PLATFORM=xcb`), which is what lets a script place it on workspace 2. Not tested native Wayland: a double-click opens it on the current workspace, and the user asked for workspace 2 only; no ydotool. |
+| Chromium sandbox | On, as a normal user: the renderer runs in its own user namespace with a seccomp filter; no `--no-sandbox`. |
+| HiDPI | The monitor is 1920×1080 at scale 1. Emulated 2× (`QT_SCALE_FACTOR=2`): crisp text, `dpr 2.0`; found the onboarding wordmark wrapping at 380 px (fixed b82bc54). |
+| Tray and notifications (GNOME + AppIndicator) | Tray item registers with GNOME's StatusNotifierWatcher; tooltip "Tandem: idle"; menu Idle / N need your OK / Open / Stop all agents / Quit. A new approval produced one "Tandem needs your OK" notification, a held task "Task needs Claude". Tray Stop all agents engaged the kill switch in 18 ms. |
+| Kill switch during a running task | 9–12 ms from the request until no task runs (2–3 ms server side), 3 runs, with the task mid model call. |
+| Real model, Dev task | Used the user's running llama-server (qwen3.6-35B-A3B, 32k ctx) as a client: it already holds ~13 GB of 16 GB VRAM, so a second Tandem-managed llama.cpp would not fit and stopping the user's server was out of bounds. Passing "done when": done in 12 s, clean diff. Impossible "done when" (`test 1 = 2`): fails plainly after the local attempts. GPU busy up to 99% (sysfs `gpu_busy_percent`; no radeontop/amdgpu_top on the host). VRAM peaked at 16,360 of 16,368 MiB: at 32k context this model sits at the edge of the card. Found and fixed: diffs included `__pycache__/*.pyc` (7c4d4ee). The model twice satisfied a contradictory check by gaming it (counter, special case): a "done when" proves only what it checks. |
+| Migration on a copy of `~/.tandem` | Copy without models (56 MB), DB via SQLite backup API, kill switch engaged and managed model off in the copy. New version opened it: 3 chats / 13 messages, 4 spaces, 17 tasks, 19 memories all there; schema v10 (no migration on this branch); audit chain verified intact. Copy left at `~/tandem-test-copy`. |
+
+Still to do: Flatpak build and install; real auto-update and rollback against the fake release server
+(AppImage and Flatpak); 30-minute soak; cleanup.
 
 ## Ask the user
 
