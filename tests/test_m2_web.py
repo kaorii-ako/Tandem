@@ -148,3 +148,17 @@ def test_anthropic_conversion_round_trips_raw_blocks_and_merges_results():
     assert [m["role"] for m in msgs] == ["user", "assistant", "user"]
     assert msgs[1]["content"] == raw  # thinking blocks passed back unchanged
     assert [b["tool_use_id"] for b in msgs[2]["content"]] == ["t1", "t2"]  # one user message, all results
+
+
+def test_local_model_errors_say_what_to_do():
+    import httpx
+    import openai
+
+    from tandem.models.local import _status_problem
+
+    def err(code, msg):
+        r = httpx.Response(code, request=httpx.Request("POST", "http://127.0.0.1:8080/v1/chat/completions"))
+        return openai.APIStatusError(msg, response=r, body=None)
+    assert "context window" in _status_problem(err(400, "request (40000 tokens) exceeds the available context size"))
+    assert "GPU memory" in _status_problem(err(500, '{"error":{"code":500,"message":"ggml_vulkan: OOM"}}'))
+    assert "HTTP 422" in _status_problem(err(422, "bad"))

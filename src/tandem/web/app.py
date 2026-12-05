@@ -975,8 +975,11 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
             if not threads_mod.get(conn, u, thread):
                 raise HTTPException(404, "no such chat")
             w, a = f"{w} AND thread_id = ?", [*a, thread]
+        limit = max(1, min(limit, 2000))
         msgs = [dict(r) for r in conn.execute(f"SELECT * FROM chat WHERE {w} ORDER BY id DESC LIMIT ?",
-                                              (*a, min(limit, 500)))][::-1]
+                                              (*a, limit + 1))][::-1]
+        more = len(msgs) > limit
+        msgs = msgs[1:] if more else msgs
         for m in msgs:
             if m.get("data"):
                 try:
@@ -984,7 +987,8 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
                 except ValueError:
                     m["data"] = None
         esc = _can_escalate(u)
-        return {"messages": msgs, "tasks": {m["task_id"]: _task_view(m["task_id"], esc) for m in msgs if m["task_id"]},
+        return {"messages": msgs, "more": more,
+                "tasks": {m["task_id"]: _task_view(m["task_id"], esc) for m in msgs if m["task_id"]},
                 "proposals": proposals_mod.pending(conn) if u.admin else [], "status": status(request)}
 
     def _check_scope(u: auth.User, scope: str | None) -> None:

@@ -791,6 +791,7 @@ body.empty .dock { position: sticky; }
 .agent-avatar .mark { width: 16px; height: 16px; }
 .agent-content { min-width: 0; }
 .reply { max-width: 100%; }
+.earlier { display: flex; justify-content: center; }
 body.killed .workspace { height: calc(100dvh - var(--top) - 48px); }
 
 @media (max-width: 900px) {

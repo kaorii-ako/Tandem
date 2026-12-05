@@ -464,7 +464,8 @@ def flows(p, s: Server, pub: Server, axe: str):
     check(page, "flow-update-card", axe)
     expect("9.9.0 is available" in card.inner_text() and card.locator("button:has-text('Update now')").count() == 1,
            "an update shows as a card with Update now")
-    expect(min(page.eval_on_selector_all(".card.update, .card.idea", "els => els.map(e => e.getBoundingClientRect().width)")) > 400,
+    widths = page.eval_on_selector_all(".card.update, .card.idea", "els => els.filter((e) => e.offsetParent).map((e) => e.getBoundingClientRect().width)")
+    expect(widths and min(widths) > 400,
            "idea and update cards use the full message width (not the avatar column)")
     card.locator("button:has-text('Tonight')").click()
     page.wait_for_selector(".card.update:has-text('Installs tonight')", timeout=5000)

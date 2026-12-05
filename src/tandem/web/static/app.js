@@ -287,7 +287,7 @@ function newChat({ keepSpace = false } = {}) {
 }
 
 async function openThread(id) {
-  S.thread = id; S.sig = "";
+  S.thread = id; S.sig = ""; S.limit = 80;
   store.set("thread", id);
   await refresh(true);
   const th = S.threads.find((t) => t.id === id) || (await loadThreads()).find((t) => t.id === id);
@@ -324,7 +324,7 @@ async function refresh(force = false) {
       if (force) renderChat(true);
       return;
     }
-    const d = await api(`/api/chat?thread=${S.thread}`);
+    const d = await api(`/api/chat?thread=${S.thread}&limit=${S.limit || 80}`);
     S.status = d.status; S.user = d.status.user || S.user;
     renderTop();
     const sig = JSON.stringify([d.messages.map((m) => m.id), Object.values(d.tasks).map((t) => [t.status, t.updated_at, t.run?.steps, t.applied, t.discarded, JSON.stringify(t.criteria)]),
@@ -348,6 +348,14 @@ async function refresh(force = false) {
 
 const updateSig = (u) => (u ? JSON.stringify([u.available, u.skipped, u.when, u.installable, u.news?.at]) : "");
 
+async function showEarlier() {
+  const first = $("#convo").children[1];  // keep the oldest visible message where it is on screen
+  const top = first?.getBoundingClientRect().top;
+  S.limit = (S.limit || 80) + 200;
+  await refresh(true);
+  if (first?.isConnected) scrollBy(0, first.getBoundingClientRect().top - top);
+}
+
 function renderChat(resetScroll) {
   const box = $("#convo");
   const d = S.data;
@@ -358,6 +366,7 @@ function renderChat(resetScroll) {
   if (empty) { renderEmpty(); renderTray(); return; }
   const atBottom = innerHeight + scrollY >= document.documentElement.scrollHeight - 140;
   const out = [];  // [key, signature, build]: only entries whose signature changed are rebuilt
+  if (d.more) out.push(["more", String(d.messages[0]?.id), () => h("div", { class: "earlier" }, btn("Show earlier messages", "quiet", showEarlier))]);
   const items = [...d.messages.map((m) => ({ at: m.created_at, m })), ...local.map((c, i) => ({ at: c.at, c, i }))]
     .sort((a, b) => a.at.localeCompare(b.at));
   for (const it of items) {
