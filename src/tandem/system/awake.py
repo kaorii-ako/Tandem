@@ -1,11 +1,12 @@
 """Keep the computer awake while Tandem works: hold an OS sleep inhibitor only while tasks run."""
+import os
 import shutil
 import subprocess
 
-COMMANDS = [  # first one installed wins
+COMMANDS = [  # first one installed wins; each also ends when Tandem does, even if it is killed
     ["systemd-inhibit", "--what=idle:sleep", "--who=Tandem", "--why=Tandem is working on a task", "--mode=block",
-     "sleep", "infinity"],
-    ["caffeinate", "-i"],  # macOS
+     "tail", "--pid={pid}", "-f", "/dev/null"],
+    ["caffeinate", "-i", "-w", "{pid}"],  # macOS
 ]
 
 
@@ -21,6 +22,7 @@ class Awake:
         if want and not self.held:
             cmd = next((c for c in self.commands if shutil.which(c[0])), None)
             if cmd:
+                cmd = [a.replace("{pid}", str(os.getpid())) for a in cmd]
                 self.proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                              stderr=subprocess.DEVNULL)
         elif not want and self.proc:
