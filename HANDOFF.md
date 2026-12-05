@@ -138,6 +138,13 @@ Results (2026-12-05):
 
 | Health and backups, by hand | On the 7790 test service: checks showed the RX 6800 XT (16 GB), 564 GB free, podman, model answering. Back up now → 168 KB zip, downloaded through the page. Make a report → zip downloaded. Restore → the service exited, the next start put the backup in place before opening the database (`restore_done` logged, audit chain ok, old data in `before-restore-*`). No page errors. |
 
+**Cleanup done:** test Flatpak uninstalled (and its `tandem-origin` remote and override), test AppImages and
+bundles deleted, every test service, window and the fake release server stopped (by PID; your Tandem on 7777 and
+llama-server on 8080 untouched), and the app-menu entry put back to your `~/Downloads/Tandem-1.0.2-x86_64.AppImage`.
+Left for you to look at: `~/tandem-test-home` (test data folders: `fp` Flatpak, `upd` AppImage update, backups,
+reports, `before-restore-*`, window screenshots in `fpshots`), `~/tandem-test-copy` (the migration copy) and
+`~/tandem-test-build` (6.3 GB of build trees; safe to delete).
+
 ## Section 4: built and skipped
 
 - Built: tray + notifications (12), health panel, backup / restore, chat export, report a problem (20), long-chat
