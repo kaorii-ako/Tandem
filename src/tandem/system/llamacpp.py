@@ -284,7 +284,7 @@ def running_pid(port: int) -> int | None:
         pid = int(pid_file(port).read_text())
     except (OSError, ValueError):
         return None
-    return pid if procs.pid_alive(pid) else None
+    return pid if procs.pid_runs(pid, "llama-server") else None
 
 
 def server_args(binary: Path, model: Path, port: int, alias: str, *, ctx: int, gpu_layers: int | None = None,

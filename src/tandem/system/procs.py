@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from pathlib import Path
 import signal
 import subprocess
 import time
@@ -47,6 +48,16 @@ def pid_alive(pid: int | None) -> bool:
         return True
     except OSError:
         return False
+
+
+def pid_runs(pid: int | None, name: str) -> bool:
+    """`pid` is alive and still the program we started (a stale pid file can point at a reused pid)."""
+    if not pid_alive(pid):
+        return False
+    try:
+        return name in Path(f"/proc/{pid}/cmdline").read_bytes().decode(errors="replace")
+    except OSError:  # shortcut: no /proc (Windows, macOS) means we trust the pid; check the image name if it bites
+        return not Path("/proc/self").exists()
 
 
 def _taskkill(pid: int, force: bool, wait: bool) -> None:

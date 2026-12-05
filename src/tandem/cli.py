@@ -203,7 +203,7 @@ def cmd_init(a) -> int:
                                     daily_usd=cfg.budget.daily_usd, per_task_usd=cfg.budget.per_task_usd))
     path = config.save(new)
     audit.log(conn, "human:cli", "config_written", {"path": str(path), "local_model": model, "claude": claude})
-    print(f"\nWrote {path}\nNext: tandem up   (dashboard at http://127.0.0.1:{new.daemon.port})")
+    print(f"\nWrote {path}\nNext: tandem app")
     return 0
 
 
@@ -253,7 +253,7 @@ def _init_managed(a, cfg, info) -> int:
     final.local.ctx = new.local.ctx
     path = config.save(final)
     audit.log(_conn(cfg), "human:cli", "config_written", {"path": str(path), "local_model": name, "managed": True})
-    print(f"\nWrote {path}\nNext: tandem up   (dashboard at http://127.0.0.1:{final.daemon.port})"
+    print(f"\nWrote {path}\nNext: tandem app"
           + ("" if a.claude is False else "\nClaude (optional): tandem claude login"))
     return 0
 
@@ -271,6 +271,7 @@ def cmd_up(a) -> int:
         print(f"a Tandem daemon is already running (pid {killswitch.daemon_pid() or '?'})")
         return 1
     killswitch.pid_file().unlink(missing_ok=True)
+    (config.home() / "daemon.port").write_text(str(port))  # so `tandem stop` finds an `up --port` service
     conn = _conn(cfg)
     from .notify import Notifier
     from .proposals import Proposer
@@ -296,29 +297,39 @@ def cmd_up(a) -> int:
     server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning",
                                            proxy_headers=cfg.public.enabled, forwarded_allow_ips="127.0.0.1"))
     app.state.quit = lambda: setattr(server, "should_exit", True)  # "Quit Tandem" in the app's menu
-    where = "" if cfg.configured else "/onboarding"
-    print(f"Tandem at http://127.0.0.1:{port}{where}   (Ctrl+C stops; `tandem kill` halts agents)")
+    opener = f"`tandem app{'' if port == cfg.daemon.port else f' --port {port}'}`"
+    print(f"Tandem is running on 127.0.0.1:{port}. Open it with {opener}, or add --link for a browser link."
+          "   (Ctrl+C stops; `tandem kill` halts agents)")
 
     async def main():
         from .system import llamacpp
         from .tools.mcp import McpHub
-        if cfg.local.managed:
-            print(f"starting managed llama.cpp with {cfg.local.model}...")
-            try:
-                await asyncio.to_thread(llamacpp.ensure_running, cfg)
-            except Exception as e:  # keep the dashboard up so the user can fix it
-                print(f"  could not start llama.cpp: {e}")
-                audit.log(conn, "daemon", "llamacpp_failed", {"error": str(e)[:500]})
         hub = McpHub(cfg.mcp_servers, conn)
-        daemon.mcp_tools = await hub.start()
-        daemon.build()
         stop = asyncio.Event()
-        d = asyncio.create_task(daemon.run(stop))
+
+        async def boot():  # the window can open while a big model loads (that can take minutes)
+            if cfg.local.managed:
+                print(f"starting managed llama.cpp with {cfg.local.model}...")
+                try:
+                    await asyncio.to_thread(llamacpp.ensure_running, cfg)
+                except Exception as e:  # keep the app up so the user can fix it
+                    print(f"  could not start llama.cpp: {e}")
+                    audit.log(conn, "daemon", "llamacpp_failed", {"error": str(e)[:500]})
+            if stop.is_set():
+                return
+            daemon.mcp_tools = await hub.start()
+            daemon.build()
+            await daemon.run(stop)
+
+        d = asyncio.create_task(boot())
         try:
             await server.serve()
         finally:
             stop.set()
-            await d
+            try:
+                await asyncio.wait_for(d, 30)
+            except (asyncio.TimeoutError, asyncio.CancelledError):
+                pass
             await hub.close()
             if cfg.local.managed:
                 llamacpp.stop_all(daemon.cfg)
@@ -932,7 +943,11 @@ def cmd_stop(a) -> int:
     """Quit the background service cleanly (what "Quit Tandem" in the app's menu does)."""
     import httpx
     cfg = config.load()
-    port = a.port or cfg.daemon.port
+    try:
+        running = int((config.home() / "daemon.port").read_text())
+    except (OSError, ValueError):
+        running = None
+    port = a.port or running or cfg.daemon.port
     tok = config.home() / "token"
     if not tok.exists():
         print("Tandem is not running")
