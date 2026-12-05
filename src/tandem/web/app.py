@@ -9,6 +9,7 @@ can't read your chats or take the token out of a page.
 from __future__ import annotations
 
 import asyncio
+import html
 import json
 import os
 import re
@@ -360,6 +361,13 @@ def admin_only(method: str, path: str) -> bool:
 
 def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
     app = FastAPI(title="Tandem", docs_url=None, redoc_url=None, openapi_url=None)
+
+    @app.exception_handler(config_mod.Problem)
+    async def problem(request: Request, e: config_mod.Problem):
+        if request.url.path.startswith("/api/"):
+            return JSONResponse({"error": str(e)}, status_code=503)
+        return HTMLResponse(LOCKED.replace("<h1>Tandem is running</h1>", "<h1>Tandem needs a fix</h1>")
+                            .split("<p>")[0] + f"<p>{html.escape(str(e))}</p>", status_code=503)
     app.state.conn, app.state.daemon = conn, daemon
     tok = token()
     pub = config_mod.load().public  # read once: switching modes needs a restart

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import signal
 import time
@@ -160,10 +161,15 @@ class Daemon:
                     else:
                         self.killed = False
                 if not self.killed:
-                    if time.time() - last_requeue > 60:
-                        last_requeue = time.time()
-                        await self.requeue_held()
-                    self._spawn()
+                    try:
+                        if time.time() - last_requeue > 60:
+                            last_requeue = time.time()
+                            await self.requeue_held()
+                        self._spawn()
+                    except Exception as e:  # one bad pass (a locked or full disk) must not stop every agent for good
+                        with contextlib.suppress(Exception):
+                            audit.log(self.conn, "daemon", "daemon_error", {"error": repr(e)[:500]})
+                        await asyncio.sleep(2)
                 self.awake.set(self.cfg.daemon.keep_awake and bool(self.running))
                 self._wake.clear()
                 try:

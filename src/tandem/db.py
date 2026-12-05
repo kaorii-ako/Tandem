@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .config import home
+from .config import Problem, home
 
 from . import resources
 
@@ -189,7 +189,12 @@ def connect(path: Path | str | None = None, embed_dim: int = 768) -> Conn:
     conn = sqlite3.connect(path, timeout=BUSY_MS / 1000, isolation_level=None,
                            check_same_thread=False, factory=Conn, cached_statements=0)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL")
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+    except sqlite3.DatabaseError as e:
+        conn.close()
+        raise Problem(f"Tandem's database {path} can't be opened ({e}). Move it somewhere else to start with an "
+                      "empty one, or restore a backup of it.") from None
     conn.execute("PRAGMA foreign_keys=ON")
     conn.execute(f"PRAGMA busy_timeout={BUSY_MS}")
     try:
@@ -202,6 +207,10 @@ def connect(path: Path | str | None = None, embed_dim: int = 768) -> Conn:
         conn.has_vec = False
     with tx(conn):
         version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if version > VERSION:
+            raise Problem(f"Tandem's database {path} was last used by a newer version of Tandem (format {version}; "
+                          f"this one reads up to {VERSION}). Update Tandem, or restore the backup taken before it "
+                          "updated.")
         if version == 0:
             _init(conn)
             version = 1

@@ -1159,6 +1159,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     a = build_parser().parse_args(argv)
+    try:
+        return _main(a)
+    except config.Problem as e:
+        print(f"tandem: {e}", file=sys.stderr)
+        return 2
+
+
+def _main(a) -> int:
     from .vault import load_into_env
     cfg = config.load()
     excluded = set()
