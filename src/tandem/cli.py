@@ -159,7 +159,44 @@ def _print_detect(info: dict) -> None:
 def cmd_doctor(a) -> int:
     import asyncio
     from .system import detect
-    _print_detect(asyncio.run(detect.detect(config.load().claude.api_key_env)))
+    cfg = config.load()
+    _print_detect(asyncio.run(detect.detect(cfg.claude.api_key_env)))
+    from . import care
+    checks, _ = care.check(cfg)
+    print()
+    for c in checks:
+        print(f"  {'ok ' if c['ok'] else 'FIX'}  {c['title']}: {c['detail']}")
+    return 0 if all(c["ok"] for c in checks) else 1
+
+
+def cmd_backup(a) -> int:
+    from . import care
+    p = care.backup()
+    print(f"Backed up chats, spaces, memory and settings to {p}\nIt holds your saved keys: keep it private.")
+    return 0
+
+
+def cmd_restore(a) -> int:
+    from . import care
+    try:
+        care.stage_restore(Path(a.file).expanduser())
+    except ValueError as e:
+        print(e)
+        return 1
+    if killswitch.daemon_pid():
+        print("Restore is ready. It takes effect when Tandem next starts: tandem stop, then tandem app.")
+        return 0
+    old = care.finish_restore()
+    print(f"Restored. What it replaced is in {old}.")
+    return 0
+
+
+def cmd_report(a) -> int:
+    from . import care
+    checks, hw = care.check(config.load())
+    p = care.report(checks, hw)
+    print(f"Report saved to {p}\nIt has no chats, memory, keys or tokens. Attach it to an issue at "
+          "https://github.com/kaorii-ako/Tandem/issues")
     return 0
 
 
@@ -272,7 +309,13 @@ def cmd_up(a) -> int:
         return 1
     killswitch.pid_file().unlink(missing_ok=True)
     (config.home() / "daemon.port").write_text(str(port))  # so `tandem stop` finds an `up --port` service
+    from . import care
+    if old := care.finish_restore():
+        print(f"restored a backup; what it replaced is in {old}")
+        cfg = config.load()
     conn = _conn(cfg)
+    if old:
+        audit.log(conn, "human", "restore_done", {"replaced": str(old)})
     from .notify import Notifier
     from .proposals import Proposer
     from .scheduler import Scheduler
@@ -339,7 +382,7 @@ def cmd_up(a) -> int:
         asyncio.run(main())
     finally:
         lock.release()
-    return 0
+    return 75 if (config.home() / "restore" / "tandem.db").is_file() else 0  # non-zero: the service manager restarts us
 
 
 def cmd_approvals(a) -> int:
@@ -1115,8 +1158,18 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--local-only", dest="claude", action="store_false")
     s.set_defaults(fn=cmd_init)
 
-    s = sub.add_parser("doctor", help="show what Tandem detects on this machine")
+    s = sub.add_parser("doctor", help="show what Tandem detects on this machine and what needs fixing")
     s.set_defaults(fn=cmd_doctor)
+
+    s = sub.add_parser("backup", help="save chats, spaces, memory and settings to a zip (not models)")
+    s.set_defaults(fn=cmd_backup)
+
+    s = sub.add_parser("restore", help="put a backup zip back (takes effect at the next start)")
+    s.add_argument("file")
+    s.set_defaults(fn=cmd_restore)
+
+    s = sub.add_parser("report", help="make a zip for a bug report: version, system, checks, logs; no secrets")
+    s.set_defaults(fn=cmd_report)
 
     s = sub.add_parser("up", help="start the daemon and dashboard")
     s.add_argument("--port", type=int)

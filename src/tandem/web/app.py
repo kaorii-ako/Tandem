@@ -16,18 +16,20 @@ import os
 import re
 import secrets
 import shutil
+import sqlite3
 import subprocess
+import threading
 import time
 from pathlib import Path
 
 import httpx
 import yaml
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from .. import audit, auth, permissions, config as config_mod
+from .. import audit, auth, care, permissions, config as config_mod
 from ..config import AutonomyRule, Price, home
 from ..db import now
 from ..system import detect as detect_mod
@@ -357,7 +359,7 @@ def save_profile(conn, detected: dict | None = None, probe: dict | None = None) 
 # Public mode: paths only admins may use (machine setup, money, accounts, the shared paper desk, oversight).
 ADMIN_ONLY = ("/onboarding", "/dashboard", "/api/onboarding", "/api/jobs", "/api/llama", "/api/claude", "/api/harness",
               "/api/models", "/api/settings", "/api/notify", "/api/connectors", "/api/stocks", "/api/audit",
-              "/api/proposals", "/api/kill/release", "/api/users", "/api/quit", "/api/update")
+              "/api/proposals", "/api/kill/release", "/api/users", "/api/quit", "/api/update", "/api/care")
 OPEN = {("GET", "/login"), ("POST", "/api/auth/login"), ("POST", "/api/auth/signup"), ("GET", "/api/auth/me")}
 COOKIE = "tandem_session"
 LOCAL_COOKIE = "tandem_local"
@@ -1989,6 +1991,68 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         if fn:
             fn()
         return {"quitting": bool(fn)}
+
+    # ---------- health, backups, problem reports ----------
+
+    async def _health():
+        return await asyncio.to_thread(care.check, config_mod.load())
+
+    @app.get("/api/care")
+    async def care_view():
+        checks, _ = await _health()
+        return {"checks": checks, "backups": care.listing()}
+
+    def _named(folder: Path, name: str, kind: str) -> Path:
+        p = folder / name
+        if not re.fullmatch(rf"tandem-{kind}-[\d-]+\.zip", name) or not p.is_file():
+            raise HTTPException(404, f"no such {kind}")
+        return p
+
+    @app.post("/api/care/backup")
+    def care_backup():
+        try:
+            p = care.backup()
+        except (OSError, sqlite3.Error) as e:
+            raise HTTPException(500, f"couldn't write the backup ({e}); check free disk space") from None
+        audit.log(conn, actor(), "backup_made", {"file": p.name, "bytes": p.stat().st_size})
+        return {"name": p.name, "size": p.stat().st_size}
+
+    @app.get("/api/care/backup/{name}")
+    def care_backup_get(name: str):
+        return FileResponse(_named(care.backups(), name, "backup"), media_type="application/zip", filename=name)
+
+    @app.post("/api/care/restore")
+    def care_restore(b: NameIn):
+        p = _named(care.backups(), b.name, "backup")
+        try:
+            care.stage_restore(p)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+        audit.log(conn, actor(), "restore_staged", {"file": p.name})
+        fn = getattr(app.state, "quit", None)
+        if fn:  # the app window starts the service again, which puts the backup in place before opening the database
+            threading.Timer(1, fn).start()
+        return {"restarting": bool(fn)}
+
+    @app.post("/api/care/report")
+    async def care_report():
+        checks, hw = await _health()
+        p = await asyncio.to_thread(care.report, checks, hw)
+        audit.log(conn, actor(), "report_made", {"file": p.name})
+        return {"name": p.name, "size": p.stat().st_size}
+
+    @app.get("/api/care/report/{name}")
+    def care_report_get(name: str):
+        return FileResponse(_named(home() / "reports", name, "report"), media_type="application/zip", filename=name)
+
+    @app.get("/api/threads/{thread_id}/export")
+    def thread_export(thread_id: str, request: Request):
+        th = threads_mod.get(conn, me(request), thread_id)
+        if not th:
+            raise HTTPException(404, "no such chat")
+        name = re.sub(r"[^\w -]+", "", th["title"]).strip()[:60] or "chat"
+        return Response(care.export_markdown(conn, th), media_type="text/markdown; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="{name}.md"'})
 
     # ---------- updates ----------
 

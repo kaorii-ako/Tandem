@@ -107,7 +107,7 @@ export const SECTIONS = [
   ["general", "General"], ["models", "Models", "admin"], ["memory", "Memory"], ["spaces", "Spaces and agents"],
   ["stocks", "Stocks", "admin"], ["alerts", "Alerts", "admin"], ["accounts", "Connected accounts", "admin"],
   ["folders", "Folders", "admin"], ["account", "Account", "public"], ["people", "People", "publicadmin"],
-  ["advanced", "Advanced", "admin"], ["shortcuts", "Keyboard shortcuts"]];
+  ["care", "Health and backups", "admin"], ["advanced", "Advanced", "admin"], ["shortcuts", "Keyboard shortcuts"]];
 
 export function visibleSections(u) {
   return SECTIONS.filter(([, , who]) => !who || (who === "admin" && u.admin) || (who === "public" && u.public)
@@ -124,7 +124,7 @@ export async function openSettings(jump) {
   fill(body, index, ...Object.values(boxes));
   const fillers = { general: fillGeneral, models: fillModels, memory: fillMemory, spaces: fillSpaces, stocks: fillStocks,
     alerts: fillAlerts, accounts: fillAccounts, folders: fillFolders, account: fillAccount, people: fillPeople,
-    advanced: fillAdvanced, shortcuts: fillShortcuts };
+    care: fillCare, advanced: fillAdvanced, shortcuts: fillShortcuts };
   const settings = u.admin ? await api("/api/settings").catch(() => null) : null;
   hooks.setSettings?.(settings);
   await Promise.all(secs.map(async ([id, t]) => {
@@ -265,6 +265,48 @@ function updatesRow(s, save, ok, err) {
     u.checked_at ? `checked ${ago(new Date(u.checked_at * 1000).toISOString())}` : "not checked yet"].filter(Boolean).join(" · ");
   return srow("Updates", desc || "Signed releases from GitHub; your data is backed up before each update.",
     h("div", { class: "inline" }, mode, btn("Check now", "quiet", check)));
+}
+
+// ---------- Health and backups ----------
+
+const FIX = { models: ["Open Models", () => jumpTo("models", true)], release: ["Let agents run", () => api("/api/kill/release", {}).then(() => hooks.refresh(true))] };
+const kb = (n) => n > 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.ceil(n / 1e3)} KB`;
+
+async function fillCare(box, s, reload) {
+  fill(box, head(box, titleOf("care")), note("Checking…"));
+  const d = await api("/api/care");
+  const err = errEl(), ok = okEl();
+  const act = (label, fn) => btn(label, "quiet", async (e) => {
+    const b = e.currentTarget;
+    b.disabled = true; err.textContent = ""; ok.textContent = "Working…";
+    try { await fn(); } catch (x) { err.textContent = x.message; ok.textContent = ""; }
+    finally { b.disabled = false; }
+  });
+  const link = (href, text) => h("a", { href, download: "" }, text);
+  const checks = d.checks.map((c) => srow(c.title, c.detail, h("div", { class: "inline" },
+    chip(c.ok ? "OK" : "Needs a look", c.ok ? "go" : "warn"),
+    c.fix && FIX[c.fix] ? btn(FIX[c.fix][0], "quiet", async () => { await FIX[c.fix][1](); reload(); }) : null)));
+  const backup = act("Back up now", async () => {
+    const b = await api("/api/care/backup", {});
+    reload();
+    say(`Backed up (${kb(b.size)})`);
+  });
+  const restore = (b) => act("Restore", async () => {
+    if (!confirm(`Restore ${b.name}? Chats, spaces, memory and settings go back to ${new Date(b.at * 1000).toLocaleString()}. What you have now is kept aside in your Tandem folder. Tandem restarts.`)) { ok.textContent = ""; return; }
+    const r = await api("/api/care/restore", { name: b.name });
+    ok.textContent = r.restarting ? "Restoring; Tandem restarts in a moment." : "Restore is ready; it takes effect when Tandem next starts.";
+  });
+  const report = act("Make a report", async () => {
+    const r = await api("/api/care/report", {});
+    fill(ok, "Report ready: ", link(`/api/care/report/${r.name}`, `download ${r.name}`), " (no chats, keys or tokens), then attach it to a ",
+      h("a", { href: "https://github.com/kaorii-ako/Tandem/issues/new", target: "_blank", rel: "noopener noreferrer" }, "new GitHub issue"), ".");
+  });
+  fill(box, head(box, titleOf("care")), ...checks,
+    srow("Backups", "Chats, spaces, memory, settings and saved keys; not models. Keep backup files private.", backup),
+    ...d.backups.slice(0, 5).map((b) => srow(new Date(b.at * 1000).toLocaleString(), kb(b.size),
+      h("div", { class: "inline" }, link(`/api/care/backup/${b.name}`, "Download"), restore(b)))),
+    srow("Report a problem", "A zip with the version, system details, these checks and recent logs, for a GitHub issue.", report),
+    ok, err);
 }
 
 // ---------- Models ----------

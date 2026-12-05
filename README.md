@@ -98,6 +98,16 @@ chat tells you. `tandem update --rollback` goes back to the version before the l
   for `flatpak update` and software stores is set up separately (see HANDOFF.md).
 - **Windows portable zip** and **from source**: the card says a new version exists and links to it; nothing is changed.
 
+## Health, backups and problem reports
+
+**Settings › Health and backups** shows what needs a look (local model not answering, no graphics card found,
+low disk, no podman, kill switch on), each with a fix button where there is one. **Back up now** saves your
+chats, spaces, memory, settings and saved keys (not models) to a zip in `~/.tandem/backups`; **Restore** puts one
+back and restarts Tandem, keeping what it replaced in `~/.tandem/before-restore-*`. **Make a report** builds a zip
+with the version, system details, those checks and recent logs, with no chats, keys or tokens, to attach to a
+GitHub issue. **Export this chat** in the menu saves the open chat as Markdown. From a terminal: `tandem doctor`,
+`tandem backup`, `tandem restore FILE`, `tandem report`.
+
 ## From source
 
 ```sh
@@ -456,7 +466,7 @@ Read the public-mode section of [THREAT_MODEL.md](THREAT_MODEL.md) before you ex
 
 ## Commands
 
-`init` `doctor` `up` `stop` `app` `update [--check|--rollback]` `selftest` `run` `team` `show` `status` `board` `kill [--release]` `approvals` `approve` `reject`
+`init` `doctor` `backup` `restore` `report` `up` `stop` `app` `update [--check|--rollback]` `selftest` `run` `team` `show` `status` `board` `kill [--release]` `approvals` `approve` `reject`
 `allow-claude` `diff` `apply` `discard` `proposals` `accept` `decline` `memory add|search|consolidate`
 `audit [--verify]` `models [pull]` `llama install|start|stop|status` `claude login|status|verify [--confirm-real-request]`
 `harness status|setup` `service install|uninstall|status` `notify status|test` `spaces`

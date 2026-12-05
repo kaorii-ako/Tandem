@@ -145,6 +145,7 @@ $("#menu-btn").addEventListener("click", (e) => popover(e.currentTarget, (el, cl
     { label: "Settings", icon: "gear", hint: "Ctrl ,", run: () => go("#settings") },
     { label: "Keyboard shortcuts", icon: "keyboard", run: () => go("#settings/shortcuts") },
   ];
+  if (S.thread) items.splice(2, 0, { label: "Export this chat", icon: "copy", run: () => { location.href = `/api/threads/${S.thread}/export`; } });
   if (S.user.public) items.push("sep", { heading: `Signed in as ${S.user.name}` },
     { label: "Sign out", icon: "out", run: async () => { await api("/api/auth/logout", {}).catch(() => {}); location.href = "/login"; } });
   if (S.user.admin && !S.user.public) items.push("sep", { label: "Quit Tandem", icon: "power", run: quit });
