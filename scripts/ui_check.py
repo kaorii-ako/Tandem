@@ -317,8 +317,11 @@ def flows(p, s: Server, pub: Server, axe: str):
     expect(failed.locator(".criteria li.failed").count() == 1, "the failed criterion is shown as failed")
     # 5. approve an L2 action
     open_app(page, s, f"#chat/{th['Email Mr. Lee about lab partners']}")
+    page.evaluate("document.querySelector('#convo .msg.user').dataset.kept = '1'")
     page.click(".approval button:has-text('Approve')")
     page.wait_for_selector(".decided:has-text('Approved')")
+    expect(page.locator("#convo .msg.user[data-kept]").count() == 1,
+           "an update rebuilds only the card that changed (the rest of the chat is left alone)")
     expect(not s.api("/api/approvals"), "the approval is decided")
     # 6. allow Claude on a held task
     open_app(page, s, f"#chat/{th['Plan the robotics fundraiser budget']}")
