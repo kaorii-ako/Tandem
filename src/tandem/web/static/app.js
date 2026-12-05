@@ -154,6 +154,7 @@ $("#menu-btn").addEventListener("click", (e) => popover(e.currentTarget, (el, cl
 async function quit() {
   if (!confirm("Quit Tandem? Every agent stops and the background service exits. Open Tandem again to start it.")) return;
   const r = await api("/api/quit", {}).catch((x) => ({ error: x.message }));
+  if (r.quitting) document.title = "Tandem has quit"; // the app window closes itself on this title
   document.body.replaceChildren(h("main", { class: "quit" }, mark("mark big"), h("h1", {}, r.quitting ? "Tandem has quit" : "Tandem is still running"),
     h("p", { class: "muted" }, r.quitting ? "You can close this window." : "This copy wasn't started by the app; stop it where you started it (tandem up).")));
 }

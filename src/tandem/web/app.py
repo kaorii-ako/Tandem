@@ -1566,6 +1566,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
                 "spent_today": round(cost.spent_today(conn), 4) if u.admin else None, "daily_cap": cfg.budget.daily_usd,
                 "counts": counts, "approvals": len(approvals_mod.pending(conn, u)),
                 "proposals": len(proposals_mod.pending(conn)) if u.admin else 0, "proactive": cfg.proactive.enabled,
+                "quiet": cfg.proactive.quiet_now(),
                 "update": updater.view() if u.admin else None,
                 "user": {"name": u.name, "admin": u.admin, "public": pub.enabled,
                          "own_model": bool(u.id and accounts_mod.get(conn, u.id))}}

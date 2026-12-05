@@ -121,6 +121,7 @@ def run(url: str, selftest: bool = False) -> int:
     view.setPage(page)
     win.setCentralWidget(view)
     page.titleChanged.connect(lambda t: win.setWindowTitle(t or "Tandem"))
+    page.titleChanged.connect(lambda t: t == "Tandem has quit" and not selftest and app.quit())
 
     settings = QSettings(str(data / "window.ini"), QSettings.Format.IniFormat)
     if not selftest and settings.value("geometry"):
@@ -265,6 +266,16 @@ def run(url: str, selftest: bool = False) -> int:
             raise SystemExit("TANDEM_WINDOW_WORKSPACE needs QT_QPA_PLATFORM=xcb")
         subprocess.run(["xprop", "-id", str(int(win.winId())), "-f", "_NET_WM_DESKTOP", "32c",
                         "-set", "_NET_WM_DESKTOP", str(int(workspace))], check=True)
+    if not selftest and not os.environ.get("TANDEM_NO_TRAY"):
+        from . import desktop, tray
+
+        def open_path(where: str):
+            if where:
+                view.page().runJavaScript(f"location.hash = {json.dumps(where)}")
+            win.showNormal() if win.isMinimized() else win.show()
+            win.raise_()
+            win.activateWindow()
+        tray.setup(app, win, QUrl(url).port() or 7777, desktop._token, open_path)
     view.load(QUrl(url))
     win.show()
     return app.exec()

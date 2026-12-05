@@ -71,6 +71,14 @@ front, and links to other sites open in your normal browser. The window talks to
 it starts if it isn't running (one per data folder). Closing the window leaves agents working; **Quit Tandem** in the menu (or `tandem stop`) stops the service. Your
 data lives in `~/.tandem` on Linux and macOS, `%APPDATA%\Tandem` on Windows (`TANDEM_HOME` overrides both).
 
+### Tray icon and notifications
+
+While the app window is open, Tandem sits in the tray (top bar on GNOME with the AppIndicator extension, the
+system tray on KDE and Windows): it shows whether agents are working and how many approvals wait, and has
+**Stop all agents** and **Quit Tandem**. Closing the window leaves Tandem and its agents running in the tray.
+New approvals and finished, failed or held tasks show as desktop notifications, except during quiet hours.
+Set `TANDEM_NO_TRAY=1` to go back to "closing the window closes the app".
+
 ### Updates
 
 Tandem checks its GitHub releases when it starts and every 6 hours after that. When a new version is out, a card
