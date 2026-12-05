@@ -450,6 +450,29 @@ def flows(p, s: Server, pub: Server, axe: str):
     page.wait_for_selector("#sheet[open] .detail .card.changes .decided:has-text('Discarded')", timeout=5000)
     expect(True, "Discard from Activity updates the card there")
     page.keyboard.press("Escape")
+    # 13b. an update offered: a card in the newest chat; Tonight schedules it; Settings shows the version
+    (s.home / "updates").mkdir(exist_ok=True)
+    (s.home / "updates" / "state.json").write_text(json.dumps({
+        "available": "9.9.0", "installable": True, "checked_at": time.time(),
+        "notes": "## What's new\n- Updates install themselves while Tandem is idle.\n- Calmer errors."}))
+    newest = s.api("/api/threads?limit=1")["threads"][0]["id"]
+    page.evaluate("localStorage.removeItem('tandem.space')")
+    open_app(page, s, f"#chat/{newest}")
+    card = page.locator(".card.update")
+    card.wait_for(timeout=8000)
+    card.scroll_into_view_if_needed()
+    check(page, "flow-update-card", axe)
+    expect("9.9.0 is available" in card.inner_text() and card.locator("button:has-text('Update now')").count() == 1,
+           "an update shows as a card with Update now")
+    expect(min(page.eval_on_selector_all(".card.update, .card.idea", "els => els.map(e => e.getBoundingClientRect().width)")) > 400,
+           "idea and update cards use the full message width (not the avatar column)")
+    card.locator("button:has-text('Tonight')").click()
+    page.wait_for_selector(".card.update:has-text('Installs tonight')", timeout=5000)
+    expect(True, "Tonight schedules the update and the card says when")
+    page.goto(f"{s.url}/app#settings")
+    page.wait_for_selector("#sheet[open] select[aria-label='Updates']")
+    expect("Version" in page.locator("#sheet[open]").inner_text(), "Settings shows the version and update mode")
+    page.keyboard.press("Escape")
     # 14. a non-admin in public mode: no admin-only sections or controls
     label[0] = "flows-public"
     page.goto(f"{pub.url}/login")

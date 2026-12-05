@@ -300,6 +300,12 @@ class DaemonCfg(Strict):
     keep_awake: bool = True  # block sleep while a task runs
 
 
+class UpdatesCfg(Strict):
+    """Updates from GitHub Releases. auto: install when Tandem is idle; ask: show a card; off: never check."""
+    mode: Literal["auto", "ask", "off"] = "auto"
+    check_hours: float = 6
+
+
 class Config(Strict):
     local: LocalCfg = LocalCfg()
     claude: ClaudeCfg = ClaudeCfg()
@@ -324,6 +330,7 @@ class Config(Strict):
     public: PublicCfg = PublicCfg()
     daemon: DaemonCfg = DaemonCfg()
     desktop: DesktopCfg = DesktopCfg()
+    updates: UpdatesCfg = UpdatesCfg()
 
     @property
     def configured(self) -> bool:

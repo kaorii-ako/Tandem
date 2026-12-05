@@ -71,6 +71,25 @@ front, and links to other sites open in your normal browser. The window talks to
 it starts if it isn't running (one per data folder). Closing the window leaves agents working; **Quit Tandem** in the menu (or `tandem stop`) stops the service. Your
 data lives in `~/.tandem` on Linux and macOS, `%APPDATA%\Tandem` on Windows (`TANDEM_HOME` overrides both).
 
+### Updates
+
+Tandem checks its GitHub releases when it starts and every 6 hours after that. When a new version is out, a card
+in your newest chat shows what changed, with **Update now**, **Tonight** (3 am) and **Skip this version**. In
+**Settings › General › Updates** you choose *Install when idle* (the default), *Ask me first* or *Don't check*,
+and can check by hand; `tandem update --check` and `tandem update` do the same from a terminal.
+
+Every release is signed. Tandem only trusts a release whose `latest.json` carries a valid Ed25519 signature from
+the project's key (the public half is built into the app) and only installs a file whose size and SHA-256 match
+it. It never updates while an agent is working or an approval is waiting. Before installing it backs up your
+database, makes the new version open a copy of it, then swaps the app and restarts. If the new version doesn't
+answer within two minutes, the previous version and the backed-up database are put back by themselves and the
+chat tells you. `tandem update --rollback` goes back to the version before the last update.
+
+- **AppImage** and the **Windows installer** update themselves.
+- **Flatpak**: the app installs a downloaded, verified bundle with `flatpak install --user`; a Flatpak repository
+  for `flatpak update` and software stores is set up separately (see HANDOFF.md).
+- **Windows portable zip** and **from source**: the card says a new version exists and links to it; nothing is changed.
+
 ## From source
 
 ```sh
@@ -429,7 +448,7 @@ Read the public-mode section of [THREAT_MODEL.md](THREAT_MODEL.md) before you ex
 
 ## Commands
 
-`init` `doctor` `up` `stop` `app` `selftest` `run` `team` `show` `status` `board` `kill [--release]` `approvals` `approve` `reject`
+`init` `doctor` `up` `stop` `app` `update [--check|--rollback]` `selftest` `run` `team` `show` `status` `board` `kill [--release]` `approvals` `approve` `reject`
 `allow-claude` `diff` `apply` `discard` `proposals` `accept` `decline` `memory add|search|consolidate`
 `audit [--verify]` `models [pull]` `llama install|start|stop|status` `claude login|status|verify [--confirm-real-request]`
 `harness status|setup` `service install|uninstall|status` `notify status|test` `spaces`

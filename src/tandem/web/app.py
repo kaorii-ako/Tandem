@@ -32,6 +32,7 @@ from ..config import AutonomyRule, Price, home
 from ..db import now
 from ..system import detect as detect_mod
 from ..system import probe as probe_mod
+from ..system import updater
 
 from .. import resources
 STATIC = resources.path("web", "static")
@@ -288,6 +289,11 @@ class SettingsIn(BaseModel):
     keep_awake: bool | None = None
     desktop: bool | None = None
     quiet_hours: str | None = None  # "22:00-08:00", or "" for none
+    updates: str | None = None  # auto | ask | off
+
+
+class UpdateIn(BaseModel):
+    when: str  # now | tonight | later (forget the plan) | skip (this version)
 
 
 def build_config(cur: config_mod.Config, s: SetupIn) -> config_mod.Config:
@@ -351,7 +357,7 @@ def save_profile(conn, detected: dict | None = None, probe: dict | None = None) 
 # Public mode: paths only admins may use (machine setup, money, accounts, the shared paper desk, oversight).
 ADMIN_ONLY = ("/onboarding", "/dashboard", "/api/onboarding", "/api/jobs", "/api/llama", "/api/claude", "/api/harness",
               "/api/models", "/api/settings", "/api/notify", "/api/connectors", "/api/stocks", "/api/audit",
-              "/api/proposals", "/api/kill/release", "/api/users", "/api/quit")
+              "/api/proposals", "/api/kill/release", "/api/users", "/api/quit", "/api/update")
 OPEN = {("GET", "/login"), ("POST", "/api/auth/login"), ("POST", "/api/auth/signup"), ("GET", "/api/auth/me")}
 COOKIE = "tandem_session"
 LOCAL_COOKIE = "tandem_local"
@@ -1197,7 +1203,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
                 "public_enabled": cfg.public.enabled,
                 "budget": cfg.budget.model_dump(), "harness": cfg.harness.model_dump(),
                 "autonomy": [a.model_dump() for a in cfg.autonomy], "proactive": cfg.proactive.enabled,
-                "quiet_hours": cfg.proactive.quiet_hours, "keep_awake": cfg.daemon.keep_awake, "desktop": cfg.desktop.enabled,
+                "quiet_hours": cfg.proactive.quiet_hours, "updates": cfg.updates.mode, "keep_awake": cfg.daemon.keep_awake, "desktop": cfg.desktop.enabled,
                 "claude_status": _claude_status(cfg), "harnesses": harness_mod.available(cfg),
                 "notify": {"channels": notify_mod.channels(cfg), "events": cfg.notify.events, **cfg.notify.model_dump()},
                 "connectors_cfg": cfg.connectors.model_dump(), "env": _env_status(cfg),
@@ -1262,6 +1268,10 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
                 cfg.proactive.quiet_hours = config_mod.ProactiveCfg.check_quiet(b.quiet_hours)
             except ValueError as e:
                 raise HTTPException(400, str(e))
+        if b.updates is not None:
+            if b.updates not in ("auto", "ask", "off"):
+                raise HTTPException(400, "updates must be auto, ask or off")
+            cfg.updates.mode = b.updates
         config_mod.save(cfg)
         audit.log(conn, actor(), "settings_changed", b.model_dump(exclude_none=True))
         if app.state.daemon:
@@ -1544,7 +1554,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         w, a = auth.visible(u)
         counts = dict(conn.execute(f"SELECT status, COUNT(*) FROM tasks WHERE parent_id IS NULL AND {w}"
                                    " GROUP BY status", a).fetchall())
-        return {"daemon": bool(app.state.daemon), "killed": killswitch.engaged(),
+        return {"version": resources.version(), "daemon": bool(app.state.daemon), "killed": killswitch.engaged(),
                 "running": len(app.state.daemon.running) if app.state.daemon else 0,
                 "local_model": cfg.local.model, "claude_model": cfg.claude.worker or None,
                 "provider": cfg.local.provider, "managed": cfg.local.managed, "harness": cfg.harness.local,
@@ -1552,6 +1562,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
                 "spent_today": round(cost.spent_today(conn), 4) if u.admin else None, "daily_cap": cfg.budget.daily_usd,
                 "counts": counts, "approvals": len(approvals_mod.pending(conn, u)),
                 "proposals": len(proposals_mod.pending(conn)) if u.admin else 0, "proactive": cfg.proactive.enabled,
+                "update": updater.view() if u.admin else None,
                 "user": {"name": u.name, "admin": u.admin, "public": pub.enabled,
                          "own_model": bool(u.id and accounts_mod.get(conn, u.id))}}
 
@@ -1973,6 +1984,39 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         if fn:
             fn()
         return {"quitting": bool(fn)}
+
+    # ---------- updates ----------
+
+    @app.get("/api/update")
+    def update_get():
+        return updater.view()
+
+    @app.post("/api/update/check")
+    async def update_check():
+        await asyncio.to_thread(updater.check)
+        return updater.view()
+
+    @app.post("/api/update/install")
+    def update_install(b: UpdateIn):
+        s = updater.state()
+        if not s.get("available") and b.when != "seen":
+            raise HTTPException(409, "there is no update to install")
+        if b.when in ("now", "tonight") and not s.get("installable"):
+            raise HTTPException(409, "this copy can't update itself; use the download link")
+        if b.when == "seen":  # the "updated" / "went back" note in the chat was read
+            updater.save_state(seen=(s.get("last_update") or {}).get("at"))
+            return updater.view()
+        when = {"now": "now", "tonight": updater.next_night(), "later": None, "skip": None}.get(b.when, ...)
+        if when is ...:
+            raise HTTPException(400, "when must be now, tonight, later, skip or seen")
+        updater.save_state(when=when, **({"skip": s["available"]} if b.when == "skip" else {}))
+        audit.log(conn, actor(), "update_scheduled", {"to": s["available"], "when": b.when})
+        d = app.state.daemon
+        if b.when == "now" and d:
+            d.holding = True
+            for t in list(d.running.values()):  # "Update now" stops agents cleanly; they resume after the restart
+                t.cancel()
+        return updater.view()
 
     # ---------- webhooks ----------
 

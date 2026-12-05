@@ -297,6 +297,8 @@ def cmd_up(a) -> int:
     server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning",
                                            proxy_headers=cfg.public.enabled, forwarded_allow_ips="127.0.0.1"))
     app.state.quit = lambda: setattr(server, "should_exit", True)  # "Quit Tandem" in the app's menu
+    from .system.updater import Updater
+    daemon.extras.append(Updater(daemon, app.state.quit, port).run())
     opener = f"`tandem app{'' if port == cfg.daemon.port else f' --port {port}'}`"
     print(f"Tandem is running on 127.0.0.1:{port}. Open it with {opener}, or add --link for a browser link."
           "   (Ctrl+C stops; `tandem kill` halts agents)")
@@ -930,13 +932,95 @@ def cmd_selftest(a) -> int:
         vec = bool(conn.has_vec)
         vec_version = conn.execute("SELECT vec_version()").fetchone()[0] if vec else None
         conn.close()
+    migrated = None
+    if a.db:  # the updater's check: this version opens (and migrates) a copy of the real database
+        try:
+            c = connect(a.db)
+            migrated = c.execute("PRAGMA user_version").fetchone()[0]
+            c.execute("SELECT COUNT(*) FROM tasks").fetchone()
+            c.close()
+        except Exception as e:
+            print(json.dumps({"version": resources.version(), "db_error": str(e)[:500]}))
+            return 1
     files = {f: resources.path(*f.split("/")).exists() for f in
              ("web/static/app.html", "web/static/app.js", "web/static/fonts/atkinson-next-latin.woff2", "schema.sql",
               "system/catalog.yaml", "agent/pi.Containerfile")}
     out = {"version": resources.version(), "frozen": resources.frozen(), "sqlite_vec": vec, "vec_version": vec_version,
-           "files": files, "home": str(config.home())}
+           "files": files, "home": str(config.home()), "db_format": migrated}
     print(json.dumps(out, indent=2))
     return 0 if vec and all(files.values()) else 1
+
+
+def cmd_update(a) -> int:
+    """Check GitHub for a newer Tandem; install it (or hand it to the running service, which waits for idle)."""
+    from .system import desktop, updater as up
+    port = a.port or _running_port() or config.load().daemon.port
+    try:
+        if a.finish:
+            return 0 if up.finish(a.pid, port) else 1
+        if a.rollback:
+            if up.state().get("pending") or not up.view()["can_rollback"]:
+                print("there is no earlier version to go back to (Tandem keeps one, after an update)")
+                return 1
+            running = desktop.up(port)
+            if running:
+                up._stop_service(port)
+            ok = up.rollback(why="you asked")
+            print(up.state().get("last_error"))
+            if running and ok and up.kind() == "appimage":
+                import subprocess
+                subprocess.Popen([os.environ["APPIMAGE"], "up", "--port", str(port)], **up._detached())
+            elif running:
+                print("start it again with `tandem app`")
+            return 0 if ok else 1
+        s = up.check()
+    except up.UpdateError as e:
+        print(e)
+        return 1
+    if s.get("error"):
+        print(s["error"])
+        return 1
+    if not s.get("available"):
+        print(f"Tandem {resources_version()} is the newest version")
+        return 0
+    print(f"Tandem {s['available']} is available (you have {resources_version()})")
+    if a.check:
+        return 0
+    if not s.get("installable"):
+        print("this copy can't update itself: " + {"source": "it runs from source; use git pull",
+                                                   "flatpak": "use your software store or `flatpak update`"}.get(
+            up.kind(), f"download it from https://github.com/{up.REPOSITORY}/releases/latest"))
+        return 0
+    if desktop.up(port):
+        import httpx
+        r = httpx.post(desktop.daemon_url(port) + "/api/update/install", json={"when": "now"},
+                       headers={"X-Tandem-Token": desktop._token()}, timeout=10)
+        print("Tandem will install it as soon as no agent is running" if r.status_code == 200 else r.text[:300])
+        return 0 if r.status_code == 200 else 1
+    try:
+        up.download()
+        pending = up.prepare(port)
+        finisher = up.swap(pending)
+    except up.UpdateError as e:
+        print(e)
+        return 1
+    if finisher:
+        import subprocess
+        subprocess.Popen(finisher, **up._detached())
+    print(f"installing Tandem {s['available']}; it will start again by itself")
+    return 0
+
+
+def resources_version() -> str:
+    from . import resources
+    return resources.version()
+
+
+def _running_port() -> int | None:
+    try:
+        return int((config.home() / "daemon.port").read_text())
+    except (OSError, ValueError):
+        return None
 
 
 def cmd_stop(a) -> int:
@@ -974,7 +1058,15 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(fn=cmd_window)
 
     s = sub.add_parser("selftest", help="check a packaged build: bundled files and the sqlite-vec extension")
+    s.add_argument("--db", type=Path, help=argparse.SUPPRESS)
     s.set_defaults(fn=cmd_selftest)
+    s = sub.add_parser("update", help="check for a new version of Tandem and install it")
+    s.add_argument("--check", action="store_true", help="only check, don't install")
+    s.add_argument("--rollback", action="store_true", help="go back to the version before the last update")
+    s.add_argument("--finish", action="store_true", help=argparse.SUPPRESS)
+    s.add_argument("--pid", type=int, help=argparse.SUPPRESS)
+    s.add_argument("--port", type=int)
+    s.set_defaults(fn=cmd_update)
     s = sub.add_parser("stop", help="quit the background service cleanly (agents stop; sandboxes are kept)")
     s.add_argument("--port", type=int)
     s.set_defaults(fn=cmd_stop)

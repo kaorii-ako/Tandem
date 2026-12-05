@@ -47,6 +47,7 @@ Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; Value
 [Run]
 Filename: "{app}\tandem.com"; Parameters: "service install"; Flags: runhidden waituntilterminated; Tasks: startup; StatusMsg: "Setting Tandem to start when you sign in..."
 Filename: "{app}\Tandem.exe"; Description: "Open Tandem"; Flags: postinstall nowait skipifsilent
+Filename: "{app}\tandem.com"; Parameters: "update --finish"; Flags: runhidden nowait; Check: WizardSilent
 
 [UninstallRun]
 Filename: "{app}\tandem.com"; Parameters: "stop"; Flags: runhidden waituntilterminated; RunOnceId: "StopTandem"

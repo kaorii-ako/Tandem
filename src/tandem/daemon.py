@@ -25,6 +25,7 @@ class Daemon:
         self.killed = killswitch.engaged()
         self.started = time.time()
         self.last_activity = time.time()
+        self.holding = False  # an update is about to restart Tandem: start nothing new
         self.extras: list = []  # scheduler, proposer: coroutines started alongside
         self.mcp_tools: list = []
         self._wake = asyncio.Event()
@@ -104,7 +105,7 @@ class Daemon:
 
     def _spawn(self) -> None:
         free = self.cfg.daemon.concurrency - len(self.running)
-        if free <= 0 or self.killed:
+        if free <= 0 or self.killed or self.holding:
             return
         for t in self.conn.execute("SELECT id FROM tasks WHERE status='queued' AND parent_id IS NULL AND id NOT IN (%s)"
                                    " ORDER BY created_at LIMIT ?" % ",".join("?" * len(self.running)),

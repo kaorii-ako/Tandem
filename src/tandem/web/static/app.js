@@ -328,7 +328,7 @@ async function refresh(force = false) {
     S.status = d.status; S.user = d.status.user || S.user;
     renderTop();
     const sig = JSON.stringify([d.messages.map((m) => m.id), Object.values(d.tasks).map((t) => [t.status, t.updated_at, t.run?.steps, t.applied, t.discarded, JSON.stringify(t.criteria)]),
-      d.proposals.map((p) => p.id), (S.local.get(KEY(S.thread)) || []).length]);
+      d.proposals.map((p) => p.id), (S.local.get(KEY(S.thread)) || []).length, updateSig(d.status.update)]);
     if (sig === S.sig && !force) return;
     S.sig = sig; S.data = d;
     renderChat(false);
@@ -345,6 +345,8 @@ async function refresh(force = false) {
   }
   $("#conn-note").hidden = true;
 }
+
+const updateSig = (u) => (u ? JSON.stringify([u.available, u.skipped, u.when, u.installable, u.news?.at]) : "");
 
 function renderChat(resetScroll) {
   const box = $("#convo");
@@ -370,7 +372,9 @@ function renderChat(resetScroll) {
   }
   // ideas are not about any one chat: show them in your newest chat only (they always wait in Activity too)
   if (!S.threads.length || S.threads[0].id === S.thread) {
-    for (const p of d.proposals) out.push([`p-${p.id}`, JSON.stringify(p), () => h("div", { class: "msg agent" }, cards.proposalCard(p))]);
+    for (const p of d.proposals) out.push([`p-${p.id}`, JSON.stringify(p), () => agentMessage(cards.proposalCard(p))]);
+    const u = d.status.update;
+    if (u && (u.news || (u.available && !u.skipped))) out.push(["update", updateSig(u), () => agentMessage(cards.updateCard(u))]);
   }
   reconcile(box, out);
   watchReplies();

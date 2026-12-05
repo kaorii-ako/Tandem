@@ -241,9 +241,30 @@ async function fillGeneral(box, s, reload) {
       srow("Desktop control", s.desktop ? "On: agents may ask to use the screen, mouse and keyboard; you approve each action" : "Off: agents can't see or touch your screen",
         btn(s.desktop ? "Turn off" : "Turn on", "quiet", () =>
           (s.desktop || confirm("Let agents ask to see your screen and use the mouse and keyboard? Each action still waits for your yes.")) && save({ desktop: !s.desktop }))),
+      updatesRow(s, save, ok, err),
       srow("Config file", h("code", { class: "path" }, s.config_path), null));
   }
   fill(box, head(box, "General"), ...parts.filter(Boolean), ok, err);
+}
+
+function updatesRow(s, save, ok, err) {
+  const u = hooks.status()?.update;
+  const mode = h("select", { "aria-label": "Updates" }, [["auto", "Install when idle"], ["ask", "Ask me first"], ["off", "Don't check"]]
+    .map(([v, t]) => h("option", { value: v, selected: s.updates === v }, t)));
+  mode.addEventListener("change", () => save({ updates: mode.value }));
+  const check = async () => {
+    ok.textContent = "Checking…"; err.textContent = "";
+    try {
+      const v = await api("/api/update/check", {});
+      ok.textContent = v.error ? "" : v.available ? `Tandem ${v.available} is available; see the card in your newest chat.` : `Tandem ${v.version} is the newest version.`;
+      err.textContent = v.error || "";
+      hooks.refresh(true);
+    } catch (x) { err.textContent = x.message; ok.textContent = ""; }
+  };
+  const desc = !u ? "" : [`Version ${u.version}`, u.available ? `${u.available} available` : null,
+    u.checked_at ? `checked ${ago(new Date(u.checked_at * 1000).toISOString())}` : "not checked yet"].filter(Boolean).join(" · ");
+  return srow("Updates", desc || "Signed releases from GitHub; your data is backed up before each update.",
+    h("div", { class: "inline" }, mode, btn("Check now", "quiet", check)));
 }
 
 // ---------- Models ----------
