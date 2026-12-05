@@ -148,6 +148,9 @@ def run(url: str, selftest: bool = False) -> int:
             conn = server.nextPendingConnection()
             conn.waitForReadyRead(300)
             asked = bytes(conn.readAll()).decode(errors="replace").strip()
+            if asked.startswith("shot:") and os.environ.get("TANDEM_WINDOW_DEBUG"):
+                view.grab().save(asked[5:])
+                return
             if asked and QUrl(asked).host() in LOCAL_HOSTS and (view.url().path() in ("", "/") or failures["n"]):
                 view.load(QUrl(asked))  # also when the window was showing an error
             win.showNormal() if win.isMinimized() else win.show()
@@ -215,6 +218,25 @@ def run(url: str, selftest: bool = False) -> int:
         beat.timeout.connect(check)
         beat.start(5000)
 
+    debug = os.environ.get("TANDEM_WINDOW_DEBUG")  # hidden: a folder for the window's own screenshots and load times
+    if debug and not selftest:
+        import time
+        started = time.monotonic()
+        shots = {"n": 0}
+
+        def record(ok: bool):
+            def save():
+                shots["n"] += 1
+                folder = Path(debug)
+                folder.mkdir(parents=True, exist_ok=True)
+                view.grab().save(str(folder / f"window-{shots['n']}.png"))
+                line = {"ok": ok, "at": time.time() - 0.8, "loaded_s": round(time.monotonic() - started - 0.8, 3), "url": view.url().toString(),
+                        "dpr": win.devicePixelRatioF(), "platform": app.platformName()}
+                with open(folder / "window.jsonl", "a") as f:
+                    f.write(json.dumps(line) + "\n")
+            QTimer.singleShot(800, save)
+        page.loadFinished.connect(record)
+
     result = {"ok": False}
     if selftest:
         def loaded(ok: bool):
@@ -236,6 +258,13 @@ def run(url: str, selftest: bool = False) -> int:
                 app.exit(1)
         QTimer.singleShot(60000, timeout)
 
+    workspace = os.environ.get("TANDEM_WINDOW_WORKSPACE")  # hidden, for testing: open on this 0-based X11 workspace
+    if workspace:
+        import subprocess
+        if app.platformName() != "xcb":
+            raise SystemExit("TANDEM_WINDOW_WORKSPACE needs QT_QPA_PLATFORM=xcb")
+        subprocess.run(["xprop", "-id", str(int(win.winId())), "-f", "_NET_WM_DESKTOP", "32c",
+                        "-set", "_NET_WM_DESKTOP", str(int(workspace))], check=True)
     view.load(QUrl(url))
     win.show()
     return app.exec()
