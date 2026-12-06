@@ -110,15 +110,16 @@ Still to do for auto-update:
 
 ## A* checklist
 
-- [ ] Every test and eval passes on Linux and Windows CI, with tests for everything added or fixed
-      (Linux local: yes; CI: not yet pushed)
+- [x] Every test and eval passes on Linux and Windows CI, with tests for everything added or fixed
+      (383 passed / 1 skipped locally; CI run 47598803002 green on ubuntu and windows)
 - [ ] No crash, traceback or blank screen a normal user can reach (first run, offline, no GPU, no model, corrupt
       or old database): config/DB done; first-run offline / no GPU still to walk through by hand
 - [x] Every error says what happened and what to do next (model server, config, database, onboarding, updates)
 - [x] Startup to usable window under 3 s on this desktop: 0.9–1.7 s (before and after)
 - [x] Kill switch, approvals, sandbox, "never real money": untouched or stronger (sandbox git dir, token-locked reads)
 - [x] `scripts/ui_check.py` passes at every width and theme, screenshots looked at
-- [ ] README and docs match the app (README › Updates added; docs/AUDIT.md written; final pass after section 4)
+- [x] README and docs match the app (both reviewers' doc mismatches fixed: migration trial AppImage-only,
+      Update now overrides approvals, beta channel documented)
 
 ## Real-desktop testing (section 5)
 
