@@ -49,6 +49,18 @@ def _looks_like_tool_json(text: str, names: set[str]) -> bool:
     return isinstance(obj, dict) and obj.get("name") in names
 
 
+def _status_problem(e: openai.APIStatusError) -> str:
+    """The server's own words are often a JSON blob; say what it means and what to do."""
+    body = str(getattr(e, "message", "") or e).lower()
+    if "context" in body and any(w in body for w in ("exceed", "too long", "too many", "size")):
+        return ("this task is longer than the local model's context window; start a new chat, or raise local.ctx in "
+                "tandem.yaml if your GPU has room")
+    if e.status_code >= 500:
+        return (f"the local model server failed (HTTP {e.status_code}); it may have run out of GPU memory. "
+                "Run `tandem llama start` to restart it, or lower local.ctx in tandem.yaml or pick a smaller model")
+    return f"the local model server refused the request (HTTP {e.status_code}): {str(e)[:200]}"
+
+
 class LocalClient:
     def __init__(self, cfg, base_url: str | None = None):
         key = os.environ.get(cfg.api_key_env, "") if cfg.api_key_env else ""
@@ -66,10 +78,17 @@ class LocalClient:
             kw["extra_body"] = {"chat_template_kwargs": {"enable_thinking": False}}
         try:
             r = await self.client.chat.completions.create(**kw)
-        except (openai.APIConnectionError, openai.APITimeoutError) as e:
-            raise Unavailable(f"local model server unreachable ({e.__class__.__name__})") from e
+        except openai.APITimeoutError as e:
+            raise Unavailable(f"the local model didn't answer within {self.cfg.timeout_s:g} s; it may be overloaded "
+                              "or still loading (if it's just slow, raise local.timeout_s in tandem.yaml)") from e
+        except openai.APIConnectionError as e:
+            raise Unavailable("the local model server isn't running at "
+                              f"{self.client.base_url}; start it (`tandem llama start` for a Tandem-managed model) and try again") from e
         except openai.NotFoundError as e:
-            raise Unavailable(f"model {model!r} not found on local server") from e
+            raise Unavailable(f"the local model server has no model called {model!r}; pick an installed one in "
+                              "Settings › Models (`tandem models` lists them)") from e
+        except openai.APIStatusError as e:
+            raise Unavailable(_status_problem(e)) from e
         if not r.choices:
             return Completion(malformed="empty response")
         m = r.choices[0].message

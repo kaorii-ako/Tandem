@@ -86,12 +86,23 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
       - name: SHA256SUMS
         run: cd dist && cat *.sha256 > SHA256SUMS && cat SHA256SUMS
+      - name: Sign (installed copies refuse anything else)
+        env:
+          TANDEM_UPDATE_SIGNING_KEY: ${{ secrets.TANDEM_UPDATE_SIGNING_KEY }}
+        run: |
+          pip install cryptography
+          TAG="${{ inputs.tag || github.ref_name }}"
+          git tag -l --format='%(contents)' "$TAG" > notes.md
+          python scripts/sign_release.py dist "$TAG" notes.md
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
@@ -100,4 +111,7 @@ jobs:
           files: |
             dist/Tandem-*
             dist/SHA256SUMS
+            dist/latest.json
+            dist/latest.json.sig
           generate_release_notes: true
+          prerelease: ${{ contains(inputs.tag || github.ref_name, '-') }}

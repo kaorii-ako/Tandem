@@ -7,7 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from evals.harness import make_cfg, make_ctx
-from tandem import approvals, auth, config, db, permissions, spaces, tasks
+from tandem import approvals, auth, config, db, killswitch, permissions, spaces, tasks
 from tandem.agent.loop import run_task, start_run
 from tandem.router import Route
 from tandem.tools.builtin import default_registry
@@ -309,10 +309,10 @@ def test_single_user_mode_is_unchanged(tmp_path):
     config.save(cfg)
     conn = db.connect(embed_dim=4)
     c = TestClient(create_app(conn))
-    assert c.get("/api/status").json()["user"] == {"name": "you", "admin": True, "public": False, "own_model": False}
-    assert c.post("/api/chat", json={"text": "x"}).status_code == 403  # no token
+    assert c.post("/api/chat", json={"text": "x"}).status_code == 401  # no token
     from tandem.web.app import token
     c.headers["X-Tandem-Token"] = token()
+    assert c.get("/api/status").json()["user"] == {"name": "you", "admin": True, "public": False, "own_model": False}
     tid = c.post("/api/chat", json={"text": "x"}).json()["task_id"]
     assert tasks.get(conn, tid)["owner_id"] is None
     assert c.post("/api/auth/login", json={"username": "a", "password": "b"}).status_code == 404
@@ -360,3 +360,12 @@ def test_review_fixes_for_shared_installs(setup, tmp_path):
     asyncio.run(Memory(conn).add("episodic", "alice diary entry", "run", "r", untrusted=False, owner_id=alice.id))
     p = Proposer(SimpleNamespace(conn=conn, cfg=cfg))
     assert "alice diary" not in p.context()
+
+
+def test_the_audit_log_names_the_signed_in_person(setup):
+    conn, _ = setup
+    c = client(conn, "alice")
+    assert c.post("/api/kill", json={}, headers={"host": "tandem.example.com"}).status_code == 200
+    ev = conn.execute("SELECT actor FROM audit_log WHERE event='kill_engaged' ORDER BY rowid DESC").fetchone()
+    assert ev["actor"] == "human:alice"
+    killswitch.release()

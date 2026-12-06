@@ -158,3 +158,32 @@ def test_tasks_refuse_folders_without_access(c, tmp_path):
     assert r.status_code == 400 and "Folder access" in r.json()["detail"]
     assert c.post("/api/settings/folders", json={"path": str(d), "level": "L0"}).status_code == 200
     assert c.post("/api/chat", json={"text": "read it", "scope": str(d)}).status_code == 200
+
+
+def test_a_broken_settings_file_or_database_is_explained_not_a_traceback(c, tmp_path, capsys):
+    from tandem import cli
+    good = config.config_path().read_text()
+    config.config_path().write_text(good + "\nnot_a_setting: 1\n")
+    assert cli.main(["status"]) == 2
+    err = capsys.readouterr().err
+    assert "settings file" in err and "not_a_setting" in err and "Traceback" not in err
+    r = c.get("/api/status")
+    assert r.status_code == 503 and "settings file" in r.json()["error"]
+    assert "settings file" in c.get("/app").text
+    config.config_path().write_text(good)
+
+    bad = tmp_path / "garbage.db"
+    bad.write_bytes(b"this is not sqlite" * 100)
+    with pytest.raises(config.Problem, match="can't be opened"):
+        db.connect(bad, embed_dim=4)
+    newer = tmp_path / "newer.db"
+    db.connect(newer, embed_dim=4).execute(f"PRAGMA user_version={db.VERSION + 1}")
+    with pytest.raises(config.Problem, match="newer version"):
+        db.connect(newer, embed_dim=4)
+
+
+def test_settings_are_written_atomically(tmp_path):
+    p = tmp_path / "t.yaml"
+    config.save(make_cfg(tmp_path, {}), p)
+    config.save(make_cfg(tmp_path, {}), p)
+    assert p.with_suffix(".yaml.bak").exists() and not list(tmp_path.glob(".t.yaml.*.tmp"))

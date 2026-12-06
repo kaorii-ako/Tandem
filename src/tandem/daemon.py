@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import signal
 import time
@@ -24,6 +25,7 @@ class Daemon:
         self.killed = killswitch.engaged()
         self.started = time.time()
         self.last_activity = time.time()
+        self.holding = False  # an update is about to restart Tandem: start nothing new
         self.extras: list = []  # scheduler, proposer: coroutines started alongside
         self.mcp_tools: list = []
         self._wake = asyncio.Event()
@@ -103,7 +105,7 @@ class Daemon:
 
     def _spawn(self) -> None:
         free = self.cfg.daemon.concurrency - len(self.running)
-        if free <= 0 or self.killed:
+        if free <= 0 or self.killed or self.holding:
             return
         for t in self.conn.execute("SELECT id FROM tasks WHERE status='queued' AND parent_id IS NULL AND id NOT IN (%s)"
                                    " ORDER BY created_at LIMIT ?" % ",".join("?" * len(self.running)),
@@ -160,10 +162,15 @@ class Daemon:
                     else:
                         self.killed = False
                 if not self.killed:
-                    if time.time() - last_requeue > 60:
-                        last_requeue = time.time()
-                        await self.requeue_held()
-                    self._spawn()
+                    try:
+                        if time.time() - last_requeue > 60:
+                            last_requeue = time.time()
+                            await self.requeue_held()
+                        self._spawn()
+                    except Exception as e:  # one bad pass (a locked or full disk) must not stop every agent for good
+                        with contextlib.suppress(Exception):
+                            audit.log(self.conn, "daemon", "daemon_error", {"error": repr(e)[:500]})
+                        await asyncio.sleep(2)
                 self.awake.set(self.cfg.daemon.keep_awake and bool(self.running))
                 self._wake.clear()
                 try:

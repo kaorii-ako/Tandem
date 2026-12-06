@@ -112,3 +112,24 @@ def test_held_tasks_resume_when_claude_returns(conn, tmp_path):
     assert asyncio.run(d.requeue_held()) == 1
     assert tasks.get(conn, tid)["status"] == "queued"
     assert tasks.get(conn, capped)["status"] == "held_for_claude"
+
+
+def test_one_failing_pass_does_not_stop_the_daemon_for_good(conn, tmp_path):
+    d, _ = make_daemon(conn, tmp_path, [fake.finish("done")])
+    real, fails = d._spawn, iter([True])
+
+    def flaky():
+        if next(fails, False):
+            raise OSError("database or disk is full")
+        real()
+    d._spawn = flaky
+    tid = tasks.create(conn, "after a hiccup")
+
+    async def go():
+        stop = asyncio.Event()
+        t = asyncio.create_task(d.run(stop))
+        await until(lambda: tasks.get(conn, tid)["status"] == "done")
+        stop.set()
+        await t
+    asyncio.run(go())
+    assert conn.execute("SELECT count(*) FROM audit_log WHERE event='daemon_error'").fetchone()[0] == 1

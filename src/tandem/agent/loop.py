@@ -348,7 +348,7 @@ def sandbox_for(ctx: Ctx, task: dict):
                              " ORDER BY r.started_at DESC LIMIT 1", (task["parent_id"],)).fetchone()
         if r:
             sb = sandbox_mod.Sandbox.from_ref(r[0])
-            sb.base = sandbox_mod._snapshot(sb.top, f"tandem: before {task['id']}")
+            sb.base = sandbox_mod._snapshot(sb.top, f"tandem: before {task['id']}", sb.git_dir)
             return sb
     return sandbox_mod.create(task["id"], task.get("scope_dir"))
 

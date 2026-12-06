@@ -162,3 +162,10 @@ def test_sysfs_finds_amd_gpu_and_skips_igpu(tmp_path, monkeypatch):
     monkeypatch.setattr(detect, "_run", lambda *a, **k: "")
     gpus = detect._sysfs_gpus(tmp_path)
     assert [(g["vendor"], g["vram_gb"]) for g in gpus] == [("amd", 16.0)]
+
+
+@pytest.mark.skipif(not Path("/proc/self").exists(), reason="needs /proc")
+def test_a_stale_llama_pid_file_never_points_at_another_process(tmp_path, monkeypatch):
+    monkeypatch.setattr(llamacpp, "root", lambda: tmp_path)
+    llamacpp.pid_file(8099).write_text(str(os.getpid()))  # alive, but this is pytest, not llama-server
+    assert llamacpp.running_pid(8099) is None and llamacpp.stop(8099) is False

@@ -2,43 +2,64 @@
 
 Every state-changing request needs the per-install token in X-Tandem-Token. Browsers can't add that
 header cross-origin without a CORS preflight we never answer, so other websites can't drive the API.
-The Host check blocks DNS-rebinding.
+The Host check blocks DNS-rebinding. Reads need the token too (header, or the cookie a one-time /open link sets),
+so other programs that can reach 127.0.0.1 (containers on the host network, other accounts on this computer)
+can't read your chats or take the token out of a page.
 """
 from __future__ import annotations
 
 import asyncio
+import contextvars
+import html
 import json
 import os
 import re
 import secrets
 import shutil
+import sqlite3
 import subprocess
+import threading
+import time
+import urllib.parse
 from pathlib import Path
 
 import httpx
 import yaml
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from .. import audit, auth, permissions, config as config_mod
+from .. import audit, auth, care, permissions, config as config_mod
 from ..config import AutonomyRule, Price, home
 from ..db import now
 from ..system import detect as detect_mod
 from ..system import probe as probe_mod
+from ..system import updater
 
 from .. import resources
 STATIC = resources.path("web", "static")
 MODEL_NAME = re.compile(r"^[\w.\-:/]{1,128}$")
 
 
+_actor = contextvars.ContextVar("actor", default="human:ui")
+
+
+def actor() -> str:
+    """Who the audit log names for this request: the signed-in account in public mode, else the local owner."""
+    return _actor.get()
+
+
 def token() -> str:
     p = home() / "token"
-    if not p.exists():
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(secrets.token_urlsafe(24))
-        p.chmod(0o600)
+    if p.exists() and len(p.read_text().strip()) >= 16:
+        return p.read_text().strip()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(f"token.{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(secrets.token_urlsafe(24))
+    os.replace(tmp, p)  # an empty or half-written token would disable the write check
     return p.read_text().strip()
 
 
@@ -271,6 +292,12 @@ class SettingsIn(BaseModel):
     keep_awake: bool | None = None
     desktop: bool | None = None
     quiet_hours: str | None = None  # "22:00-08:00", or "" for none
+    updates: str | None = None  # auto | ask | off
+    update_channel: str | None = None  # stable | beta
+
+
+class UpdateIn(BaseModel):
+    when: str  # now | tonight | later (forget the plan) | skip (this version)
 
 
 def build_config(cur: config_mod.Config, s: SetupIn) -> config_mod.Config:
@@ -334,9 +361,15 @@ def save_profile(conn, detected: dict | None = None, probe: dict | None = None) 
 # Public mode: paths only admins may use (machine setup, money, accounts, the shared paper desk, oversight).
 ADMIN_ONLY = ("/onboarding", "/dashboard", "/api/onboarding", "/api/jobs", "/api/llama", "/api/claude", "/api/harness",
               "/api/models", "/api/settings", "/api/notify", "/api/connectors", "/api/stocks", "/api/audit",
-              "/api/proposals", "/api/kill/release", "/api/users", "/api/quit")
+              "/api/proposals", "/api/kill/release", "/api/users", "/api/quit", "/api/update", "/api/care")
 OPEN = {("GET", "/login"), ("POST", "/api/auth/login"), ("POST", "/api/auth/signup"), ("GET", "/api/auth/me")}
 COOKIE = "tandem_session"
+LOCAL_COOKIE = "tandem_local"
+LOCKED = ("<!doctype html><meta charset=utf-8><title>Tandem</title><body style=\"font:16px system-ui;max-width:34em;"
+          "margin:15vh auto;padding:0 1em;background:#0e0e0f;color:#e8e8ea\"><h1>Tandem is running</h1>"
+          "<p>Open it from your app menu, or run <code>tandem app</code>. To use a browser instead, run "
+          "<code>tandem app --link</code> and open the link it prints. It works once, so other programs on "
+          "this computer can't read your workspace.</p>")
 CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; "
        "connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 
@@ -347,12 +380,20 @@ def admin_only(method: str, path: str) -> bool:
 
 def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
     app = FastAPI(title="Tandem", docs_url=None, redoc_url=None, openapi_url=None)
+
+    @app.exception_handler(config_mod.Problem)
+    async def problem(request: Request, e: config_mod.Problem):
+        if request.url.path.startswith("/api/"):
+            return JSONResponse({"error": str(e)}, status_code=503)
+        return HTMLResponse(LOCKED.replace("<h1>Tandem is running</h1>", "<h1>Tandem needs a fix</h1>")
+                            .split("<p>")[0] + f"<p>{html.escape(str(e))}</p>", status_code=503)
     app.state.conn, app.state.daemon = conn, daemon
     tok = token()
     pub = config_mod.load().public  # read once: switching modes needs a restart
     allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}", "127.0.0.1", "localhost", "testserver"}
     if pub.enabled:
         allowed_hosts |= {h for name in pub.hosts for h in (name, f"{name}:{port}", f"{name}:443")}
+    links: dict[str, float] = {}  # one-time /open codes -> expiry
     limiter = auth.Limiter()  # per username + address: 5 failures per 15 minutes
     ip_limiter = auth.Limiter(n=20)  # per address, across usernames: stops sweeps, spares a shared household IP
 
@@ -365,11 +406,20 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         writes = method not in ("GET", "HEAD") and not hook
         if not pub.enabled:
             request.state.user, request.state.csrf = auth.LOCAL, tok
+            if not (hook or path.startswith("/static/") or path == "/open"
+                    or secrets.compare_digest(request.headers.get("x-tandem-token", ""), tok)
+                    or secrets.compare_digest(request.cookies.get(LOCAL_COOKIE, ""), tok)):
+                if path.startswith("/api/"):
+                    return JSONResponse({"error": "open Tandem from its app, or run `tandem app --link`"},
+                                        status_code=401)
+                return HTMLResponse(LOCKED, status_code=401, headers={"Cache-Control": "no-store"})
             if writes and not secrets.compare_digest(request.headers.get("x-tandem-token", ""), tok):
                 return JSONResponse({"error": "missing or bad X-Tandem-Token"}, status_code=403)
         else:
             sess = auth.session(conn, request.cookies.get(COOKIE))
             request.state.user, request.state.csrf = sess if sess else (None, "")
+            if sess:
+                _actor.set(f"human:{sess[0].name}")
             if not sess and not (hook or path.startswith("/static/") or (method, path) in OPEN):
                 if path.startswith("/api/"):
                     return JSONResponse({"error": "sign in first"}, status_code=401)
@@ -395,6 +445,29 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
 
     def me(request: Request) -> auth.User:
         return request.state.user
+
+    @app.post("/api/local/link")
+    def local_link():
+        """A one-time link that signs this browser in (the token itself never goes on a command line)."""
+        if pub.enabled:
+            raise HTTPException(404)
+        for c in [c for c, t in links.items() if t < time.monotonic()]:
+            links.pop(c, None)
+        code = secrets.token_urlsafe(24)
+        links[code] = time.monotonic() + 120
+        return {"path": f"/open?code={code}"}
+
+    @app.get("/open")
+    def open_link(code: str = "", next: str = "/"):
+        if pub.enabled:
+            return RedirectResponse("/login")
+        expiry = links.pop(code, None)
+        if expiry is None or expiry < time.monotonic():
+            return HTMLResponse(LOCKED.replace("<h1>Tandem is running</h1>", "<h1>That link has expired</h1>"),
+                                status_code=401, headers={"Cache-Control": "no-store"})
+        resp = RedirectResponse(next if next.startswith("/") and not next.startswith("//") else "/", status_code=303)
+        resp.set_cookie(LOCAL_COOKIE, tok, httponly=True, samesite="strict", path="/", max_age=400 * 86400)
+        return resp
 
     @app.get("/")
     def root(request: Request):
@@ -656,7 +729,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
             res["embed_model"] = p.embed_model
             res["embed_dim"] = await probe_mod.embed_dim(p.base_url, p.embed_model, key)
         save_profile(conn, probe=res)
-        audit.log(conn, "human:ui", "model_probe", res)
+        audit.log(conn, actor(), "model_probe", res)
         return res
 
     @app.post("/api/onboarding/ollama/start")
@@ -673,7 +746,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
             from ..system.procs import spawn_kwargs
             subprocess.Popen([exe, "serve"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                              stdin=subprocess.DEVNULL, **spawn_kwargs(detached=True))
-            audit.log(conn, "human:ui", "ollama_started", {})
+            audit.log(conn, actor(), "ollama_started", {})
             for _ in range(40):
                 await asyncio.sleep(0.25)
                 try:
@@ -687,7 +760,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
     async def ollama_pull(p: PullIn):
         if not MODEL_NAME.match(p.model):
             raise HTTPException(400, "bad model name")
-        audit.log(conn, "human:ui", "ollama_pull", {"model": p.model})
+        audit.log(conn, actor(), "ollama_pull", {"model": p.model})
 
         async def stream():
             try:
@@ -715,7 +788,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
             jobs_mod.start("llama-start", cfg.local.model, lambda j: llamacpp.ensure_running(cfg, j))
         if app.state.daemon:
             app.state.daemon.reload()
-        audit.log(conn, "human:ui", "config_written", {"path": str(path), "local_model": cfg.local.model,
+        audit.log(conn, actor(), "config_written", {"path": str(path), "local_model": cfg.local.model,
                                                        "claude": bool(cfg.claude.worker),
                                                        "scopes": [a.model_dump() for a in cfg.autonomy]})
         return {"saved": str(path)}
@@ -768,14 +841,14 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
 
     @app.post("/api/llama/install")
     def llama_install():
-        audit.log(conn, "human:ui", "llamacpp_install", {})
+        audit.log(conn, actor(), "llamacpp_install", {})
         return _job("llama-install", "llama.cpp", lambda j: llamacpp.install(j))
 
 
     @app.post("/api/llama/download")
     def llama_download(b: NameIn):
         e = _entry(b.name)
-        audit.log(conn, "human:ui", "model_download", {"repo": e["repo"], "file": e["file"]})
+        audit.log(conn, actor(), "model_download", {"repo": e["repo"], "file": e["file"]})
         return _job("download", e["name"], lambda j: llamacpp.download_model(e, j))
 
     @app.post("/api/llama/start")
@@ -792,7 +865,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
             return {"base_url": f"http://127.0.0.1:{tmp.local.port}/v1", "model": chat["name"],
                     "embed_base_url": f"http://127.0.0.1:{tmp.local.embed_port}/v1" if emb else "",
                     "embed_model": emb["name"] if emb else "", "embed_dim": emb["dim"] if emb else None}
-        audit.log(conn, "human:ui", "llamacpp_start", {"model": chat["name"]})
+        audit.log(conn, actor(), "llamacpp_start", {"model": chat["name"]})
         return _job("llama-start", chat["name"], run)
 
     @app.post("/api/llama/stop")
@@ -812,7 +885,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
             raise HTTPException(400, "Tandem does not manage Claude Code sign-in; use the official `claude` CLI")
         if b.kind not in ("account", "google"):
             raise HTTPException(400, "kind must be account or google")
-        audit.log(conn, "human:ui", "claude_login_started", {"kind": b.kind})
+        audit.log(conn, actor(), "claude_login_started", {"kind": b.kind})
         return _job("claude-login", b.kind, lambda j: claude_auth.login(b.kind, j))
 
     @app.post("/api/claude/verify")
@@ -822,7 +895,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
             if not c.confirm_real_request:
                 raise HTTPException(400, "confirm this real Claude Code request before continuing")
             from ..models.claude_code import verify_cli
-            return await verify_cli(cfg, conn, "human:ui")
+            return await verify_cli(cfg, conn, actor())
         cfg.claude.auth, cfg.claude.gcp_project = c.auth, c.gcp_project
         cfg.claude.gcp_workspace_id, cfg.claude.gcp_region = c.gcp_workspace_id, c.gcp_region or "global"
         why = claude_auth.unavailable(cfg)
@@ -836,7 +909,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
 
     @app.post("/api/harness/build-pi")
     def harness_build():
-        audit.log(conn, "human:ui", "harness_build", {"harness": "pi"})
+        audit.log(conn, actor(), "harness_build", {"harness": "pi"})
         return _job("build-pi", "pi", lambda j: harness_mod.build_pi_image(config_mod.load(), j))
 
     # ---------- dashboard ----------
@@ -906,8 +979,11 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
             if not threads_mod.get(conn, u, thread):
                 raise HTTPException(404, "no such chat")
             w, a = f"{w} AND thread_id = ?", [*a, thread]
+        limit = max(1, min(limit, 2000))
         msgs = [dict(r) for r in conn.execute(f"SELECT * FROM chat WHERE {w} ORDER BY id DESC LIMIT ?",
-                                              (*a, min(limit, 500)))][::-1]
+                                              (*a, limit + 1))][::-1]
+        more = len(msgs) > limit
+        msgs = msgs[1:] if more else msgs
         for m in msgs:
             if m.get("data"):
                 try:
@@ -915,7 +991,8 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
                 except ValueError:
                     m["data"] = None
         esc = _can_escalate(u)
-        return {"messages": msgs, "tasks": {m["task_id"]: _task_view(m["task_id"], esc) for m in msgs if m["task_id"]},
+        return {"messages": msgs, "more": more,
+                "tasks": {m["task_id"]: _task_view(m["task_id"], esc) for m in msgs if m["task_id"]},
                 "proposals": proposals_mod.pending(conn) if u.admin else [], "status": status(request)}
 
     def _check_scope(u: auth.User, scope: str | None) -> None:
@@ -1024,7 +1101,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
     def models_use(b: UseModelIn):
         """Switch Tandem's managed llama.cpp to a catalog model: download if needed, start, test, save."""
         e = _entry(b.name)
-        audit.log(conn, "human:ui", "model_switch", {"model": e["name"]})
+        audit.log(conn, actor(), "model_switch", {"model": e["name"]})
 
         def run(j):
             import asyncio as aio
@@ -1121,7 +1198,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
             raise HTTPException(400, "no such space")
         mem = app.state.daemon.memory if app.state.daemon else Memory(conn, None)
         mid = await mem.add("procedural" if b.procedural else "semantic", b.content.strip(), "user", "app",
-                            untrusted=False, private=b.private, actor="human:ui", space_id=sp["id"] if sp else None,
+                            untrusted=False, private=b.private, actor=actor(), space_id=sp["id"] if sp else None,
                             owner_id=u.id)
         return {"id": mid}
 
@@ -1134,7 +1211,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
                 "public_enabled": cfg.public.enabled,
                 "budget": cfg.budget.model_dump(), "harness": cfg.harness.model_dump(),
                 "autonomy": [a.model_dump() for a in cfg.autonomy], "proactive": cfg.proactive.enabled,
-                "quiet_hours": cfg.proactive.quiet_hours, "keep_awake": cfg.daemon.keep_awake, "desktop": cfg.desktop.enabled,
+                "quiet_hours": cfg.proactive.quiet_hours, "updates": cfg.updates.mode, "update_channel": cfg.updates.channel, "keep_awake": cfg.daemon.keep_awake, "desktop": cfg.desktop.enabled,
                 "claude_status": _claude_status(cfg), "harnesses": harness_mod.available(cfg),
                 "notify": {"channels": notify_mod.channels(cfg), "events": cfg.notify.events, **cfg.notify.model_dump()},
                 "connectors_cfg": cfg.connectors.model_dump(), "env": _env_status(cfg),
@@ -1199,8 +1276,17 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
                 cfg.proactive.quiet_hours = config_mod.ProactiveCfg.check_quiet(b.quiet_hours)
             except ValueError as e:
                 raise HTTPException(400, str(e))
+        if b.updates is not None:
+            if b.updates not in ("auto", "ask", "off"):
+                raise HTTPException(400, "updates must be auto, ask or off")
+            cfg.updates.mode = b.updates
+        if b.update_channel is not None:
+            if b.update_channel not in ("stable", "beta"):
+                raise HTTPException(400, "update_channel must be stable or beta")
+            cfg.updates.channel = b.update_channel
+            updater.save_state(checked_at=None)  # look at the other channel on the next pass
         config_mod.save(cfg)
-        audit.log(conn, "human:ui", "settings_changed", b.model_dump(exclude_none=True))
+        audit.log(conn, actor(), "settings_changed", b.model_dump(exclude_none=True))
         if app.state.daemon:
             app.state.daemon.reload()
         return settings_get()
@@ -1213,7 +1299,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         rest = [r for r in cfg.autonomy if os.path.realpath(os.path.expanduser(r.path)) != key]
         cfg.autonomy = rest if b.remove else [*rest, folder_rule(b.path, b.level)]
         config_mod.save(cfg)
-        audit.log(conn, "human:ui", "folder_access", {"path": key, "level": None if b.remove else b.level})
+        audit.log(conn, actor(), "folder_access", {"path": key, "level": None if b.remove else b.level})
         if app.state.daemon:
             app.state.daemon.reload()
         return settings_get()
@@ -1227,7 +1313,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         cfg = config_mod.load()
         if not cfg.connectors.google_client_id:
             raise HTTPException(400, "set connectors.google_client_id in the config file first")
-        audit.log(conn, "human:ui", "connector_login_started", {"account": "google"})
+        audit.log(conn, actor(), "connector_login_started", {"account": "google"})
         return _job("google-login", "google", lambda j: connectors_mod.google_login(cfg, j))
 
     # ---------- sections of the config the app can edit (never secrets: those go to the vault) ----------
@@ -1363,7 +1449,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         if b.accounts and not u.admin:
             raise HTTPException(403, "connected accounts belong to the admin")
         try:
-            return {"id": spaces_mod.create_space(conn, b.name, "human:ui", description=b.description,
+            return {"id": spaces_mod.create_space(conn, b.name, actor(), description=b.description,
                                                   scope_dir=b.scope or None, alert_events=b.alert_events,
                                                   accounts=b.accounts, user=u, kind=b.kind, tint=b.tint)}
         except ValueError as e:
@@ -1376,21 +1462,21 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         if b.accounts and not u.admin:
             raise HTTPException(403, "connected accounts belong to the admin")
         try:
-            spaces_mod.update_space(conn, s["id"], "human:ui", u, **b.model_dump())
+            spaces_mod.update_space(conn, s["id"], actor(), u, **b.model_dump())
         except ValueError as e:
             raise HTTPException(400, str(e))
         return _space(s["id"], request)
 
     @app.post("/api/spaces/{sid}/archive")
     def spaces_archive(sid: str, request: Request):
-        spaces_mod.archive_space(conn, _space(sid, request)["id"], "human:ui", me(request))
+        spaces_mod.archive_space(conn, _space(sid, request)["id"], actor(), me(request))
         return {"archived": True}
 
     @app.post("/api/spaces/{sid}/agents")
     def agents_create(sid: str, b: AgentIn, request: Request):
         s = _space(sid, request)
         try:
-            return {"id": spaces_mod.create_agent(conn, s["id"], "human:ui", user=me(request), **b.model_dump())}
+            return {"id": spaces_mod.create_agent(conn, s["id"], actor(), user=me(request), **b.model_dump())}
         except ValueError as e:
             raise HTTPException(400, str(e))
 
@@ -1398,21 +1484,21 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
     def agents_update(aid: str, b: AgentUpdate, request: Request):
         a = _agent(aid, request)
         try:
-            spaces_mod.update_agent(conn, a["id"], "human:ui", me(request), **b.model_dump())
+            spaces_mod.update_agent(conn, a["id"], actor(), me(request), **b.model_dump())
         except ValueError as e:
             raise HTTPException(400, str(e))
         return _agent(a["id"], request)
 
     @app.post("/api/agents/{aid}/run")
     def agents_run(aid: str, request: Request):
-        tid = spaces_mod.run_agent(conn, _agent(aid, request)["id"], "human:ui", me(request))
+        tid = spaces_mod.run_agent(conn, _agent(aid, request)["id"], actor(), me(request))
         if app.state.daemon:
             app.state.daemon.poke()
         return {"task": tid}
 
     @app.post("/api/agents/{aid}/delete")
     def agents_delete(aid: str, request: Request):
-        spaces_mod.delete_agent(conn, _agent(aid, request)["id"], "human:ui", me(request))
+        spaces_mod.delete_agent(conn, _agent(aid, request)["id"], actor(), me(request))
         return {"deleted": True}
 
     # ---------- stocks (paper trading only) ----------
@@ -1430,9 +1516,9 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
     def stocks_watch(b: SymbolIn):
         try:
             if b.remove:
-                desk_mod.remove_symbol(conn, b.symbol, "human:ui")
+                desk_mod.remove_symbol(conn, b.symbol, actor())
             else:
-                desk_mod.add_symbol(conn, b.symbol, "human:ui")
+                desk_mod.add_symbol(conn, b.symbol, actor())
         except ValueError as e:
             raise HTTPException(400, str(e))
         return {"watchlist": desk_mod.watchlist(conn)}
@@ -1440,7 +1526,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
     @app.post("/api/stocks/alerts")
     def stocks_alert(b: AlertIn):
         try:
-            return {"id": desk_mod.add_alert(conn, b.symbol, b.op, b.price, "human:ui")}
+            return {"id": desk_mod.add_alert(conn, b.symbol, b.op, b.price, actor())}
         except ValueError as e:
             raise HTTPException(400, str(e))
 
@@ -1449,13 +1535,13 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         n = conn.execute("UPDATE stock_alerts SET status='deleted' WHERE id=? AND status != 'deleted'", (aid,)).rowcount
         if not n:
             raise HTTPException(404, "no such alert")
-        audit.log(conn, "human:ui", "stock_alert_deleted", {"id": aid})
+        audit.log(conn, actor(), "stock_alert_deleted", {"id": aid})
         return {"deleted": True}
 
     @app.post("/api/stocks/run")
     async def stocks_run():
         async with httpx.AsyncClient(timeout=20, follow_redirects=True) as http:
-            sm = await desk_mod.daily(conn, _cfg(), http, actor="human:ui")
+            sm = await desk_mod.daily(conn, _cfg(), http, actor=actor())
         return {k: v for k, v in sm.items() if k != "rows"}
 
     @app.post("/api/stocks/enable")
@@ -1463,14 +1549,14 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         cfg = config_mod.load()
         cfg.stocks.enabled = b.enabled
         config_mod.save(cfg)
-        audit.log(conn, "human:ui", "settings_changed", {"stocks_enabled": b.enabled})
+        audit.log(conn, actor(), "settings_changed", {"stocks_enabled": b.enabled})
         if app.state.daemon:
             app.state.daemon.reload()
         return {"enabled": b.enabled}
 
     @app.post("/api/stocks/reset")
     def stocks_reset():
-        paper_mod.reset(conn, _cfg(), "human:ui")
+        paper_mod.reset(conn, _cfg(), actor())
         conn.execute("DELETE FROM kv WHERE key=?", (desk_mod.LAST_DAY,))
         return {"reset": True}
 
@@ -1481,7 +1567,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         w, a = auth.visible(u)
         counts = dict(conn.execute(f"SELECT status, COUNT(*) FROM tasks WHERE parent_id IS NULL AND {w}"
                                    " GROUP BY status", a).fetchall())
-        return {"daemon": bool(app.state.daemon), "killed": killswitch.engaged(),
+        return {"version": resources.version(), "daemon": bool(app.state.daemon), "killed": killswitch.engaged(),
                 "running": len(app.state.daemon.running) if app.state.daemon else 0,
                 "local_model": cfg.local.model, "claude_model": cfg.claude.worker or None,
                 "provider": cfg.local.provider, "managed": cfg.local.managed, "harness": cfg.harness.local,
@@ -1489,6 +1575,8 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
                 "spent_today": round(cost.spent_today(conn), 4) if u.admin else None, "daily_cap": cfg.budget.daily_usd,
                 "counts": counts, "approvals": len(approvals_mod.pending(conn, u)),
                 "proposals": len(proposals_mod.pending(conn)) if u.admin else 0, "proactive": cfg.proactive.enabled,
+                "quiet": cfg.proactive.quiet_now(),
+                "update": updater.view() if u.admin else None,
                 "user": {"name": u.name, "admin": u.admin, "public": pub.enabled,
                          "own_model": bool(u.id and accounts_mod.get(conn, u.id))}}
 
@@ -1560,9 +1648,9 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
             sandbox_mod.apply(sandbox_mod.Sandbox.from_ref(r["sandbox_ref"]), r["diff"] or "")
         except sandbox_mod.SandboxError as e:
             raise HTTPException(409, str(e))
-        audit.log(conn, "human:ui", "diff_applied", {"bytes": len(r["diff"] or "")}, task_id=task_id)
+        audit.log(conn, actor(), "diff_applied", {"bytes": len(r["diff"] or "")}, task_id=task_id)
         if failed:
-            audit.log(conn, "human:ui", "applied_despite_failed_criteria", {"failed": failed[:5]}, task_id=task_id)
+            audit.log(conn, actor(), "applied_despite_failed_criteria", {"failed": failed[:5]}, task_id=task_id)
         return {"applied": True}
 
     @app.post("/api/tasks/{task_id}/discard")
@@ -1570,7 +1658,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         _task(request, task_id)
         r = _sandboxed_run(task_id)
         sandbox_mod.Sandbox.from_ref(r["sandbox_ref"]).remove()
-        audit.log(conn, "human:ui", "sandbox_discarded", {}, task_id=task_id)
+        audit.log(conn, actor(), "sandbox_discarded", {}, task_id=task_id)
         return {"discarded": True}
 
     def _can_escalate(u: auth.User) -> bool:
@@ -1615,11 +1703,11 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
     def decide_proposal(pid: str, b: DecideIn):
         try:
             if b.approve:
-                tid = proposals_mod.accept(conn, pid, "human:ui", b.note)
+                tid = proposals_mod.accept(conn, pid, actor(), b.note)
                 if app.state.daemon:
                     app.state.daemon.poke()
                 return {"task": tid}
-            proposals_mod.reject(conn, pid, "human:ui", b.note)
+            proposals_mod.reject(conn, pid, actor(), b.note)
             return {"rejected": True}
         except ValueError as e:
             raise HTTPException(409, str(e))
@@ -1627,20 +1715,20 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
     @app.post("/api/kill")
     def kill(request: Request):  # anyone signed in may stop everything; only an admin can resume
         if app.state.daemon:
-            took = app.state.daemon.kill("dashboard", actor="human:ui")
+            took = app.state.daemon.kill("dashboard", actor=actor())
         else:
             killswitch.engage("dashboard")
-            audit.log(conn, "human:ui", "kill_engaged", {"reason": "dashboard"})
+            audit.log(conn, actor(), "kill_engaged", {"reason": "dashboard"})
             took = 0.0
         return {"killed": True, "seconds": round(took, 4)}
 
     @app.post("/api/kill/release")
     def release():
         if app.state.daemon:
-            app.state.daemon.release(actor="human:ui")
+            app.state.daemon.release(actor=actor())
         else:
             killswitch.release()
-            audit.log(conn, "human:ui", "kill_released", {})
+            audit.log(conn, actor(), "kill_released", {})
         return {"killed": False}
 
     @app.get("/api/audit")
@@ -1905,11 +1993,109 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
     @app.post("/api/quit")
     def quit_tandem():
         """Quit Tandem from the app: agents stop, the daemon exits cleanly (the window can then close)."""
-        audit.log(conn, "human:ui", "quit_requested", {})
+        audit.log(conn, actor(), "quit_requested", {})
         fn = getattr(app.state, "quit", None)
         if fn:
             fn()
         return {"quitting": bool(fn)}
+
+    # ---------- health, backups, problem reports ----------
+
+    async def _health():
+        return await asyncio.to_thread(care.check, config_mod.load())
+
+    @app.get("/api/care")
+    async def care_view():
+        checks, _ = await _health()
+        return {"checks": checks, "backups": care.listing()}
+
+    def _named(folder: Path, name: str, kind: str) -> Path:
+        p = folder / name
+        if not re.fullmatch(rf"tandem-{kind}-[\d-]+\.zip", name) or not p.is_file():
+            raise HTTPException(404, f"no such {kind}")
+        return p
+
+    @app.post("/api/care/backup")
+    def care_backup():
+        try:
+            p = care.backup()
+        except (OSError, sqlite3.Error) as e:
+            raise HTTPException(500, f"couldn't write the backup ({e}); check free disk space") from None
+        audit.log(conn, actor(), "backup_made", {"file": p.name, "bytes": p.stat().st_size})
+        return {"name": p.name, "size": p.stat().st_size}
+
+    @app.get("/api/care/backup/{name}")
+    def care_backup_get(name: str):
+        return FileResponse(_named(care.backups(), name, "backup"), media_type="application/zip", filename=name)
+
+    @app.post("/api/care/restore")
+    def care_restore(b: NameIn):
+        p = _named(care.backups(), b.name, "backup")
+        try:
+            care.stage_restore(p)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+        audit.log(conn, actor(), "restore_staged", {"file": p.name})
+        fn = getattr(app.state, "quit", None)
+        if fn:  # the app window starts the service again, which puts the backup in place before opening the database
+            threading.Timer(1, fn).start()
+        return {"restarting": bool(fn)}
+
+    @app.post("/api/care/report")
+    async def care_report():
+        checks, hw = await _health()
+        p = await asyncio.to_thread(care.report, checks, hw)
+        audit.log(conn, actor(), "report_made", {"file": p.name})
+        return {"name": p.name, "size": p.stat().st_size}
+
+    @app.get("/api/care/report/{name}")
+    def care_report_get(name: str):
+        return FileResponse(_named(home() / "reports", name, "report"), media_type="application/zip", filename=name)
+
+    @app.get("/api/threads/{thread_id}/export")
+    def thread_export(thread_id: str, request: Request):
+        th = threads_mod.get(conn, me(request), thread_id)
+        if not th:
+            raise HTTPException(404, "no such chat")
+        name = re.sub(r"[^\w -]+", "", th["title"]).strip()[:60] or "chat"
+        plain = re.sub(r"[^A-Za-z0-9 _-]+", "", name).strip() or "chat"
+        return Response(care.export_markdown(conn, th), media_type="text/markdown; charset=utf-8",
+                        headers={"Content-Disposition": f"attachment; filename=\"{plain}.md\"; "
+                                                        f"filename*=UTF-8''{urllib.parse.quote(name + '.md')}"})
+
+    # ---------- updates ----------
+
+    @app.get("/api/update")
+    def update_get():
+        return updater.view()
+
+    @app.post("/api/update/check")
+    async def update_check():
+        await asyncio.to_thread(updater.check)
+        return updater.view()
+
+    @app.post("/api/update/install")
+    def update_install(b: UpdateIn):
+        s = updater.state()
+        if not s.get("available") and b.when != "seen":
+            raise HTTPException(409, "there is no update to install")
+        if b.when in ("now", "tonight") and not s.get("installable"):
+            raise HTTPException(409, "this copy can't update itself; use the download link")
+        if b.when == "seen":  # the "updated" / "went back" note in the chat was read
+            updater.save_state(seen=(s.get("last_update") or {}).get("at"))
+            return updater.view()
+        when = {"now": "now", "tonight": updater.next_night(), "later": None, "skip": None}.get(b.when, ...)
+        if when is ...:
+            raise HTTPException(400, "when must be now, tonight, later, skip or seen")
+        updater.save_state(when=when, skip=s["available"] if b.when == "skip" else None if b.when in ("now", "tonight") else s.get("skip"),
+                           **({"install_failed": None} if b.when in ("now", "tonight") else {}))
+        audit.log(conn, actor(), "update_scheduled", {"to": s["available"], "when": b.when})
+        d = app.state.daemon
+        if b.when == "now" and d:
+            d.holding = True
+            for t in list(d.running.values()):  # "Update now" stops agents cleanly; they resume after the restart
+                t.cancel()
+        return updater.view()
 
     # ---------- webhooks ----------
 

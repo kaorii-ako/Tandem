@@ -845,3 +845,14 @@ def test_a_failed_commit_never_leaves_the_connection_inside_a_transaction(tmp_pa
         c.execute("INSERT INTO p VALUES (1)")
     assert not c.in_transaction and c.execute("SELECT COUNT(*) FROM p").fetchone()[0] == 1
     assert c.execute("SELECT COUNT(*) FROM ch").fetchone()[0] == 0
+
+
+def test_a_long_chat_says_there_is_more_and_loads_it(client, conn):
+    th = client.post("/api/threads", json={}).json()["id"]
+    for i in range(90):
+        conn.execute("INSERT INTO chat (role, text, thread_id, created_at) VALUES ('note', ?, ?, ?)",
+                     (f"m{i}", th, f"2026-01-01T00:00:{i:02d}"))
+    d = client.get(f"/api/chat?thread={th}").json()
+    assert len(d["messages"]) == 80 and d["more"] and d["messages"][-1]["text"] == "m89"
+    d = client.get(f"/api/chat?thread={th}&limit=280").json()
+    assert len(d["messages"]) == 90 and not d["more"] and d["messages"][0]["text"] == "m0"

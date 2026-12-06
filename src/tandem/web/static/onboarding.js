@@ -713,8 +713,12 @@ async function save() {
     $("#try-cmd").textContent = `tandem run "Summarize the README" --scope ${scope ? scope.path : "."}`;
     $("#review-lede").textContent = "Written. Agents use these settings from now on; edit the file any time.";
     say("Configuration written");
-  } catch (e) { $("#save-error").textContent = e.message; }
-  renderRoute(); updateNext(); $("#back").hidden = true;
+    $("#back").hidden = true;
+  } catch (e) {
+    $("#save-error").textContent = `Couldn't save your settings: ${e.message}. Go back to change them, or try again.`;
+    btn.disabled = false;
+  }
+  renderRoute(); updateNext();
 }
 
 // copy buttons
@@ -731,6 +735,7 @@ document.addEventListener("click", async (e) => {
 // ---------- boot ----------
 
 (async () => {
+  let note = "";
   try {
     const s = await json("/api/onboarding/state");
     state.home = s.home; state.configPath = s.config_path;
@@ -747,6 +752,9 @@ document.addEventListener("click", async (e) => {
       if (s.local.embed_model) state.embedModel = s.local.embed_model;
       state.probe = s.probes[s.local.model] || null;
     }
-  } catch {}
+  } catch (e) {
+    note = `Couldn't read your current settings (${e.message}), so this starts from the defaults. Saving replaces them.`;
+  }
   go(1);
+  if (note) $('[data-step="1"]').prepend(Object.assign(document.createElement("p"), { className: "error", role: "alert", textContent: note }));
 })();

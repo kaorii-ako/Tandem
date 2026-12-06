@@ -217,7 +217,10 @@ def install(job=None, info: dict | None = None) -> dict:
         job.message = build["why"]
     digests = release_digests(cat["tag"])
     for asset in build["assets"]:
-        want = digests.get(asset) or (cat.get("sha256") or {}).get(asset)
+        pinned, live = (cat.get("sha256") or {}).get(asset), digests.get(asset)
+        if pinned and live and pinned != live:
+            raise RuntimeError(f"{asset}: GitHub's SHA-256 doesn't match the one Tandem ships with; not installing")
+        want = pinned or live
         if not want:
             raise RuntimeError(f"no published SHA-256 for {asset}; not installing an unverified build")
         tgz = root() / "downloads" / asset
@@ -256,6 +259,8 @@ def download_model(entry: dict, job=None) -> dict:
     if need > free - 1_000_000_000:  # keep 1 GB spare
         raise RuntimeError(f"not enough disk space: {entry['name']} needs {need / 1e9:.1f} GB, "
                            f"{free / 1e9:.1f} GB free in {models_dir()}")
+    if not meta["sha256"]:
+        raise RuntimeError(f"Hugging Face published no SHA-256 for {entry['file']}; not downloading an unverified model")
     url = f"https://huggingface.co/{entry['repo']}/resolve/main/{entry['file']}"
     p = download(url, model_path(entry), job, sha256=meta["sha256"], expected=meta["size"])
     return {"path": str(p), "size": p.stat().st_size}
@@ -284,7 +289,7 @@ def running_pid(port: int) -> int | None:
         pid = int(pid_file(port).read_text())
     except (OSError, ValueError):
         return None
-    return pid if procs.pid_alive(pid) else None
+    return pid if procs.pid_runs(pid, "llama-server") else None
 
 
 def server_args(binary: Path, model: Path, port: int, alias: str, *, ctx: int, gpu_layers: int | None = None,
