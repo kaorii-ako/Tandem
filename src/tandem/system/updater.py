@@ -34,6 +34,7 @@ from ..config import home
 
 REPOSITORY = "kaorii-ako/Tandem"
 MANIFEST_URL = f"https://github.com/{REPOSITORY}/releases/latest/download/latest.json"
+RELEASES_API = f"https://api.github.com/repos/{REPOSITORY}/releases?per_page=10"
 ASSET_PREFIX = f"https://github.com/{REPOSITORY}/releases/download/"
 PUBLIC_KEY = "86ef335b61fac4f476af774fc70a95df69da60f068fa73e704eff4b45f5d7f65"  # private half: secret TANDEM_UPDATE_SIGNING_KEY
 FLATPAK_APP = "io.github.kaorii_ako.Tandem"
@@ -47,6 +48,31 @@ class UpdateError(Exception):
 
 def manifest_url() -> str:
     return os.environ.get("TANDEM_UPDATE_URL") or MANIFEST_URL  # hidden: tests and the fake release server
+
+
+def channel() -> str:
+    from ..config import Problem, load
+    try:
+        return load().updates.channel
+    except (Problem, OSError):
+        return "stable"
+
+
+def _beta_url(c: httpx.Client, s: dict) -> str:
+    """GitHub's "latest" skips pre-releases; the beta channel takes the newest release of any kind that has a manifest."""
+    if os.environ.get("TANDEM_UPDATE_URL"):
+        return manifest_url()
+    headers = {"If-None-Match": s["list_etag"]} if s.get("list_etag") and s.get("beta_url") else {}
+    r = c.get(os.environ.get("TANDEM_RELEASES_API") or RELEASES_API, headers=headers)
+    if r.status_code == 304:
+        return s["beta_url"]
+    r.raise_for_status()
+    for rel in r.json():
+        url = next((a["browser_download_url"] for a in rel.get("assets", []) if a.get("name") == "latest.json"), None)
+        if url and not rel.get("draft"):
+            save_state(list_etag=r.headers.get("etag"), beta_url=url)
+            return url
+    raise UpdateError("no release has an update manifest yet")
 
 
 def public_key() -> str:
@@ -134,16 +160,17 @@ def check(client: httpx.Client | None = None) -> dict:
     s = state()
     c = client or httpx.Client(timeout=20, follow_redirects=True, headers={"User-Agent": f"Tandem/{resources.version()}"})
     try:
-        headers = {"If-None-Match": s["etag"]} if s.get("etag") and s.get("manifest") else {}
-        r = c.get(manifest_url(), headers=headers)
+        url = _beta_url(c, s) if channel() == "beta" else manifest_url()
+        headers = {"If-None-Match": s["etag"]} if s.get("etag") and s.get("manifest") and s.get("url") == url else {}
+        r = c.get(url, headers=headers)
         if r.status_code == 304:
             m = s["manifest"]
         else:
             r.raise_for_status()
-            sig = c.get(manifest_url() + ".sig")
+            sig = c.get(url + ".sig")
             sig.raise_for_status()
             m = verify(r.content, sig.content)
-            s = save_state(etag=r.headers.get("etag"), manifest=m)
+            s = save_state(etag=r.headers.get("etag"), manifest=m, url=url)
     except httpx.HTTPError as e:
         return save_state(checked_at=time.time(), error=f"couldn't reach GitHub ({type(e).__name__})")
     except (UpdateError, ValueError, KeyError) as e:
@@ -271,8 +298,14 @@ def prepare(port: int) -> dict:
         env.pop("APPIMAGE", None)
         _check_build([str(new)], trial, env)
         previous = target_path.with_name(target_path.name + ".previous")
-        shutil.copy2(target_path, previous)
-        pending |= {"path": str(target_path), "previous": str(previous)}
+        staged = target_path.with_name(target_path.name + ".new")
+        try:  # os.replace can't cross filesystems, and a read-only folder must fail here, before anything changes
+            shutil.copy2(target_path, previous)
+            shutil.copy2(new, staged)
+        except OSError as e:
+            raise UpdateError(f"Tandem can't write next to {target_path} ({e.strerror}); "
+                              "download the new version from the release page instead") from e
+        pending |= {"path": str(target_path), "previous": str(previous), "staged": str(staged)}
     elif k == "flatpak":
         r = _run(_host(["flatpak", "info", "--user", "--show-commit", FLATPAK_APP]))
         pending["previous_commit"] = r.stdout.strip() or None
@@ -295,7 +328,7 @@ def swap(pending: dict) -> list[str]:
     finish = ["update", "--finish", *(() if pending["kind"] == "flatpak" else ("--pid", str(os.getpid()))),
               "--port", str(pending["port"])]
     if pending["kind"] == "appimage":
-        os.replace(pending["artifact"], pending["path"])
+        os.replace(pending.get("staged") or pending["artifact"], pending["path"])
         return [pending["path"], *finish]
     if pending["kind"] == "flatpak":
         r = _run(_host(["flatpak", "install", "--user", "-y", "--noninteractive", "--reinstall", "--bundle",
@@ -494,8 +527,8 @@ class Updater:
         s = state()
         if cfg.mode != "off" and time.time() - (s.get("checked_at") or 0) >= cfg.check_hours * 3600:
             s = await asyncio.to_thread(check)
-        if (s.get("installable") and s.get("skip") != s.get("available") and not s.get("downloaded")
-                and not s.get("download_failed")):  # a bad download waits for the next check, not the next minute
+        if ((cfg.mode != "off" or s.get("when")) and s.get("installable") and s.get("skip") != s.get("available")
+                and not s.get("downloaded") and not s.get("download_failed")):  # a bad download waits for the next check, not the next minute
             try:
                 await asyncio.to_thread(download)
             except UpdateError as e:
@@ -507,7 +540,11 @@ class Updater:
                 await asyncio.to_thread(begin, self.port, self.quit)
             except Exception as e:  # nothing was replaced: prepare() and swap() fail before the switch
                 self.d.holding = False
-                save_state(last_error=str(e)[:400])
+                save_state(last_error=str(e)[:400], installable=False)  # don't retry every idle spell; the next check can
+            return
+        s = state()
+        if self.d.holding and (s.get("when") != "now" or s.get("download_failed") or not s.get("installable")):
+            self.d.holding = False  # "Update now" can't happen after all: let tasks start again
 
     async def run(self) -> None:
         import asyncio

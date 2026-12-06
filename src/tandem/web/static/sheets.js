@@ -252,6 +252,9 @@ function updatesRow(s, save, ok, err) {
   const mode = h("select", { "aria-label": "Updates" }, [["auto", "Install when idle"], ["ask", "Ask me first"], ["off", "Don't check"]]
     .map(([v, t]) => h("option", { value: v, selected: s.updates === v }, t)));
   mode.addEventListener("change", () => save({ updates: mode.value }));
+  const chan = h("select", { "aria-label": "Update channel" }, [["stable", "Stable"], ["beta", "Beta (pre-releases)"]]
+    .map(([v, t]) => h("option", { value: v, selected: s.update_channel === v }, t)));
+  chan.addEventListener("change", () => save({ update_channel: chan.value }));
   const check = async () => {
     ok.textContent = "Checking…"; err.textContent = "";
     try {
@@ -264,7 +267,7 @@ function updatesRow(s, save, ok, err) {
   const desc = !u ? "" : [`Version ${u.version}`, u.available ? `${u.available} available` : null,
     u.checked_at ? `checked ${ago(new Date(u.checked_at * 1000).toISOString())}` : "not checked yet"].filter(Boolean).join(" · ");
   return srow("Updates", desc || "Signed releases from GitHub; your data is backed up before each update.",
-    h("div", { class: "inline" }, mode, btn("Check now", "quiet", check)));
+    h("div", { class: "inline" }, mode, chan, btn("Check now", "quiet", check)));
 }
 
 // ---------- Health and backups ----------

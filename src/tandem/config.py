@@ -303,6 +303,7 @@ class DaemonCfg(Strict):
 class UpdatesCfg(Strict):
     """Updates from GitHub Releases. auto: install when Tandem is idle; ask: show a card; off: never check."""
     mode: Literal["auto", "ask", "off"] = "auto"
+    channel: Literal["stable", "beta"] = "stable"  # beta: pre-releases too
     check_hours: float = 6
 
 

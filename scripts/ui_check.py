@@ -481,7 +481,22 @@ def flows(p, s: Server, pub: Server, axe: str):
     page.goto(f"{s.url}/app#settings")
     page.wait_for_selector("#sheet[open] select[aria-label='Updates']")
     expect("Version" in page.locator("#sheet[open]").inner_text(), "Settings shows the version and update mode")
+    expect(page.locator("#sheet[open] select[aria-label='Update channel']").count() == 1, "Settings has a stable/beta channel")
     page.keyboard.press("Escape")
+    # 13c. Health and backups: checks show, a backup is made and listed; a chat exports as Markdown
+    page.goto(f"{s.url}/app#settings/care")
+    page.wait_for_selector("#set-care .srow:has-text('Backups') button:has-text('Back up now')", timeout=15000)
+    page.click("#set-care button:has-text('Back up now')")
+    page.wait_for_selector("#set-care a:has-text('Download')", timeout=10000)
+    check(page, "flow-care-backup", axe)
+    expect(len(s.api("/api/care")["backups"]) >= 1, "Back up now makes a backup and lists it")
+    page.keyboard.press("Escape")
+    open_app(page, s, f"#chat/{newest}")
+    page.wait_for_selector("#composer")
+    page.click("#menu-btn")
+    with page.expect_download() as dl:
+        page.click("[role=menuitem]:has-text('Export this chat')")
+    expect(dl.value.suggested_filename.endswith(".md"), "Export this chat downloads Markdown")
     # 14. a non-admin in public mode: no admin-only sections or controls
     label[0] = "flows-public"
     page.goto(f"{pub.url}/login")

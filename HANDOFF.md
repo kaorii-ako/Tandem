@@ -59,11 +59,13 @@ Commits on `claude/astar`, each with tests passing:
     `tail --pid=<tandem>` (`caffeinate -w` on macOS) and ends with Tandem.
 20. 8f3ee8a **Health and backups** in Settings: health checks with fix buttons, backup / restore, "Report a
     problem" zip without secrets, "Export this chat" as Markdown; `tandem doctor` / `backup` / `restore` / `report`.
+21. Fixes from the first independent review (below): restore staging, non-Latin chat export, "Update now" hold,
+    read-only / cross-filesystem AppImage swap, updates off never downloads, stable/beta channel, Windows CI.
 
 Full audit with every finding and its status: [docs/AUDIT.md](docs/AUDIT.md).
 
-Tests: **333 passed, 1 skipped** at the start → **376 passed, 1 skipped** now. `scripts/ui_check.py`: all checks
-passed (164 screenshots) (all widths and themes; screenshots looked at).
+Tests: **333 passed, 1 skipped** at the start → **380 passed, 1 skipped** now. `scripts/ui_check.py`: all checks
+passed (165 screenshots) (all widths and themes; screenshots looked at).
 
 ## Auto-update
 
@@ -83,7 +85,16 @@ Decisions:
 - **Migrations are tried first:** before anything is replaced the new build runs `selftest --db <copy of your db>`,
   so a migration error leaves the running version untouched.
 - **Idle:** auto mode installs after 10 minutes with no running task and no pending approval. "Update now" cancels
-  running agents (they're requeued after the restart) and holds new ones.
+  running agents (they're requeued after the restart) and holds new ones. It does not wait for pending approvals:
+  it is your explicit override (the brief: "or let me pick Update now"), and approvals survive the restart. If the
+  update can't happen after all (download failed, no longer installable), the hold is released on the next pass.
+- **Channel:** `updates.channel: stable | beta`. Stable reads `releases/latest/download/latest.json`; beta reads the
+  releases list (with its own ETag) and takes the newest non-draft release that has a `latest.json`.
+- **AppImage swap** copies the new build to `<AppImage>.new` beside the old one in the prepare step, so the swap is
+  a same-folder rename; a read-only folder or other write failure stops there with "download it yourself".
+- **`TANDEM_UPDATE_KEY` / `TANDEM_UPDATE_URL` stay honoured in packaged builds** (the review suggested source-only).
+  The real-desktop AppImage and Flatpak update tests depend on them, and anything that can set the service's
+  environment can already replace its PATH or the binary, so they add no new trust.
 - **Audit log** gets `update_available`, `update_rejected`, `update_downloaded`, `update_started`,
   `update_applied`, `update_failed`, `update_rolled_back`, `update_scheduled`. It is written with a plain
   sqlite connection so a rolled-back database is never migrated forward again by the audit write.
@@ -167,7 +178,27 @@ reports, `before-restore-*`, window screenshots in `fpshots`), `~/tandem-test-co
   runs this branch: `pkill -f "systemd-inhibit.*Tandem is working"`.
 - Merging `claude/astar`, tagging the release, and anything for the Flatpak repository (GitHub Pages, GPG key).
 
+## Independent review (section 6)
+
+Round 1 (fresh Opus reviewer, read-only, HEAD 9adc46f): **not A*.** Checklist 1 FAIL (Windows CI: 4 failures),
+2 PARTIAL, 3 PASS, 4 PARTIAL (not timed by the reviewer), 5 PARTIAL, 6 FAIL, 7 PARTIAL; update a PASS, b PASS,
+c PARTIAL, d PARTIAL, e PARTIAL, f PARTIAL (no channel), g PASS, h PASS, i PASS (Linux). Fixed in commit 21:
+
+| Finding | Fix |
+| --- | --- |
+| Windows restore could install a damaged DB (connection left open, stage not removed) | `closing()`; `finish_restore` re-checks integrity and drops a bad stage |
+| Chat export 500 on non-Latin titles | ASCII `filename` + `filename*=UTF-8''` |
+| "Update now" could hold tasks forever | hold released when the update can't proceed |
+| AppImage swap across filesystems / read-only folder retried forever | staged beside the target; failure stops retries until the next check |
+| No stable/beta channel | `updates.channel`, Settings select |
+| Windows CI ran shell-script fake AppImages | those 3 tests skip on Windows |
+| README claimed Flatpak/Windows try migrations first; "never while an approval is waiting" | README corrected (AppImage only; Update now overrides) |
+| ui_check lacked Health and backups, Export | flow 13c |
+| Problem report didn't scrub strings in lists; mode off still downloaded | both fixed, with tests |
+| `TANDEM_UPDATE_KEY` override in packaged builds | kept, reason under Auto-update |
+
+Round 2: pending.
+
 ## Next
 
-1. Cleanup of test installs and processes (section 5 end).
-2. Independent review, fixes, second review; update the draft PR.
+1. Second fresh review of the round-1 fixes; check Windows CI on the pushed branch; update the draft PR.

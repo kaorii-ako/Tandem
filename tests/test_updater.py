@@ -22,6 +22,7 @@ from tandem import db  # noqa: E402
 from tandem.system import updater  # noqa: E402
 
 NEW = "99.0.0"
+posix = pytest.mark.skipif(sys.platform == "win32", reason="runs a shell script as the fake AppImage")
 
 
 def _key():
@@ -111,7 +112,7 @@ def test_a_bad_download_is_not_retried_every_minute(rel, monkeypatch):
     real = updater.download
     monkeypatch.setattr(updater, "download", lambda: (tries.append(1), real())[1])
     u = updater.Updater(SimpleNamespace(cfg=SimpleNamespace(updates=SimpleNamespace(mode="ask", check_hours=6)),
-                                        running={}, last_activity=0), quit_service=None)
+                                        running={}, last_activity=0, holding=False), quit_service=None)
     asyncio.run(u.tick())
     asyncio.run(u.tick())
     assert len(tries) == 1 and "checksum" in updater.view()["error"]
@@ -221,6 +222,7 @@ def _install(rel, tmp_path, monkeypatch, new_starts: bool):
     return app, updater.finish(None, 7790)
 
 
+@posix
 def test_a_healthy_update_finishes_and_can_be_undone(rel, tmp_path, monkeypatch):
     app, ok = _install(rel, tmp_path, monkeypatch, new_starts=True)
     assert ok and updater.view()["can_rollback"] and not updater.view()["available"]
@@ -233,6 +235,7 @@ def test_a_healthy_update_finishes_and_can_be_undone(rel, tmp_path, monkeypatch)
     c.close()
 
 
+@posix
 def test_a_failed_health_check_rolls_back_app_and_database(rel, tmp_path, monkeypatch):
     app, ok = _install(rel, tmp_path, monkeypatch, new_starts=False)
     assert not ok
@@ -245,6 +248,7 @@ def test_a_failed_health_check_rolls_back_app_and_database(rel, tmp_path, monkey
     assert "update_rolled_back" in _events(rel.home)
 
 
+@posix
 def test_a_failing_selftest_changes_nothing(rel, tmp_path, monkeypatch):
     (rel.dist / f"Tandem-{NEW}-x86_64.AppImage").write_bytes(b"#!/bin/sh\necho broken; exit 3\n" + b"x" * 5000)
     monkeypatch.setenv("TANDEM_UPDATE_SIGNING_KEY", rel.priv)
@@ -323,3 +327,66 @@ def test_in_the_flatpak_tandem_starts_the_installed_build_with_its_settings(monk
     monkeypatch.setattr(updater, "_run", lambda *a, **k: SimpleNamespace(returncode=0, stdout="", stderr=""))
     fin = updater.swap(p)
     assert "--pid" not in fin and fin[-4:] == ["update", "--finish", "--port", "7796"]
+
+
+def test_update_now_that_cant_happen_lets_tasks_start_again(rel):
+    import asyncio
+    updater.check()
+    updater.save_state(when="now", download_failed=True)
+    d = SimpleNamespace(cfg=SimpleNamespace(updates=SimpleNamespace(mode="off", check_hours=6)), running={},
+                        last_activity=0, holding=True)
+    asyncio.run(updater.Updater(d, quit_service=None).tick())
+    assert not d.holding
+
+
+def test_off_never_downloads_by_itself(rel, monkeypatch):
+    import asyncio
+    updater.check()
+    monkeypatch.setattr(updater, "download", lambda: pytest.fail("downloaded with updates off"))
+    d = SimpleNamespace(cfg=SimpleNamespace(updates=SimpleNamespace(mode="off", check_hours=6)), running={},
+                        last_activity=0, holding=False)
+    asyncio.run(updater.Updater(d, quit_service=None).tick())
+
+
+@posix
+def test_a_read_only_app_folder_fails_before_anything_changes(rel, tmp_path, monkeypatch):
+    ro = tmp_path / "opt"
+    ro.mkdir()
+    app = ro / "Tandem.AppImage"
+    app.write_bytes(b"#!/bin/sh\nexit 0\nOLD")
+    app.chmod(0o755)
+    ro.chmod(0o555)
+    monkeypatch.setenv("APPIMAGE", str(app))
+    updater.check()
+    try:
+        with pytest.raises(updater.UpdateError, match="can't write next to"):
+            updater.prepare(7790)
+    finally:
+        ro.chmod(0o755)
+    assert app.read_bytes().endswith(b"OLD") and sorted(p.name for p in ro.iterdir()) == ["Tandem.AppImage"]
+
+
+def test_the_beta_channel_reads_pre_releases(rel, monkeypatch):
+    import httpx
+    from tandem import config
+    from evals.harness import make_cfg
+    cfg = make_cfg(rel.home, {})
+    cfg.updates.channel = "beta"
+    config.save(cfg)
+    monkeypatch.delenv("TANDEM_UPDATE_URL")
+    calls = []
+
+    def handler(req):
+        calls.append(str(req.url))
+        if "api.github.com" in str(req.url):
+            if req.headers.get("if-none-match") == "L1":
+                return httpx.Response(304)
+            return httpx.Response(200, headers={"etag": "L1"}, json=[
+                {"draft": True, "assets": [{"name": "latest.json", "browser_download_url": "https://x/draft/latest.json"}]},
+                {"prerelease": True, "assets": [{"name": "latest.json", "browser_download_url": rel.base + "/latest.json"}]}])
+        return httpx.Response(200, content=httpx.get(str(req.url)).content)
+
+    c = httpx.Client(transport=httpx.MockTransport(handler))
+    assert updater.check(c)["available"] == NEW
+    assert updater.check(c)["available"] == NEW
+    assert calls[0].startswith("https://api.github.com/") and "draft" not in " ".join(calls)

@@ -84,12 +84,14 @@ Set `TANDEM_NO_TRAY=1` to go back to "closing the window closes the app".
 Tandem checks its GitHub releases when it starts and every 6 hours after that. When a new version is out, a card
 in your newest chat shows what changed, with **Update now**, **Tonight** (3 am) and **Skip this version**. In
 **Settings › General › Updates** you choose *Install when idle* (the default), *Ask me first* or *Don't check*,
-and can check by hand; `tandem update --check` and `tandem update` do the same from a terminal.
+the *Stable* or *Beta* channel (beta also offers pre-releases), and can check by hand; `tandem update --check` and `tandem update` do the same from a terminal.
 
 Every release is signed. Tandem only trusts a release whose `latest.json` carries a valid Ed25519 signature from
 the project's key (the public half is built into the app) and only installs a file whose size and SHA-256 match
-it. It never updates while an agent is working or an approval is waiting. Before installing it backs up your
-database, makes the new version open a copy of it, then swaps the app and restarts. If the new version doesn't
+it. On its own it never updates while an agent is working or an approval is waiting; **Update now** stops running
+agents cleanly first (they pick up again after the restart, and waiting approvals stay waiting). Before installing it
+backs up your database, then swaps the app and restarts; the AppImage also makes the new version open a copy of the
+database first, so a broken build or migration is caught before anything changes. If the new version doesn't
 answer within two minutes, the previous version and the backed-up database are put back by themselves and the
 chat tells you. `tandem update --rollback` goes back to the version before the last update.
 

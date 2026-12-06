@@ -65,6 +65,9 @@ def test_restore_refuses_anything_but_a_backup(tandem_home):
     with pytest.raises(ValueError, match="damaged"):
         care.stage_restore(bad)
     assert not (tandem_home / "restore").exists()
+    (tandem_home / "restore").mkdir()
+    (tandem_home / "restore" / "tandem.db").write_text("left behind")
+    assert care.finish_restore() is None and not (tandem_home / "restore").exists()
     (care.backups() / "tandem-backup-2.zip").write_text("nope")
     with pytest.raises(ValueError, match="isn't a Tandem backup"):
         care.stage_restore(care.backups() / "tandem-backup-2.zip")
@@ -77,13 +80,17 @@ def test_a_chat_exports_as_markdown(live):
     assert r.status_code == 200 and "attachment" in r.headers["content-disposition"]
     assert "**You** · 2026-12-05 10:00" in r.text and "what is **2+2**?" in r.text
     assert c.get("/api/threads/nope/export").status_code == 404
+    c.post(f"/api/threads/{th}", json={"title": "日本語 notes"})
+    r = c.get(f"/api/threads/{th}/export")
+    assert r.status_code == 200 and "filename*=UTF-8''" in r.headers["content-disposition"]
 
 
 def test_report_has_no_secrets(live, tandem_home):
     c, conn = live
     chat(c, conn, "private chat text")
     cfg = config.load()
-    cfg.mcp_servers = [config.McpServer(name="gh", command="gh-mcp", env={"GH_PAT": "hunter2hunter2"})]
+    cfg.mcp_servers = [config.McpServer(name="gh", command="gh-mcp", args=["--token=hunter3hunter3"],
+                                        env={"GH_PAT": "hunter2hunter2"})]
     config.save(cfg)
     (tandem_home / "tandem.log").write_text("started\nAuthorization: Bearer abcdefghijklmnopqrstuvwxyz0123456789ABCDEF\n"
                                             "telegram token=123456789:AAH-secretsecret\n")
@@ -91,7 +98,7 @@ def test_report_has_no_secrets(live, tandem_home):
     with zipfile.ZipFile(tandem_home / "reports" / r["name"]) as z:
         blob = "\n".join(z.read(n).decode() for n in z.namelist())
         assert {"about.json", "health.json", "hardware.json", "tandem.yaml", "logs/tandem.log"} <= set(z.namelist())
-    assert "hunter2" not in blob and "AAH-secret" not in blob and "abcdefghijklmnopqrstuvwxyz0123" not in blob
+    assert "hunter2" not in blob and "hunter3" not in blob and "AAH-secret" not in blob and "abcdefghijklmnopqrstuvwxyz0123" not in blob
     assert "private chat text" not in blob and "started" in blob
     assert c.get(f"/api/care/report/{r['name']}").status_code == 200
 

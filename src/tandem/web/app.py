@@ -20,6 +20,7 @@ import sqlite3
 import subprocess
 import threading
 import time
+import urllib.parse
 from pathlib import Path
 
 import httpx
@@ -292,6 +293,7 @@ class SettingsIn(BaseModel):
     desktop: bool | None = None
     quiet_hours: str | None = None  # "22:00-08:00", or "" for none
     updates: str | None = None  # auto | ask | off
+    update_channel: str | None = None  # stable | beta
 
 
 class UpdateIn(BaseModel):
@@ -1209,7 +1211,7 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
                 "public_enabled": cfg.public.enabled,
                 "budget": cfg.budget.model_dump(), "harness": cfg.harness.model_dump(),
                 "autonomy": [a.model_dump() for a in cfg.autonomy], "proactive": cfg.proactive.enabled,
-                "quiet_hours": cfg.proactive.quiet_hours, "updates": cfg.updates.mode, "keep_awake": cfg.daemon.keep_awake, "desktop": cfg.desktop.enabled,
+                "quiet_hours": cfg.proactive.quiet_hours, "updates": cfg.updates.mode, "update_channel": cfg.updates.channel, "keep_awake": cfg.daemon.keep_awake, "desktop": cfg.desktop.enabled,
                 "claude_status": _claude_status(cfg), "harnesses": harness_mod.available(cfg),
                 "notify": {"channels": notify_mod.channels(cfg), "events": cfg.notify.events, **cfg.notify.model_dump()},
                 "connectors_cfg": cfg.connectors.model_dump(), "env": _env_status(cfg),
@@ -1278,6 +1280,11 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
             if b.updates not in ("auto", "ask", "off"):
                 raise HTTPException(400, "updates must be auto, ask or off")
             cfg.updates.mode = b.updates
+        if b.update_channel is not None:
+            if b.update_channel not in ("stable", "beta"):
+                raise HTTPException(400, "update_channel must be stable or beta")
+            cfg.updates.channel = b.update_channel
+            updater.save_state(checked_at=None)  # look at the other channel on the next pass
         config_mod.save(cfg)
         audit.log(conn, actor(), "settings_changed", b.model_dump(exclude_none=True))
         if app.state.daemon:
@@ -2051,8 +2058,10 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         if not th:
             raise HTTPException(404, "no such chat")
         name = re.sub(r"[^\w -]+", "", th["title"]).strip()[:60] or "chat"
+        plain = re.sub(r"[^A-Za-z0-9 _-]+", "", name).strip() or "chat"
         return Response(care.export_markdown(conn, th), media_type="text/markdown; charset=utf-8",
-                        headers={"Content-Disposition": f'attachment; filename="{name}.md"'})
+                        headers={"Content-Disposition": f"attachment; filename=\"{plain}.md\"; "
+                                                        f"filename*=UTF-8''{urllib.parse.quote(name + '.md')}"})
 
     # ---------- updates ----------
 

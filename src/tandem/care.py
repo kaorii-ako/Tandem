@@ -8,6 +8,7 @@ import shutil
 import sqlite3
 import time
 import zipfile
+from contextlib import closing
 from pathlib import Path
 
 from .config import home
@@ -82,22 +83,27 @@ def stage_restore(path: Path) -> list[str]:
         for n in names:
             (stage / n).parent.mkdir(parents=True, exist_ok=True)
             (stage / n).write_bytes(z.read(n))
-    try:
-        c = sqlite3.connect(f"file:{stage / 'tandem.db'}?mode=ro", uri=True)
-        ok = c.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
-        c.close()
-    except sqlite3.DatabaseError:
-        ok = False
-    if not ok:
+    if not _sound(stage / "tandem.db"):
         shutil.rmtree(stage, ignore_errors=True)
         raise ValueError(f"the database in {path.name} is damaged; nothing was changed")
     return names
+
+
+def _sound(db: Path) -> bool:
+    try:
+        with closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True)) as c:
+            return c.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    except sqlite3.DatabaseError:
+        return False
 
 
 def finish_restore() -> Path | None:
     """At start, before the database opens: put a staged backup in place. What it replaces goes to before-restore-*."""
     stage = home() / "restore"
     if not (stage / "tandem.db").is_file():
+        return None
+    if not _sound(stage / "tandem.db"):
+        shutil.rmtree(stage, ignore_errors=True)
         return None
     old = home() / f"before-restore-{_stamp()}"
     old.mkdir()
@@ -127,7 +133,7 @@ def _strip(v):
                 for k, x in v.items()}
     if isinstance(v, list):
         return [_strip(x) for x in v]
-    return v
+    return _scrub(v) if isinstance(v, str) else v
 
 
 def _tail(p: Path, n: int = 400) -> str:
