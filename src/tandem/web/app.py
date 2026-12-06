@@ -2087,7 +2087,8 @@ def create_app(conn, daemon=None, port: int = 7777) -> FastAPI:
         when = {"now": "now", "tonight": updater.next_night(), "later": None, "skip": None}.get(b.when, ...)
         if when is ...:
             raise HTTPException(400, "when must be now, tonight, later, skip or seen")
-        updater.save_state(when=when, **({"skip": s["available"]} if b.when == "skip" else {}))
+        updater.save_state(when=when, skip=s["available"] if b.when == "skip" else None if b.when in ("now", "tonight") else s.get("skip"),
+                           **({"install_failed": None} if b.when in ("now", "tonight") else {}))
         audit.log(conn, actor(), "update_scheduled", {"to": s["available"], "when": b.when})
         d = app.state.daemon
         if b.when == "now" and d:

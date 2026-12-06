@@ -114,3 +114,4 @@ jobs:
             dist/latest.json
             dist/latest.json.sig
           generate_release_notes: true
+          prerelease: ${{ contains(inputs.tag || github.ref_name, '-') }}

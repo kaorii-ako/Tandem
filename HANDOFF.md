@@ -61,10 +61,11 @@ Commits on `claude/astar`, each with tests passing:
     problem" zip without secrets, "Export this chat" as Markdown; `tandem doctor` / `backup` / `restore` / `report`.
 21. Fixes from the first independent review (below): restore staging, non-Latin chat export, "Update now" hold,
     read-only / cross-filesystem AppImage swap, updates off never downloads, stable/beta channel, Windows CI.
+22. Fixes from the second review: skipped version + Update now, beta tags and pre-release flag, install_failed.
 
 Full audit with every finding and its status: [docs/AUDIT.md](docs/AUDIT.md).
 
-Tests: **333 passed, 1 skipped** at the start → **380 passed, 1 skipped** now. `scripts/ui_check.py`: all checks
+Tests: **333 passed, 1 skipped** at the start → **383 passed, 1 skipped** now. `scripts/ui_check.py`: all checks
 passed (165 screenshots) (all widths and themes; screenshots looked at).
 
 ## Auto-update
@@ -82,8 +83,11 @@ Decisions:
   `/api/status` to report the new version; otherwise it stops the service, restores the previous build and the
   database backup, restarts, and leaves a "went back to" card in the chat. The failed version is skipped
   until you choose it again.
-- **Migrations are tried first:** before anything is replaced the new build runs `selftest --db <copy of your db>`,
-  so a migration error leaves the running version untouched.
+- **Migrations are tried first (AppImage only):** before anything is replaced the new AppImage runs
+  `selftest --db <copy of your db>`, so a migration error leaves the running version untouched. Flatpak and Windows
+  installers can't be run beside the old version, so they rely on the health check and rollback after the restart.
+- **Beta releases:** tag `vX.Y.Z-beta.N` (or `-rc.N`) with `X.Y.ZbN` / `X.Y.ZrcN` in pyproject.toml; the release
+  workflow marks tags with a `-` as pre-releases, so only the beta channel sees them.
 - **Idle:** auto mode installs after 10 minutes with no running task and no pending approval. "Update now" cancels
   running agents (they're requeued after the restart) and holds new ones. It does not wait for pending approvals:
   it is your explicit override (the brief: "or let me pick Update now"), and approvals survive the restart. If the
@@ -197,8 +201,23 @@ c PARTIAL, d PARTIAL, e PARTIAL, f PARTIAL (no channel), g PASS, h PASS, i PASS 
 | Problem report didn't scrub strings in lists; mode off still downloaded | both fixed, with tests |
 | `TANDEM_UPDATE_KEY` override in packaged builds | kept, reason under Auto-update |
 
-Round 2: pending.
+Round 2 (second fresh Opus reviewer on commit 21; Windows CI run 47598803002 green on both jobs): items 1, 2, 4,
+6, 7, 8 PASS; 3 and 5 PARTIAL; signed manifest, task-running guard, backup/rollback, ETag/audit/offline PASS;
+deliberate decisions judged reasonable. Fixed in commit 22:
+
+| Finding | Fix |
+| --- | --- |
+| MAJOR: `tandem update` on a skipped version held tasks forever | Update now / Tonight clear the skip; hold also released when the version is skipped |
+| MAJOR: beta channel had nothing to pick up; `-beta.N` tags rejected as "not a version" | workflow marks `-` tags as pre-releases; `version_key` orders a/b/rc below the final, tag and PEP 440 spellings equal |
+| HANDOFF claimed migration trial for every package | qualified: AppImage only |
+| A failed install hid "Update now" until the next check | separate `install_failed` flag; the button stays |
+| Partial `<AppImage>.new` left on a failed copy | removed |
+| Damaged staged restore discarded silently | message on stderr (service log), `tandem restore` exits 1 |
+| Beta list with no manifest logged `update_rejected` each check | plain error, no rejection |
+
+Not fixed: `migration-check.db` stays in `~/.tandem/updates` if preparing fails after the self-test (overwritten on
+the next try; harmless).
 
 ## Next
 
-1. Second fresh review of the round-1 fixes; check Windows CI on the pushed branch; update the draft PR.
+1. Owner steps under "Ask user" (secret, merge, tag, Flatpak repo).

@@ -186,7 +186,8 @@ def cmd_restore(a) -> int:
     if killswitch.daemon_pid():
         print("Restore is ready. It takes effect when Tandem next starts: tandem stop, then tandem app.")
         return 0
-    old = care.finish_restore()
+    if not (old := care.finish_restore()):
+        return 1
     print(f"Restored. What it replaced is in {old}.")
     return 0
 

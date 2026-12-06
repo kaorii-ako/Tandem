@@ -310,6 +310,7 @@ def test_the_app_shows_and_schedules_updates(rel, tmp_path):
     assert cl.post("/api/update/install", json={"when": "soon"}).status_code == 400
     assert cl.post("/api/update/install", json={"when": "tonight"}).json()["when"] > time.time()
     assert cl.post("/api/update/install", json={"when": "skip"}).json()["skipped"]
+    assert not cl.post("/api/update/install", json={"when": "now"}).json()["skipped"]  # choosing it again un-skips
     assert cl.post("/api/settings", json={"updates": "ask"}).status_code == 200
     assert config.load().updates.mode == "ask"
     assert cl.post("/api/settings", json={"updates": "sometimes"}).status_code == 400
@@ -390,3 +391,34 @@ def test_the_beta_channel_reads_pre_releases(rel, monkeypatch):
     assert updater.check(c)["available"] == NEW
     assert updater.check(c)["available"] == NEW
     assert calls[0].startswith("https://api.github.com/") and "draft" not in " ".join(calls)
+
+
+def test_pre_releases_order_below_the_final_release():
+    k = updater.version_key
+    assert k("1.2.9") < k("v1.3.0a1") < k("1.3.0-beta.1") < k("1.3.0b2") < k("1.3.0-rc.1") < k("1.3.0") < k("1.3.0.1")
+    assert k("v1.3.0-beta.1") == k("1.3.0b1") and k("1.3") == k("1.3.0.0")
+    with pytest.raises(updater.UpdateError):
+        k("1.3.0-nightly")
+
+
+def test_a_skipped_version_never_holds_tasks(rel):
+    import asyncio
+    updater.check()
+    updater.save_state(when="now", skip=NEW)
+    d = SimpleNamespace(cfg=SimpleNamespace(updates=SimpleNamespace(mode="off", check_hours=6)), running={},
+                        last_activity=0, holding=True)
+    asyncio.run(updater.Updater(d, quit_service=None).tick())
+    assert not d.holding
+
+
+def test_a_beta_list_without_manifests_is_not_an_attack(rel, monkeypatch):
+    import httpx
+    from tandem import config
+    from evals.harness import make_cfg
+    cfg = make_cfg(rel.home, {})
+    cfg.updates.channel = "beta"
+    config.save(cfg)
+    monkeypatch.delenv("TANDEM_UPDATE_URL")
+    monkeypatch.setattr(updater, "_audit", lambda *a: pytest.fail("logged as a rejected update"))
+    c = httpx.Client(transport=httpx.MockTransport(lambda req: httpx.Response(200, json=[])))
+    assert updater.check(c)["error"] == "no release has an update manifest yet"

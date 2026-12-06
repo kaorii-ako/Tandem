@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -58,7 +59,7 @@ def channel() -> str:
         return "stable"
 
 
-def _beta_url(c: httpx.Client, s: dict) -> str:
+def _beta_url(c: httpx.Client, s: dict) -> str | None:
     """GitHub's "latest" skips pre-releases; the beta channel takes the newest release of any kind that has a manifest."""
     if os.environ.get("TANDEM_UPDATE_URL"):
         return manifest_url()
@@ -72,7 +73,7 @@ def _beta_url(c: httpx.Client, s: dict) -> str:
         if url and not rel.get("draft"):
             save_state(list_etag=r.headers.get("etag"), beta_url=url)
             return url
-    raise UpdateError("no release has an update manifest yet")
+    return None
 
 
 def public_key() -> str:
@@ -97,10 +98,13 @@ def kind() -> str:
 
 
 def version_key(v: str) -> tuple[int, ...]:
-    parts = v.strip().lstrip("v").split(".")
-    if not 2 <= len(parts) <= 4 or not all(p.isdigit() for p in parts):
+    """1.3.0 > 1.3.0-rc.1 > 1.3.0b2 > 1.3.0-beta.1 > 1.3.0a1 > 1.2.9; tag and PEP 440 spellings compare equal."""
+    m = re.fullmatch(r"v?(\d+(?:\.\d+){1,3})(?:-?(a|alpha|b|beta|rc)\.?(\d+))?", v.strip())
+    if not m:
         raise UpdateError(f"not a version: {v!r}")
-    return tuple(int(p) for p in parts)
+    nums = [int(p) for p in m[1].split(".")]
+    pre = (3, 0) if not m[2] else ({"a": 0, "alpha": 0, "b": 1, "beta": 1, "rc": 2}[m[2]], int(m[3]))
+    return (*nums, *[0] * (4 - len(nums)), *pre)
 
 
 # ---------- state ----------
@@ -161,6 +165,8 @@ def check(client: httpx.Client | None = None) -> dict:
     c = client or httpx.Client(timeout=20, follow_redirects=True, headers={"User-Agent": f"Tandem/{resources.version()}"})
     try:
         url = _beta_url(c, s) if channel() == "beta" else manifest_url()
+        if url is None:
+            return save_state(checked_at=time.time(), error="no release has an update manifest yet")
         headers = {"If-None-Match": s["etag"]} if s.get("etag") and s.get("manifest") and s.get("url") == url else {}
         r = c.get(url, headers=headers)
         if r.status_code == 304:
@@ -189,7 +195,7 @@ def check(client: httpx.Client | None = None) -> dict:
         _audit("update_available", {"from": current, "to": available, "kind": kind()})
         s = save_state(announced=available)
     return save_state(checked_at=time.time(), error=None, available=available, notes=m.get("notes", "")[:4000],
-                      download_failed=None,
+                      download_failed=None, install_failed=None,
                       installable=bool(available and asset and direct and kind() != "source"))
 
 
@@ -303,6 +309,7 @@ def prepare(port: int) -> dict:
             shutil.copy2(target_path, previous)
             shutil.copy2(new, staged)
         except OSError as e:
+            staged.unlink(missing_ok=True)
             raise UpdateError(f"Tandem can't write next to {target_path} ({e.strerror}); "
                               "download the new version from the release page instead") from e
         pending |= {"path": str(target_path), "previous": str(previous), "staged": str(staged)}
@@ -533,17 +540,18 @@ class Updater:
                 await asyncio.to_thread(download)
             except UpdateError as e:
                 save_state(last_error=str(e), download_failed=True)
-        if self.quit and state().get("downloaded") and due(self.d, cfg.mode):
+        if self.quit and state().get("downloaded") and not state().get("install_failed") and due(self.d, cfg.mode):
             save_state(when=None)
             self.d.holding = True
             try:
                 await asyncio.to_thread(begin, self.port, self.quit)
             except Exception as e:  # nothing was replaced: prepare() and swap() fail before the switch
                 self.d.holding = False
-                save_state(last_error=str(e)[:400], installable=False)  # don't retry every idle spell; the next check can
+                save_state(last_error=str(e)[:400], install_failed=True)  # don't retry every idle spell; the next check can
             return
         s = state()
-        if self.d.holding and (s.get("when") != "now" or s.get("download_failed") or not s.get("installable")):
+        if self.d.holding and (s.get("when") != "now" or s.get("download_failed") or s.get("install_failed") or not s.get("installable")
+                               or s.get("skip") == s.get("available")):
             self.d.holding = False  # "Update now" can't happen after all: let tasks start again
 
     async def run(self) -> None:

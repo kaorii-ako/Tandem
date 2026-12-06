@@ -5,6 +5,7 @@ import json
 import platform
 import re
 import shutil
+import sys
 import sqlite3
 import time
 import zipfile
@@ -104,6 +105,7 @@ def finish_restore() -> Path | None:
         return None
     if not _sound(stage / "tandem.db"):
         shutil.rmtree(stage, ignore_errors=True)
+        print("The staged backup's database is damaged, so it was not restored; your data is unchanged.", file=sys.stderr)
         return None
     old = home() / f"before-restore-{_stamp()}"
     old.mkdir()
